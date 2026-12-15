@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>GPU Bench · 显卡跑分 · Gizlet</title>
+<link rel="stylesheet" href="./handheld.css">
+<main class="handheld">
+  <section class="bezel" aria-label="Game screen">
+    <div class="screen"><canvas id="canvas" width="1024" height="576" tabindex="0" aria-label="GPU Bench · 显卡跑分"></canvas><p id="status" role="status">Loading…</p></div>
+  </section>
+  <div class="grip left" role="group" aria-label="Left game controls">
+    <button class="shoulder" data-button="l">L</button>
+    <div class="pad">
+      <button data-button="up" aria-label="Up">▲</button><button data-button="left" aria-label="Left">◀</button>
+      <button data-button="right" aria-label="Right">▶</button><button data-button="down" aria-label="Down">▼</button>
+    </div>
+    <button class="system" data-button="select">SELECT</button>
+  </div>
+  <div class="grip right" role="group" aria-label="Right game controls">
+    <button class="shoulder" data-button="r">R</button>
+    <div class="face">
+      <button data-button="x">X</button><button data-button="y">Y</button><button data-button="a">A</button><button data-button="b">B</button>
+    </div>
+    <button class="system" data-button="start">START</button>
+  </div>
+  <button id="key-labels" type="button" aria-pressed="false"><span aria-hidden="true">⌨</span> <span id="key-labels-title">Key labels</span></button>
+</main>
+<script type="importmap">{ "imports": { "gizlet-input": "/sdk/input/1.js" } }</script>
+<script src="./player.js"></script>
+<script type="module" src="./handheld.js"></script>
+</html>

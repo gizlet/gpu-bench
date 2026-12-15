@@ -1,0 +1,32 @@
+[package]
+name = "gpu-bench"
+description = "Gizlet GPU Bench · 显卡跑分: a deterministic OpenGL ES GPU benchmark for Gizlet OS handhelds, desktop and the web."
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.88"
+publish = false
+
+[[bin]]
+name = "gpu-bench"
+path = "src/main.rs"
+
+[features]
+# Gizlet OS: link Gizlet runtime 1's libraylib.so.600 (DRM, OpenGL ES 3)
+# instead of letting raylib-sys build a desktop raylib. See build.rs.
+# The handheld's controls come from evdev through gizlet-device-input.
+gizlet-os = ["raylib-sys/nobuild", "rayui/gizlet-os", "gizlet-device-input/evdev"]
+
+[dependencies]
+raylib-sys = "6.0"
+rayui = { git = "https://github.com/gizlet/rayui", tag = "v0.6.0" }
+gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v2.1.0", features = ["raylib"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+lto = "thin"
+strip = true
