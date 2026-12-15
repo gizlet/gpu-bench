@@ -1,0 +1,79 @@
+id = "io.gizlet.gpu-bench"
+version = "0.1.0"
+name = "GPU Bench"
+kind = "app"
+category = "app"
+subcategories = ["utility", "developer"]
+description = "Measure what your handheld's GPU can really do: six repeatable OpenGL ES tests run off-screen past the 60 Hz cap, check their own pixels and score each device on one scale, so you can compare handhelds, drivers and systems side by side."
+color = "#121A24"
+license = "MIT"
+runtime = 1
+icon = "store/icon.png"
+cover = "store/cover.png"
+screenshots = [
+  "store/result.png",
+  "store/run.png",
+  "store/compare.png",
+  "store/home.png",
+  "store/stress.png",
+]
+
+[names]
+zh-CN = "显卡跑分"
+
+[descriptions]
+zh-CN = "测出掌机显卡的真实性能：六项可重复的 OpenGL ES 测试在离屏画面里跑，不受 60 Hz 锁帧限制，自动校验画面，按同一把尺子给每台设备打分，方便对比不同掌机、驱动和系统。"
+
+[about]
+en = "store/about.en.md"
+zh-CN = "store/about.zh-CN.md"
+
+[[packages]]
+target = "aarch64-unknown-linux-gnu"
+tier = "lite"
+entry = "bin/gpu-bench"
+
+[[packages]]
+target = "aarch64-apple-darwin"
+tier = "full"
+entry = "bin/gpu-bench"
+
+[[packages]]
+target = "x86_64-apple-darwin"
+tier = "full"
+entry = "bin/gpu-bench"
+
+[[packages]]
+target = "x86_64-pc-windows-msvc"
+tier = "full"
+entry = "bin/gpu-bench.exe"
+
+[[packages]]
+target = "wasm32-unknown-emscripten"
+tier = "full"
+entry = "index.html"
+
+[[controls]]
+button = "dpad"
+action = "Move through menus and results"
+actions = { zh-CN = "在菜单和成绩之间移动" }
+
+[[controls]]
+button = "a"
+action = "Run the selected test; compare a result"
+actions = { zh-CN = "运行所选测试；对比成绩" }
+
+[[controls]]
+button = "b"
+action = "Back; cancel a run; quit from the menu"
+actions = { zh-CN = "返回；取消跑分；在主菜单退出" }
+
+[[controls]]
+button = "y"
+action = "Swap the two results being compared"
+actions = { zh-CN = "交换正在对比的两份成绩" }
+
+[[controls]]
+button = "select"
+action = "Switch between Chinese and English"
+actions = { zh-CN = "切换中文和英文" }
