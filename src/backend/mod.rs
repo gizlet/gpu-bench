@@ -1,0 +1,270 @@
+//! Isolated off-screen graphics backends (GLES 2.0, GLES 3.0, Vulkan 1.x) and
+//! shared 4-FBO anti-cheat execution loop.
+
+pub mod gles_ffi;
+pub mod gles_shaders;
+pub mod gles_work;
+#[cfg(not(target_os = "emscripten"))]
+pub mod vulkan_ffi;
+#[cfg(not(target_os = "emscripten"))]
+pub mod vulkan_work;
+
+#[cfg(not(target_os = "emscripten"))]
+#[allow(dead_code)]
+pub mod spv {
+    include!(concat!(env!("OUT_DIR"), "/vulkan_spv.rs"));
+}
+
+use crate::api::{ApiAvailability, ApiInfo, GraphicsApi, TestMode, TestStatus};
+use crate::result::{CheckSummary, Diagnostic, TestResult};
+use crate::score::{self, BenchTest};
+
+pub const PREVIEW_W: usize = 320;
+pub const PREVIEW_H: usize = 240;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerStage {
+    Load,
+    Warmup,
+    Measure,
+    Probe,
+    Done,
+}
+
+impl WorkerStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WorkerStage::Load => "Load",
+            WorkerStage::Warmup => "Warmup",
+            WorkerStage::Measure => "Measure",
+            WorkerStage::Probe => "Probe",
+            WorkerStage::Done => "Done",
+        }
+    }
+}
+
+pub struct RunCallbacks<'a> {
+    pub on_stage: &'a mut dyn FnMut(WorkerStage),
+    pub on_progress: &'a mut dyn FnMut(f32, Option<f64>, u32, u64),
+    pub on_preview: &'a mut dyn FnMut(&[u8]),
+}
+
+/// Optional fault-injection mode controlled by `GPU_BENCH_TEST_FAULT` for automated
+/// isolation and anti-cheat verification tests.
+pub fn injected_fault() -> Option<String> {
+    std::env::var("GPU_BENCH_TEST_FAULT").ok().filter(|v| !v.is_empty())
+}
+
+/// Box-filters a bottom-up `640×480` RGBA framebuffer into a top-down `320×240` RGB24 preview.
+pub fn downsample_rgba_to_rgb24_topdown(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let pw = w / 2;
+    let ph = h / 2;
+    let mut out = vec![0u8; pw * ph * 3];
+    if rgba.len() < w * h * 4 {
+        return out;
+    }
+    for py in 0..ph {
+        // Bottom-up source row index for top-down preview row `py`
+        let sy0 = h - 1 - py * 2;
+        let sy1 = sy0.saturating_sub(1);
+        for px in 0..pw {
+            let sx0 = px * 2;
+            let sx1 = (sx0 + 1).min(w - 1);
+            let idx = [(sy0 * w + sx0) * 4, (sy0 * w + sx1) * 4, (sy1 * w + sx0) * 4, (sy1 * w + sx1) * 4];
+            let dst = (py * pw + px) * 3;
+            for c in 0..3 {
+                let sum: u32 = idx.iter().map(|&i| rgba[i + c] as u32).sum();
+                out[dst + c] = (sum / 4) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// Probes availability of `api` inside the current process (called by `--probe-apis`).
+pub fn probe_api(api: GraphicsApi, allow_software: bool) -> ApiAvailability {
+    match api {
+        GraphicsApi::Gles2 | GraphicsApi::Gles3 => gles_ffi::probe(api, allow_software),
+        GraphicsApi::Vulkan => {
+            #[cfg(target_os = "emscripten")]
+            {
+                let _ = allow_software;
+                ApiAvailability::unavailable(
+                    GraphicsApi::Vulkan,
+                    "Vulkan is not supported in WebAssembly browsers",
+                    "Web 浏览器不支持 Vulkan 接口",
+                )
+            }
+            #[cfg(not(target_os = "emscripten"))]
+            {
+                vulkan_ffi::probe(allow_software)
+            }
+        }
+    }
+}
+
+/// Executes one benchmark test (Basic or Full) inside the current process using `api`.
+pub fn run_test(
+    api: GraphicsApi,
+    test: BenchTest,
+    seconds: f64,
+    warmup: f64,
+    allow_software: bool,
+    cb: &mut RunCallbacks<'_>,
+) -> (Option<ApiInfo>, TestResult) {
+    let mode = test.mode_for(api);
+    if !mode.is_applicable() {
+        return (
+            None,
+            TestResult {
+                group: test.group_id().into(),
+                status: TestStatus::Unsupported,
+                mode: TestMode::Na,
+                unit: test.unit().into(),
+                verified: false,
+                diagnostic: Some(Diagnostic {
+                    kind: "unsupported".into(),
+                    signal: None,
+                    stage: Some("Load".into()),
+                    message: format!("{} is not applicable on {}", test.key(), api.label()),
+                    stderr_tail: Vec::new(),
+                }),
+                ..TestResult::default()
+            },
+        );
+    }
+
+    match api {
+        GraphicsApi::Gles2 | GraphicsApi::Gles3 => {
+            gles_work::run_single(api, test, seconds, warmup, allow_software, cb)
+        }
+        GraphicsApi::Vulkan => {
+            #[cfg(target_os = "emscripten")]
+            {
+                let _ = (seconds, warmup, allow_software, cb);
+                (None, fail_result(test, mode, "unsupported", "Load", "Vulkan is unavailable in browsers".into(), None))
+            }
+            #[cfg(not(target_os = "emscripten"))]
+            {
+                vulkan_work::run_single(test, seconds, warmup, allow_software, cb)
+            }
+        }
+    }
+}
+
+/// Executes thermal stress (Combined Scene continuous timed windows) inside the current process.
+pub fn run_stress(
+    api: GraphicsApi,
+    seconds: f64,
+    allow_software: bool,
+    on_sample: &mut dyn FnMut(f64, f64),
+    on_preview: &mut dyn FnMut(&[u8]),
+) -> Result<(ApiInfo, f64, u64), String> {
+    match api {
+        GraphicsApi::Gles2 | GraphicsApi::Gles3 => {
+            gles_work::run_stress(api, seconds, allow_software, on_sample, on_preview)
+        }
+        GraphicsApi::Vulkan => {
+            #[cfg(target_os = "emscripten")]
+            {
+                let _ = (seconds, allow_software, on_sample, on_preview);
+                Err("Vulkan is unavailable in browsers".into())
+            }
+            #[cfg(not(target_os = "emscripten"))]
+            {
+                vulkan_work::run_stress(seconds, allow_software, on_sample, on_preview)
+            }
+        }
+    }
+}
+
+pub fn fail_result(
+    test: BenchTest,
+    mode: TestMode,
+    kind: &str,
+    stage: &str,
+    message: String,
+    check: Option<CheckSummary>,
+) -> TestResult {
+    TestResult {
+        group: test.group_id().into(),
+        status: TestStatus::Fail,
+        mode,
+        unit: test.unit().into(),
+        verified: false,
+        check,
+        diagnostic: Some(Diagnostic {
+            kind: kind.into(),
+            signal: None,
+            stage: Some(stage.into()),
+            message,
+            stderr_tail: Vec::new(),
+        }),
+        ..TestResult::default()
+    }
+}
+
+pub fn build_pass_or_fail_result(
+    test: BenchTest,
+    mode: TestMode,
+    per_pass: f64,
+    passes: u64,
+    timed: f64,
+    batch_ms: &[f64],
+    check: CheckSummary,
+) -> TestResult {
+    let timed_safe = timed.max(1e-9);
+    let mut ms = batch_ms.to_vec();
+    ms.sort_by(f64::total_cmp);
+    let pick = |q: f64| ms.get(((ms.len() as f64 - 1.0) * q).round() as usize).copied().unwrap_or(0.0);
+    let probes_ok = check.probes_total > 0 && check.probes_passed == check.probes_total;
+    let passed = probes_ok && check.chain_ok;
+    let raw_val = per_pass * passes as f64 / timed_safe;
+    let diagnostic = if passed {
+        None
+    } else if !check.chain_ok {
+        Some(Diagnostic {
+            kind: "chain_stall".into(),
+            signal: None,
+            stage: Some("Measure".into()),
+            message: "4-FBO anti-cheat feedback chain did not evolve or failed link check".into(),
+            stderr_tail: Vec::new(),
+        })
+    } else if let Some(mm) = &check.first_mismatch {
+        Some(Diagnostic {
+            kind: "pixel_mismatch".into(),
+            signal: None,
+            stage: Some("Probe".into()),
+            message: format!(
+                "pixel ({},{}) mismatch: expected {:?}, got {:?} (Δ={} > tol {})",
+                mm.x, mm.y, mm.expected, mm.actual, check.max_delta, check.tolerance
+            ),
+            stderr_tail: Vec::new(),
+        })
+    } else {
+        Some(Diagnostic {
+            kind: "pixel_mismatch".into(),
+            signal: None,
+            stage: Some("Probe".into()),
+            message: "verification probes empty or failed".into(),
+            stderr_tail: Vec::new(),
+        })
+    };
+
+    TestResult {
+        group: test.group_id().into(),
+        status: if passed { TestStatus::Pass } else { TestStatus::Fail },
+        mode,
+        value: if passed { raw_val } else { 0.0 },
+        unit: test.unit().into(),
+        score: if passed { score::score_test(test, raw_val) } else { 0.0 },
+        fps: if passed { passes as f64 / timed_safe } else { 0.0 },
+        passes,
+        seconds: timed,
+        batch_ms: [pick(0.0), pick(0.5), pick(1.0)],
+        verified: passed,
+        check: Some(check),
+        diagnostic,
+        native: None,
+    }
+}

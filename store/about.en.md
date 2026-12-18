@@ -1,30 +1,26 @@
-## Find out what your GPU really does
+## Multi-API GPU Benchmark & Instruction Coverage
 
-Most handhelds show 60 FPS whether their GPU could draw 61 frames a second or 300. GPU Bench runs its tests off-screen, where the display's limit does not count, and times them in batches that wait for the GPU to finish. Every device draws exactly the same frames, so the scores line up across handhelds, desktops and browsers.
+Most handhelds cap on-screen rendering at 60 FPS whether their GPU can push 61 frames or 300. GPU Bench renders off-screen into a **4-FBO anti-cheat ring**, switches seamlessly across **GLES 2.0**, **GLES 3.0**, and **Vulkan 1.x** with **L1 / R1**, and isolates every test in its own worker process so a driver crash or GPU hang never takes down the app.
 
-## Six tests
+## Two Suites: Basic (6) & Full (20)
 
-- **Fill rate**: eight full-screen layers of blended texture.
-- **Shader ALU**: a procedural landscape with lighting, almost no texture reads.
-- **3D geometry**: about 24,000 triangles a frame from static buffers with hardware instancing.
-- **2D batching**: thousands of small quads in 32 clipped regions, the way 2D games and menus draw.
-- **Texture bandwidth**: four trilinear samples from two large mipmapped textures per pixel.
-- **Combined scene**: 3D ground and rocks, sparks and a HUD, plus a run at your screen's own resolution with average FPS and 1% lows.
+- **Basic Benchmark (6 tests)**: Fill rate, Shader ALU, 3D geometry, 2D batching, Texture bandwidth, and Combined scene (plus native-resolution FPS & 1% lows).
+- **Full Coverage & Perf (9 groups, 20 tests)**: Exercises FP32 transcendentals, divergent 2×2 branching, dynamic loops, nested `inout`/struct functions, ternary & short-circuit logic, 32-bit integer/bitwise ALU, 4 KiB `std140` UBOs, 64-bone skinning, 8-unit NPOT textures, R8/RG8/SRGB8/RGBA16F formats + swizzle, explicit mipmaps/arrays/cubemaps, blend equations, two-sided stencil + scissors, discard Early-Z + screen derivatives, 4-MRT + Blit, TBDR Keep-Load, hardware instancing, and 32-bit indexed primitive restart.
 
-Each test then draws a frame whose pixels it predicts. If the driver draws something else, the test fails instead of scoring.
+Every test verifies its rendered pixels against exact CPU references and checks the 4-FBO feedback chain. Failures report exact pixel coordinates (`x, y`), crash signals (`SIGSEGV`/`SIGABRT`), or watchdog timeouts (`TIMEOUT`).
 
-## Compare devices
+## Compare APIs, Drivers & Devices
 
-Results are saved as files. On a Gizlet OS handheld they also go to the **Gizlet GPU Bench** folder in your home folder: copy results from other handhelds or computers there, and **Results & compare** shows them side by side, test by test. It warns you when the two results ran different systems or drivers, because then the gap is not only the hardware.
+Results save as Schema v2 JSON files (also copied to **Gizlet GPU Bench** in your handheld's home folder). In **Results & compare**, use **L1 / R1** to filter by API and **X** to inspect item-by-item coverage diffs (`CRASH→PASS`, `REGRESSED`), failed pixel coordinates, and throughput percentages.
 
-The **thermal stress** test runs the scene for three minutes and charts frame rate and temperature, so you can see whether a handheld slows down as it warms up.
+The **Thermal stress** test runs sustained off-screen load and charts frame rate and temperature over time.
 
 ## Tips
 
-- Plug the handheld in and let it cool down before a run; heat and low batteries lower the clocks.
-- 1000 points is meant to be an R36S V30 on Gizlet OS. The reference values are still estimates until they are calibrated on that handheld; differences between devices are already right.
+- Press **L1 / R1** to switch between **GLES 2.0**, **GLES 3.0**, and **Vulkan**. Unavailable APIs explain the exact reason without crashing.
+- Press **X** on the Result screen to inspect pixel deltas and worker stderr diagnostics.
 - Press **Select** to switch between Chinese and English.
 
 ## Credits
 
-Built with [raylib](https://www.raylib.com/), [rayui](https://github.com/gizlet/rayui) and [gizlet-device-input](https://github.com/gizlet/device-input). Source: [github.com/gizlet/gpu-bench](https://github.com/gizlet/gpu-bench) (MIT).
+Built with [raylib](https://www.raylib.com/), [rayui](https://github.com/gizlet/rayui), [naga](https://github.com/gfx-rs/wgpu), and [gizlet-device-input](https://github.com/gizlet/device-input). Source: [github.com/gizlet/gpu-bench](https://github.com/gizlet/gpu-bench) (MIT).
