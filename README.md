@@ -1,86 +1,111 @@
 # GPU Bench · 显卡跑分
 
-A repeatable OpenGL ES GPU benchmark for Gizlet OS handhelds, with the same tests on macOS, Windows and in the browser. It scores every device on one scale so handhelds, drivers and systems can be compared side by side.
+A deterministic, crash-isolated multi-API (**GLES 2.0**, **GLES 3.0**, **Vulkan 1.x**) GPU benchmark and instruction-coverage suite for Gizlet OS handhelds, Linux, macOS, Windows and the browser. It scores hardware GPUs on one unified scale and surfaces exact pixel mismatches, shader compiler bugs, driver crashes (`SIGSEGV`/`SIGABRT`) and GPU hangs (`TIMEOUT`) so handhelds, APIs and drivers (e.g. Mesa Panfrost/PanVK vs custom drivers) can be compared side by side.
 
-Runs on: Gizlet OS handhelds (`aarch64-unknown-linux-gnu`), macOS on Apple silicon and Intel, Windows x64, and the gizlet.io player (`wasm32-unknown-emscripten`, **Play online**).
+Runs on: Gizlet OS handhelds (`aarch64-unknown-linux-gnu`), macOS (Apple Silicon & Intel), Windows x64, and the gizlet.io player (`wasm32-unknown-emscripten`, **Play online**).
 
-## The tests
+## Graphics APIs & Hardware-Only Policy
 
-Every test draws into a 640×480 off-screen target, whatever the screen, and never presents while timed, so the display's 60 Hz limit does not cap the result. All pictures come from integer hashes: every device draws the same frames.
+Press **L1 / R1** in the UI (or pass `--api gles2|gles3|vulkan|all`) to switch APIs:
 
-| Key | Test | Workload | Measure | Weight |
+| API | Linux / Gizlet OS | macOS / Windows | Browser (Web) |
+| --- | --- | --- | --- |
+| **GLES 2.0** | Headless EGL (`EGL_PLATFORM_SURFACELESS_MESA` → GBM render node → default), GLSL ES 1.00 | Hidden OpenGL 3.3 Core emulating ES 2.0 | WebGL 1 in-page |
+| **GLES 3.0** | Headless EGL + `GLES3`, GLSL ES 3.00 | Hidden OpenGL 3.3 Core emulating ES 3.0 | `UNAVAILABLE` |
+| **Vulkan 1.x** | Runtime `dlopen("libvulkan.so.1")` (zero link-time `-lvulkan`), embedded SPIR-V 1.3 | Runtime `dlopen` (`libvulkan.1.dylib` / `vulkan-1.dll`) when loader & hardware GPU exist | `UNAVAILABLE` |
+
+- **Zero link-time Vulkan dependency & crash isolation**: `libvulkan.so.1` is loaded only at runtime inside an isolated probe/worker child process. If the loader is missing, `vkCreateInstance` fails, or an ICD crashes/hangs, Vulkan cleanly reports `UNAVAILABLE` with the exact `VkResult`/signal while GLES 2.0 and GLES 3.0 continue working normally.
+- **Hardware-only by default**: Software rasterizers (`llvmpipe`, `Lavapipe`, `softpipe`, `swrast`, `SwiftShader`, `VK_PHYSICAL_DEVICE_TYPE_CPU`) are rejected by default so CPU fallbacks never masquerade as GPU scores. Pass `--allow-software` explicitly for headless CI smoke tests.
+
+## Suites: Basic (6) & Full (9 Groups / 20 Tests)
+
+Every timed test renders into a **4-FBO ring** (`640×480` off-screen) with an in-pass `8×8` feedback chain stamp sampling 3 pseudo-random pixels from the previous ring slot plus a batch-end pixel readback fence. Skipping passes, stalling the pipeline, or ignoring `glFinish` breaks the chain and fails the test. After timing, a clean probe pass checks deterministic CPU-predicted pixels (failing pixels record exact `(x, y)`, expected vs actual RGB, and max Δ).
+
+### Basic Suite (6 core throughput tests)
+
+| Key | Test | Workload | Unit | Weight |
 | --- | --- | --- | --- | --- |
 | `fillrate` | Fill rate | 8 full-screen blended texture layers | MPix/s | 20% |
-| `shader_alu` | Shader ALU | 24-term procedural height field with lighting, almost no texture reads | MPix/s | 20% |
-| `geom_3d` | 3D geometry | 68 instances of a 352-triangle mesh from static buffers (23,936 triangles a frame), depth test, culling | MTris/s | 20% |
-| `batch_2d` | 2D batching | 3,584 dynamic vertices in 32 scissor regions through raylib's 24-buffer batch | K verts/s | 15% |
-| `tex_bw` | Texture bandwidth | Two mipmapped 1024² textures, 4 trilinear samples per pixel | MTexels/s | 10% |
-| `combined_scene` | Combined scene | Ground, 64 instanced rocks (16k triangles), 320 additive sparks and a HUD; plus 4 seconds at the screen's own resolution | FPS | 15% |
+| `shader_alu` | Shader ALU | 24-term procedural height field & lighting | MPix/s | 20% |
+| `geom_3d` | 3D geometry | 68 instanced 352-triangle rocks (~24k tris/pass), depth + cull | MTris/s | 20% |
+| `batch_2d` | 2D batching | 3,584 dynamic vertices across 32 scissor regions | K verts/s | 15% |
+| `tex_bw` | Texture bandwidth | Two mipmapped 1024² textures, 4 trilinear samples/pixel | MTexels/s | 10% |
+| `combined_scene` | Combined scene | 3D ground, 64 rocks, 320 additive sparks, HUD (+ native FPS in UI) | FPS | 15% |
 
-How a test runs:
+### Full Suite (9 groups, 20 coverage + throughput tests)
 
-1. **Warm-up** for 0.8 s, doubling the passes per batch until a batch takes about 0.1 s, so clocks rise and timing overhead stays small.
-2. **Timed batches** for 5 s: wait for the GPU (`glFinish`; a one-pixel read in browsers, which ignore `glFinish`), draw the batch into two alternating targets, wait again. A preview frame between batches is not timed.
-3. **Pixel check**: a verification pass whose pixels the CPU predicts (exact texels, blended layers, the ALU formula, quad colors, lit rock colors, sky and HUD). A test that fails it scores 0 and voids the composite.
-4. **Native run** (combined scene only): frame times at the screen's own resolution and refresh rate, reported as average FPS, 1% low and 99th-percentile frame time. Not part of the score.
+| Group | Weight | Test Key | ES2 | ES3 | Vulkan | Unit | Coverage Focus |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| G1 FP32 Math | 12% | `alu_fp32_trans` | CORE | CORE | CORE | MPix/s | `sin`/`cos`/`atan`/`exp2`/`log2`/`pow`/`inversesqrt`/`smoothstep` |
+| | | `alu_fp32_special` | CORE | CORE | CORE | MPix/s | FMA chain, `step`/`sign`/`abs`, safe `normalize`, `mat3`/`mat4` |
+| G2 Branch & Loop | 12% | `cf_branch_div` | CORE | CORE | CORE | MPix/s | 4-level nested `if/else` forcing 2×2 quad divergence |
+| | | `cf_loop_dynamic` | REDUCED | CORE | CORE | MPix/s | Dynamic uniform-bounded loop with `break`/`continue` |
+| G3 Funcs & Ternary | 8% | `cf_func_inout` | CORE | CORE | CORE | MPix/s | 4-deep functions, `in`/`out`/`inout`, structs, overloads, local arrays |
+| | | `cf_ternary_select` | CORE | CORE | CORE | MPix/s | Nested `?:`, `lessThan`/`any`/`all`, `&&`/`||` short-circuit isolation |
+| G4 Int & Bitwise | 10% | `alu_int_arith` | N/A | CORE | CORE | MPix/s | 32-bit `int`/`uint` `+ - * / %`, signed negatives, VS→FS `flat` int |
+| | | `alu_bitwise_pack` | N/A | CORE | CORE | MPix/s | `& \| ^ ~`, signed/unsigned `<< >>`, `floatBitsToUint`/`uintBitsToFloat` |
+| G5 UBO & Skinning | 12% | `mem_ubo_std140` | REDUCED | CORE | CORE | MPix/s | 4 KiB `std140` UBO mixed alignment + VS/FS dynamic indexing |
+| | | `mem_skinning_bones` | REDUCED | CORE | CORE | MTris/s | 64×`mat4` 4-bone vertex skinning (8,000 tris) + depth test |
+| G6 Textures & Mips | 14% | `tex_multi_sampler` | CORE | CORE | CORE | MTexels/s | 8 concurrent `sampler2D` units, `REPEAT`/`CLAMP`/`MIRRORED`, 192×144 NPOT |
+| | | `tex_formats_swizzle` | N/A | CORE | CORE | MTexels/s | `R8`/`RG8`/`RGBA8`/`SRGB8_ALPHA8`/`RGBA16F` + BGRA/R001 swizzle |
+| | | `tex_mipmap_lod` | REDUCED | CORE | CORE | MTexels/s | `textureLod`/`textureGrad`/`texelFetch`, `sampler2DArray`, `samplerCube` |
+| G7 ROP & Derivatives | 12% | `rop_blend_modes` | REDUCED | CORE | CORE | MPix/s | Separate RGB/A blend factors, `ADD`/`SUB`/`REV_SUB`/`MIN`/`MAX`, `colorMask` |
+| | | `rop_stencil_scissor` | CORE | CORE | CORE | MPix/s | Two-sided stencil (`REPLACE`/`INCR`/`INVERT`) + depth + 16 scissors |
+| | | `rop_discard_deriv` | REDUCED | CORE | CORE | MPix/s | Alpha-cutout `discard` Early-Z safety + `dFdx`/`dFdy`/`fwidth` |
+| G8 FBO/MRT/KeepLoad | 12% | `fbo_mrt_blit` | N/A | CORE | CORE | MPix/s | 4-MRT (3×`RGBA8` + `RG16F`) resolve + FBO/Image Blit 2× scale |
+| | | `fbo_keep_load` | CORE | CORE | CORE | MPix/s | TBDR cross-pass `LOAD_OP_LOAD` color+depth preservation |
+| G9 Instancing & Geom | 8% | `geom_instancing_id` | N/A | CORE | CORE | MTris/s | `gl_InstanceID`/`VertexID`, divisor 1 & 2, `FLOAT`/`HALF_FLOAT`/`UNORM8` |
+| | | `geom_indexed_restart` | REDUCED | CORE | CORE | MTris/s | 32-bit/16-bit indices, Primitive Restart strip gaps, CW/CCW backface cull |
 
-A test's score is `1000 × value / reference`; the composite is the weighted geometric mean of the six. The reference values are provisional estimates for an R36S V30 on Gizlet OS (`REFERENCE = "provisional-1"` in `src/score.rs`) until they are calibrated on that handheld. Ratios between devices do not depend on them, and scores are always recomputed from the raw values, so a later calibration rescales old results too. `BENCH_VERSION` changes whenever a workload changes; results from different versions are not compared.
+Each applicable test runs in its own isolated `--worker` child process with a watchdog timeout (`15s` default for Full, `seconds + 15s` for Basic, `SIGKILL` process group on timeout) and classifies outcomes into `PASS`, `FAIL`, `CRASH`, `TIMEOUT`, or `UNSUPPORTED`.
 
-The thermal stress test runs the combined scene off-screen for 3 minutes and charts frame rate and temperature every 5 seconds.
+- Official `composite` is computed only when 100% of applicable tests `PASS`.
+- For Full runs with partial failures (e.g. driver bring-up), `partial_composite` records the weighted geometric mean of passing tests alongside the `passed/applicable` coverage ratio.
 
 ## Controls
 
-| Gizlet button | Default keys | Does |
+| Gizlet button | Default keys | Action |
 | --- | --- | --- |
-| D-pad | Arrows, W A S D | Move through menus; ← → change the result in a compare slot, ↑ ↓ switch slots |
-| A | Space, Enter, K | Run the selected test; compare from the result screen |
-| B | Backspace, J | Back; cancel a run; quit from the menu (not in browsers) |
-| Y | U | Swap the two results being compared |
+| D-pad | Arrows, W A S D | Navigate menus, tests, result diagnostics and comparison slots/rows |
+| L1 / R1 | Q / E | Switch graphics API (`GLES 2.0 / GLES 3.0 / Vulkan`) or filter Compare by API |
+| A | Space, Enter, K | Run selected suite/test; open Compare from Result |
+| B | Backspace, J | Back; cancel and kill active worker; quit from Home (native) |
+| X | I | Single Test: Basic/Full toggle; Result: expand diagnostic log; Compare: item-by-item diff |
+| Y | U | Swap Compare slots A and B |
 | Select | O | Switch between Chinese and English |
 
-Keys and controllers are read through [gizlet-device-input](https://github.com/gizlet/device-input), so the Launchers' and gizlet.io's controller settings apply.
+## Command Line (Headless)
 
-## Comparing devices
-
-Every run is saved as one JSON file:
-
-| Where | Results |
-| --- | --- |
-| Gizlet OS | `$GIZLET_SAVE_DIR/results/` and a copy in `~/Gizlet GPU Bench/` in the profile's home folder. Copy other devices' files into that folder (Gizlet for macOS and Windows reach it from their TF card and handheld pages) and they appear in Compare. |
-| macOS and Windows | `$GIZLET_SAVE_DIR/results/` (`./save/results/` outside a Launcher); drop other devices' files there. |
-| Browser | The player's storage for this browser; only results run there. |
-
-Compare warns when the two results differ in benchmark version, platform, OS or driver version, or when one used a software renderer, because then the gap is not only the hardware.
-
-A result records the platform, board model (the device tree's `model` on Linux), OS and Gizlet OS version, kernel, CPU cores and top clock, GPU top clock, memory, the GL vendor, renderer and version, the screen's size and refresh rate, raw values, batch timings and temperatures. It never records serial numbers, network addresses or anything about the owner.
-
-## Command line
-
-The window still opens (hidden on desktops): the tests need the GPU.
+All native CLI runs execute completely headless via isolated `--worker` child processes (no visible desktop window opens).
 
 ```sh
-gpu-bench --run-all [--seconds 5] [--no-native] [--json result.json]
-gpu-bench --test geom_3d --seconds 10 --json geom.json
-gpu-bench --stress 180 --json thermal.json
-gpu-bench --compare a.json b.json      # prints a table, no window
-gpu-bench --list                       # saved results, no window
+gpu-bench --probe-apis [--json] [--allow-software]
+gpu-bench --list-tests [--api gles2|gles3|vulkan] [--suite basic|full]
+gpu-bench --run-all [--api gles2|gles3|vulkan|all] [--suite basic|full] \
+                    [--seconds 2] [--timeout 15] [--json out.json | --json-dir ./out] [--allow-software]
+gpu-bench --test alu_int_arith --api gles3 --seconds 2 --json int.json
+gpu-bench --stress 180 --api vulkan --json thermal.json
+gpu-bench --compare a.json b.json
+gpu-bench --list
 ```
 
-The exit status is 3 when a pixel check failed. `GPU_BENCH_DEBUG=1` prints the failing pixels.
+Exit codes: `0` all applicable `PASS`; `1` fatal I/O error; `2` invalid arguments or requested `--api` unavailable; `3` one or more tests `FAIL`; `4` one or more workers `CRASH` or `TIMEOUT`.
+
+## Schema v2 Results & Privacy
+
+Results are saved as `<suite>-<api>-<device>-<YYYYMMDD>-<HHMMSS>.json` (`schema: 2`, `bench_version: 2`, backward-compatible with `schema: 1` files in Compare). Results record hardware/driver metadata, coverage counters, per-test metrics, check summaries and crash diagnostics — never serial numbers, MAC/IP addresses, SSIDs, or usernames.
 
 ## Development
 
 | Command | Does |
 | --- | --- |
 | `./scripts/dev.sh run` | Desktop build with keyboard and controllers |
-| `./scripts/dev.sh test` | Unit tests: scoring, result files, input mapping, device parsing, meshes, verification maths |
-| `./scripts/dev.sh package [TARGET...]` | Packages into `dist/`; the Gizlet OS package needs zig 0.17.1 and `GIZLET_RAYLIB_LIB` pointing at Runtime 1's `libraylib.so` (`bazel build --config=r36s //runtime:raylib` in gizlet/os) |
-| `./scripts/dev.sh web` | Browser build into `dist/web` (Emscripten 7.0.1 on `PATH`) |
-| `./scripts/dev.sh test-web` | Runs the whole benchmark in Chromium (SwiftShader) on a page of its own and inside a sandboxed player frame |
-| `./scripts/dev.sh shots` | Store screenshots, cover and icon from the running app, in hidden windows |
-
-`scripts/package.sh` and `scripts/pack.py` need Python 3.11 or newer; set `PYTHON` if `python3` is older (macOS ships 3.9). CI (`.github/workflows/store-ci.yml`) tests and packages all five targets and publishes through the Gizlet Store channels.
+| `./scripts/dev.sh test` | Headless unit tests (scoring, Schema v2/v1, CPU analytical refs, 4-FBO chain, input, device parsing, CJK glyph coverage) |
+| `./scripts/dev.sh package [TARGET...]` | Packages `.gzl` into `dist/` (Vulkan SPIR-V shaders compile in pure Rust via `naga` in `build.rs`, zero external `glslc` needed) |
+| `./scripts/dev.sh web` | Browser build into `dist/web` (Emscripten 7.0.1) |
+| `./scripts/dev.sh test-web` | Playwright Chromium (SwiftShader) end-to-end verification (standalone + sandboxed player) |
+| `./scripts/dev.sh shots` | Captures Store screenshots, cover and icon in hidden windows |
 
 ## License
 
-MIT. The packages also carry the licenses of rayui and its fonts, and of gizlet-device-input.
+MIT. Packages include licenses for `rayui` (and its fonts) and `gizlet-device-input`.

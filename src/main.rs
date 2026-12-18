@@ -1,26 +1,27 @@
-//! Gizlet GPU Bench · 显卡跑分: a deterministic OpenGL ES GPU benchmark for
-//! Gizlet OS handhelds, macOS, Windows and the web.
-//!
-//! Command line (the window still opens: the tests need the GPU):
+//! Gizlet GPU Bench · 显卡跑分: a deterministic multi-API (`GLES 2.0`,
+//! `GLES 3.0`, `Vulkan 1.x`) GPU benchmark and instruction-coverage suite
+//! (`Basic` 6 tests + `Full` 9 groups / 20 tests) for Gizlet OS handhelds,
+//! Linux, macOS, Windows and the web.
 //!
 //! ```text
-//! gpu-bench                                    the menu
-//! gpu-bench --run-all [--seconds S] [--no-native] [--json PATH]
-//! gpu-bench --test KEY [--seconds S] [--json PATH]
-//! gpu-bench --stress [SECONDS] [--json PATH]
-//! gpu-bench --compare A.json B.json            no window
-//! gpu-bench --list                             saved results, no window
+//! gpu-bench                                          interactive UI (L1/R1 API switch)
+//! gpu-bench --probe-apis [--json] [--allow-software] probe GLES 2.0 / GLES 3.0 / Vulkan
+//! gpu-bench --list-tests [--api API] [--suite S]     list Basic (6) / Full (20) tests
+//! gpu-bench --run-all [--api gles2|gles3|vulkan|all] [--suite basic|full]
+//!                     [--seconds S] [--timeout T] [--no-native]
+//!                     [--json PATH | --json-dir DIR] [--allow-software]
+//! gpu-bench --test KEY [--api API] [--seconds S] [--timeout T] [--json PATH] [--allow-software]
+//! gpu-bench --stress [SECONDS] [--api API] [--json PATH] [--allow-software]
+//! gpu-bench --compare A.json B.json                  compare two saved results
+//! gpu-bench --list                                   list saved results
 //! gpu-bench --version
 //! ```
-//!
-//! Environment: `GIZLET_SAVE_DIR`, `GIZLET_LANG`, `GIZLET_INPUT_CONFIG` and
-//! `GIZLET_SWAP_AB` as set by the Launchers; `GPU_BENCH_WINDOW=WxH` for the
-//! desktop window; `GPU_BENCH_HIDDEN=1` to keep the desktop window hidden;
-//! `GPU_BENCH_CAPTURE=FILE.png` with `GPU_BENCH_SCENE` (`home`, `pick`, `run`,
-//! `stress`, `result`, `compare`, `cover`, `icon`) to save a picture of a screen.
 
+mod api;
 mod app;
+mod backend;
 mod bench;
+mod cpu_ref;
 mod device;
 mod gl;
 mod input;
@@ -31,14 +32,16 @@ mod store;
 mod text;
 mod ui;
 mod work;
+mod worker;
 
+use api::{ApiAvailability, ApiInfo, GraphicsApi, Suite, TestStatus};
 use app::{App, Screen};
 use bench::{Plan, Stage};
 use raylib_sys::{self as ffi, ConfigFlags as F};
 use rayui::paint::Painter;
 use rayui::platform::fonts::Fonts;
 use rayui::theme::Theme;
-use score::TestId;
+use score::{BenchTest, FullTestId, TestId};
 use std::path::PathBuf;
 
 pub const VERSION: &str = match option_env!("GIZLET_APP_VERSION") {
@@ -48,60 +51,157 @@ pub const VERSION: &str = match option_env!("GIZLET_APP_VERSION") {
 const KMS: bool = cfg!(feature = "gizlet-os");
 const WEB: bool = cfg!(target_os = "emscripten");
 
-const USAGE: &str =
-    "usage: gpu-bench [--run-all | --test KEY | --stress [SECONDS]] [--seconds S] [--no-native] [--json PATH]
-       gpu-bench --compare A.json B.json | --list | --version
-tests: fillrate, shader_alu, geom_3d, batch_2d, tex_bw, combined_scene";
+const USAGE: &str = "\
+usage:
+  gpu-bench                                             interactive UI (L1/R1 switches API)
+  gpu-bench --probe-apis [--json] [--api API] [--allow-software]
+  gpu-bench --list-tests [--api API] [--suite basic|full]
+  gpu-bench --run-all [--api gles2|gles3|vulkan|all] [--suite basic|full]
+                      [--seconds S] [--warmup W] [--timeout T] [--no-native]
+                      [--json PATH | --json-dir DIR] [--allow-software]
+  gpu-bench --test KEY [--api API] [--seconds S] [--warmup W] [--timeout T]
+                       [--json PATH] [--allow-software]
+  gpu-bench --stress [SECONDS] [--api API] [--timeout T] [--json PATH] [--allow-software]
+  gpu-bench --compare A.json B.json | --list | --version
 
-struct Cli {
-    plan: Plan,
-    json: Option<PathBuf>,
+apis:   gles2, gles3, vulkan, all
+suites: basic (6 tests), full (9 groups / 20 tests)
+exit:   0 all applicable PASS, 1 fatal I/O error, 2 bad args / API unavailable,
+        3 pixel or chain check FAIL, 4 worker CRASH or TIMEOUT";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ApiSel {
+    Auto,
+    One(GraphicsApi),
+    All,
 }
 
-enum Command {
-    Run(Option<Cli>),
+#[derive(Debug)]
+enum CliAction {
+    Ui {
+        allow_software: bool,
+    },
+    #[cfg(not(target_os = "emscripten"))]
+    WorkerProbe {
+        api: Option<GraphicsApi>,
+        allow_software: bool,
+    },
+    #[cfg(not(target_os = "emscripten"))]
+    WorkerTest {
+        api: GraphicsApi,
+        test: BenchTest,
+        seconds: f64,
+        warmup: f64,
+        allow_software: bool,
+        preview_fd: Option<i32>,
+    },
+    #[cfg(not(target_os = "emscripten"))]
+    WorkerStress {
+        api: GraphicsApi,
+        seconds: f64,
+        allow_software: bool,
+        preview_fd: Option<i32>,
+    },
+    ProbeApis {
+        api: Option<GraphicsApi>,
+        json: bool,
+        allow_software: bool,
+    },
+    ListTests {
+        api: Option<GraphicsApi>,
+        suite: Option<Suite>,
+    },
+    RunAll {
+        api: ApiSel,
+        suite: Suite,
+        seconds: Option<f64>,
+        warmup: Option<f64>,
+        timeout: Option<f64>,
+        json: Option<PathBuf>,
+        json_dir: Option<PathBuf>,
+        allow_software: bool,
+    },
+    RunSingle {
+        api: ApiSel,
+        test: BenchTest,
+        seconds: Option<f64>,
+        warmup: Option<f64>,
+        timeout: Option<f64>,
+        json: Option<PathBuf>,
+        allow_software: bool,
+    },
+    RunStress {
+        api: ApiSel,
+        seconds: f64,
+        timeout: Option<f64>,
+        json: Option<PathBuf>,
+        allow_software: bool,
+    },
     Exit(i32),
 }
 
-fn parse(args: &[String]) -> Command {
-    let mut seconds = None;
-    let mut json = None;
-    let mut native = true;
-    let mut mode = None;
+fn parse_cli(args: &[String]) -> CliAction {
     let mut i = 0;
-    let next = |i: &mut usize| {
+    let next = |i: &mut usize| -> Option<String> {
         *i += 1;
         args.get(*i).cloned()
     };
+
+    let mut is_worker = false;
+    let mut is_worker_probe = false;
+    let mut is_probe_apis = false;
+    let mut is_list_tests = false;
+    let mut is_run_all = false;
+    let mut single_test: Option<BenchTest> = None;
+    let mut stress_secs: Option<f64> = None;
+
+    let mut api_sel = ApiSel::Auto;
+    let mut suite: Option<Suite> = None;
+    let mut seconds: Option<f64> = None;
+    let mut warmup: Option<f64> = None;
+    let mut timeout: Option<f64> = None;
+    let mut json_flag = false;
+    let mut json_path: Option<PathBuf> = None;
+    let mut json_dir: Option<PathBuf> = None;
+    let mut allow_software = false;
+    let mut preview_fd: Option<i32> = None;
+
     while i < args.len() {
         match args[i].as_str() {
             "--version" | "-V" => {
                 println!("gpu-bench {VERSION}");
-                return Command::Exit(0);
+                return CliAction::Exit(0);
             }
             "--help" | "-h" => {
                 println!("{USAGE}");
-                return Command::Exit(0);
+                return CliAction::Exit(0);
             }
             "--list" => {
                 for s in store::list() {
                     let r = &s.result;
-                    let comp = r.composite_now().map(|c| format!("{c:.0}")).unwrap_or_else(|| "-".into());
+                    let comp = r
+                        .composite_now()
+                        .or_else(|| r.partial_composite_now())
+                        .map(|c| format!("{c:.0}"))
+                        .unwrap_or_else(|| "-".into());
                     println!(
-                        "{}  {:>7}  {} · {}  {}",
+                        "{}  {:>6}  {:<8} {:<5} {:>5}  {} · {}  {}",
                         r.ran_at,
                         comp,
+                        r.api.label(),
+                        r.suite.key(),
+                        r.coverage.ratio_str(),
                         r.device.short(),
                         r.device.platform_label(),
                         s.source
                     );
                 }
-                return Command::Exit(0);
+                return CliAction::Exit(0);
             }
             "--compare" => {
                 let (Some(a), Some(b)) = (next(&mut i), next(&mut i)) else {
                     eprintln!("{USAGE}");
-                    return Command::Exit(2);
+                    return CliAction::Exit(2);
                 };
                 let read = |p: &str| {
                     store::read(std::path::Path::new(p)).ok_or_else(|| format!("{p}: not a gpu-bench result"))
@@ -109,64 +209,510 @@ fn parse(args: &[String]) -> Command {
                 return match (read(&a), read(&b)) {
                     (Ok(a), Ok(b)) => {
                         print!("{}", result::compare_table(&a, &b));
-                        Command::Exit(0)
+                        CliAction::Exit(0)
                     }
                     (Err(e), _) | (_, Err(e)) => {
                         eprintln!("gpu-bench: {e}");
-                        Command::Exit(1)
+                        CliAction::Exit(1)
                     }
                 };
             }
-            "--run-all" => mode = Some(None),
-            "--test" => match next(&mut i).as_deref().and_then(TestId::from_key) {
-                Some(id) => mode = Some(Some(Plan::single(id, 5.0, true))),
+            "--worker" => is_worker = true,
+            "--worker-probe" => is_worker_probe = true,
+            "--probe-apis" => is_probe_apis = true,
+            "--list-tests" => is_list_tests = true,
+            "--run-all" => is_run_all = true,
+            "--api" => match next(&mut i) {
+                Some(v) if v.eq_ignore_ascii_case("all") => api_sel = ApiSel::All,
+                Some(v) => match GraphicsApi::from_key(&v) {
+                    Some(a) => api_sel = ApiSel::One(a),
+                    None => {
+                        eprintln!("gpu-bench: unknown --api {v:?} (expected gles2, gles3, vulkan or all)");
+                        return CliAction::Exit(2);
+                    }
+                },
                 None => {
-                    eprintln!("gpu-bench: --test needs one of fillrate, shader_alu, geom_3d, batch_2d, tex_bw, combined_scene");
-                    return Command::Exit(2);
+                    eprintln!("gpu-bench: --api requires gles2, gles3, vulkan or all");
+                    return CliAction::Exit(2);
+                }
+            },
+            "--suite" => match next(&mut i).as_deref().and_then(Suite::from_key) {
+                Some(s) => suite = Some(s),
+                None => {
+                    eprintln!("gpu-bench: --suite requires basic or full");
+                    return CliAction::Exit(2);
+                }
+            },
+            "--test" => match next(&mut i) {
+                Some(k) => match BenchTest::from_key(&k) {
+                    Some(bt) => single_test = Some(bt),
+                    None => {
+                        eprintln!("gpu-bench: unknown test key {k:?}; run --list-tests to see all keys");
+                        return CliAction::Exit(2);
+                    }
+                },
+                None => {
+                    eprintln!("gpu-bench: --test requires a test key");
+                    return CliAction::Exit(2);
                 }
             },
             "--stress" => {
-                let secs = args.get(i + 1).and_then(|v| v.parse::<f64>().ok());
+                let secs = args.get(i + 1).and_then(|v| (!v.starts_with('-')).then(|| v.parse::<f64>().ok()).flatten());
                 if secs.is_some() {
                     i += 1;
                 }
-                mode = Some(Some(Plan::stress(secs.unwrap_or(180.0).max(10.0))));
+                stress_secs = Some(secs.unwrap_or(180.0).max(1.0));
             }
             "--seconds" => match next(&mut i).and_then(|v| v.parse::<f64>().ok()) {
                 Some(s) if s > 0.0 => seconds = Some(s),
                 _ => {
                     eprintln!("gpu-bench: --seconds needs a positive number");
-                    return Command::Exit(2);
+                    return CliAction::Exit(2);
                 }
             },
-            "--json" => match next(&mut i) {
-                Some(p) => json = Some(PathBuf::from(p)),
+            "--warmup" => match next(&mut i).and_then(|v| v.parse::<f64>().ok()) {
+                Some(w) if w >= 0.0 => warmup = Some(w),
+                _ => {
+                    eprintln!("gpu-bench: --warmup needs a non-negative number");
+                    return CliAction::Exit(2);
+                }
+            },
+            "--timeout" => match next(&mut i).and_then(|v| v.parse::<f64>().ok()) {
+                Some(t) if t > 0.0 => timeout = Some(t),
+                _ => {
+                    eprintln!("gpu-bench: --timeout needs a positive number");
+                    return CliAction::Exit(2);
+                }
+            },
+            "--no-native" => {}
+            "--allow-software" => allow_software = true,
+            "--json" => {
+                json_flag = true;
+                if let Some(nxt) = args.get(i + 1) {
+                    if !nxt.starts_with('-') {
+                        json_path = Some(PathBuf::from(nxt));
+                        i += 1;
+                    }
+                }
+            }
+            "--json-dir" => match next(&mut i) {
+                Some(p) => json_dir = Some(PathBuf::from(p)),
                 None => {
-                    eprintln!("{USAGE}");
-                    return Command::Exit(2);
+                    eprintln!("gpu-bench: --json-dir requires a directory path");
+                    return CliAction::Exit(2);
                 }
             },
-            "--no-native" => native = false,
+            "--preview-fd" => match next(&mut i).and_then(|v| v.parse::<i32>().ok()) {
+                Some(fd) if fd >= 0 => preview_fd = Some(fd),
+                _ => {
+                    eprintln!("gpu-bench: invalid --preview-fd");
+                    return CliAction::Exit(2);
+                }
+            },
             other => {
                 eprintln!("gpu-bench: unknown argument {other}\n{USAGE}");
-                return Command::Exit(2);
+                return CliAction::Exit(2);
             }
         }
         i += 1;
     }
-    let Some(mode) = mode else {
-        return Command::Run(None);
-    };
-    let mut plan = mode.unwrap_or_else(|| Plan::all(5.0, native));
-    if let Some(s) = seconds {
-        if !plan.stress {
-            plan.seconds = s;
+
+    #[cfg(not(target_os = "emscripten"))]
+    if is_worker_probe {
+        let api = match api_sel {
+            ApiSel::One(a) => Some(a),
+            _ => None,
+        };
+        return CliAction::WorkerProbe { api, allow_software };
+    }
+
+    #[cfg(not(target_os = "emscripten"))]
+    if is_worker {
+        let api = match api_sel {
+            ApiSel::One(a) => a,
+            _ => {
+                eprintln!("gpu-bench: --worker requires --api gles2|gles3|vulkan");
+                return CliAction::Exit(2);
+            }
+        };
+        if let Some(secs) = stress_secs {
+            return CliAction::WorkerStress { api, seconds: secs, allow_software, preview_fd };
+        }
+        let Some(test) = single_test else {
+            eprintln!("gpu-bench: --worker requires --test KEY or --stress SECONDS");
+            return CliAction::Exit(2);
+        };
+        let def_s = if test.suite() == Suite::Full { 2.0 } else { 5.0 };
+        let def_w = if test.suite() == Suite::Full { bench::FULL_WARMUP } else { bench::BASIC_WARMUP };
+        return CliAction::WorkerTest {
+            api,
+            test,
+            seconds: seconds.unwrap_or(def_s),
+            warmup: warmup.unwrap_or(def_w),
+            allow_software,
+            preview_fd,
+        };
+    }
+    #[cfg(target_os = "emscripten")]
+    let _ = (is_worker, is_worker_probe, preview_fd);
+
+    if is_probe_apis {
+        let api = match api_sel {
+            ApiSel::One(a) => Some(a),
+            _ => None,
+        };
+        return CliAction::ProbeApis { api, json: json_flag, allow_software };
+    }
+    if is_list_tests {
+        let api = match api_sel {
+            ApiSel::One(a) => Some(a),
+            _ => None,
+        };
+        return CliAction::ListTests { api, suite };
+    }
+    if is_run_all {
+        if json_flag && json_path.is_none() {
+            eprintln!("gpu-bench: --json requires a file path when used with --run-all");
+            return CliAction::Exit(2);
+        }
+        return CliAction::RunAll {
+            api: api_sel,
+            suite: suite.unwrap_or(Suite::Basic),
+            seconds,
+            warmup,
+            timeout,
+            json: json_path,
+            json_dir,
+            allow_software,
+        };
+    }
+    if let Some(test) = single_test {
+        if json_flag && json_path.is_none() {
+            eprintln!("gpu-bench: --json requires a file path when used with --test");
+            return CliAction::Exit(2);
+        }
+        return CliAction::RunSingle { api: api_sel, test, seconds, warmup, timeout, json: json_path, allow_software };
+    }
+    if let Some(secs) = stress_secs {
+        if json_flag && json_path.is_none() {
+            eprintln!("gpu-bench: --json requires a file path when used with --stress");
+            return CliAction::Exit(2);
+        }
+        return CliAction::RunStress { api: api_sel, seconds: secs, timeout, json: json_path, allow_software };
+    }
+
+    CliAction::Ui { allow_software }
+}
+
+fn run_list_tests(api: Option<GraphicsApi>, suite: Option<Suite>) -> i32 {
+    let show_basic = suite.is_none() || suite == Some(Suite::Basic);
+    let show_full = suite.is_none() || suite == Some(Suite::Full);
+    if show_basic {
+        println!("BASIC SUITE (6 tests)");
+        println!("{:<22} {:<10} {:<10} {:<10} name", "key", "unit", "ES2/ES3/VK", "ref");
+        for id in TestId::ALL {
+            let s = id.spec();
+            println!("{:<22} {:<10} {:<10} {:<10.1} {}", s.key, s.unit, "CORE", s.reference, s.en);
+        }
+        if show_full {
+            println!();
         }
     }
-    if !native {
-        plan.native_seconds = 0.0;
+    if show_full {
+        println!("FULL SUITE (9 groups, 20 tests)");
+        if let Some(a) = api {
+            println!("{:<22} {:<4} {:<8} {:<10} {:<8} name", "key", "grp", a.key(), "unit", "tol");
+            for id in FullTestId::ALL {
+                let s = id.spec();
+                println!(
+                    "{:<22} {:<4} {:<8} {:<10} ±{:<7} {}",
+                    s.key,
+                    s.group.spec().code,
+                    id.mode_for(a).label(),
+                    s.unit,
+                    id.tolerance_for(a),
+                    s.en
+                );
+            }
+        } else {
+            println!("{:<22} {:<4} {:<7} {:<7} {:<7} {:<10} name", "key", "grp", "ES2", "ES3", "VK", "unit");
+            for id in FullTestId::ALL {
+                let s = id.spec();
+                println!(
+                    "{:<22} {:<4} {:<7} {:<7} {:<7} {:<10} {}",
+                    s.key,
+                    s.group.spec().code,
+                    s.es2.label(),
+                    s.es3.label(),
+                    s.vk.label(),
+                    s.unit,
+                    s.en
+                );
+            }
+        }
     }
-    Command::Run(Some(Cli { plan, json }))
+    0
+}
+
+fn run_probe_apis_cli(filter: Option<GraphicsApi>, json: bool, allow_software: bool) -> i32 {
+    let all = worker::probe_all_apis(allow_software);
+    let list: Vec<ApiAvailability> = all.into_iter().filter(|a| filter.is_none_or(|f| a.api == f)).collect();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&list).unwrap_or_else(|_| "[]".into()));
+    } else {
+        println!("{:<10} {:<12} DRIVER / REASON", "API", "STATUS");
+        for a in &list {
+            let detail = match &a.info {
+                Some(i) => format!(
+                    "{} ({}) [{}]{}",
+                    i.driver_renderer,
+                    i.driver_version,
+                    i.dialect,
+                    if i.software_renderer { " [SOFTWARE]" } else { "" }
+                ),
+                None => a.reason.clone().unwrap_or_else(|| "unavailable".into()),
+            };
+            println!("{:<10} {:<12} {}", a.api.label(), a.status, detail);
+        }
+    }
+    if let Some(f) = filter {
+        if list.iter().any(|a| a.api == f && !a.available) {
+            return 2;
+        }
+    }
+    0
+}
+
+#[cfg(not(target_os = "emscripten"))]
+fn resolve_cli_apis(sel: ApiSel, probed: &[ApiAvailability; 3]) -> Result<Vec<ApiAvailability>, i32> {
+    match sel {
+        ApiSel::One(a) => {
+            let p = probed.iter().find(|x| x.api == a).cloned().unwrap();
+            if !p.available {
+                eprintln!("gpu-bench: {} is UNAVAILABLE: {}", a.label(), p.reason.as_deref().unwrap_or("unavailable"));
+                return Err(2);
+            }
+            Ok(vec![p])
+        }
+        ApiSel::Auto => {
+            for pref in [GraphicsApi::Gles3, GraphicsApi::Gles2, GraphicsApi::Vulkan] {
+                if let Some(p) = probed.iter().find(|x| x.api == pref && x.available) {
+                    return Ok(vec![p.clone()]);
+                }
+            }
+            eprintln!(
+                "gpu-bench: no hardware GPU API is available (pass --allow-software for CI/software rasterizers)"
+            );
+            for p in probed {
+                eprintln!("  {:<10} {} — {}", p.api.label(), p.status, p.reason.as_deref().unwrap_or(""));
+            }
+            Err(2)
+        }
+        ApiSel::All => {
+            let avail: Vec<ApiAvailability> = probed.iter().filter(|p| p.available).cloned().collect();
+            for p in probed {
+                if !p.available {
+                    eprintln!(
+                        "gpu-bench: skipping {} (UNAVAILABLE: {})",
+                        p.api.label(),
+                        p.reason.as_deref().unwrap_or("unavailable")
+                    );
+                }
+            }
+            if avail.is_empty() {
+                eprintln!("gpu-bench: no hardware GPU API is available");
+                return Err(2);
+            }
+            Ok(avail)
+        }
+    }
+}
+
+#[cfg(not(target_os = "emscripten"))]
+fn run_headless_suite(
+    avail: &ApiAvailability,
+    suite: Suite,
+    tests: &[BenchTest],
+    seconds: f64,
+    warmup: f64,
+    timeout_override: Option<f64>,
+    allow_software: bool,
+) -> result::BenchResult {
+    let device = device::collect_headless();
+    let thermo = device::Thermo::start();
+    let api = avail.api;
+    let info = avail.info.clone().unwrap_or_else(|| ApiInfo { api, ..ApiInfo::default() });
+    let mut res = result::BenchResult::new(device, api, suite, info);
+    res.thermals.start_c = thermo.celsius();
+
+    for &test in tests {
+        if !test.mode_for(api).is_applicable() {
+            res.tests.insert(test.key().into(), bench::unsupported_result(api, test));
+            continue;
+        }
+        let to = timeout_override.unwrap_or_else(|| worker::default_timeout(test, seconds));
+        let tr = match worker::WorkerHandle::spawn_test(api, test, seconds, warmup, to, allow_software, false) {
+            Ok(h) => {
+                let (w_info, r) = h.wait_test();
+                if let Some(i) = w_info {
+                    if !i.driver_renderer.is_empty() {
+                        res.device.gl_vendor = i.driver_vendor.clone();
+                        res.device.gl_renderer = i.driver_renderer.clone();
+                        res.device.gl_version = i.driver_version.clone();
+                        res.device.glsl_version = i.shader_version.clone();
+                        res.device.software_renderer = i.software_renderer;
+                        res.api_info = i;
+                    }
+                }
+                r
+            }
+            Err(e) => result::TestResult {
+                group: test.group_id().into(),
+                status: TestStatus::Crash,
+                mode: test.mode_for(api),
+                unit: test.unit().into(),
+                diagnostic: Some(result::Diagnostic {
+                    kind: "signal".into(),
+                    signal: None,
+                    stage: Some("Load".into()),
+                    message: e,
+                    stderr_tail: Vec::new(),
+                }),
+                ..result::TestResult::default()
+            },
+        };
+        if let Some(c) = thermo.celsius() {
+            let pk = res.thermals.peak_c.get_or_insert(c);
+            *pk = pk.max(c);
+        }
+        res.tests.insert(test.key().into(), tr);
+    }
+
+    res.finish();
+    res
+}
+
+#[cfg(not(target_os = "emscripten"))]
+fn run_headless_stress(
+    avail: &ApiAvailability,
+    seconds: f64,
+    timeout_override: Option<f64>,
+    allow_software: bool,
+) -> result::BenchResult {
+    let device = device::collect_headless();
+    let thermo = device::Thermo::start();
+    let api = avail.api;
+    let info = avail.info.clone().unwrap_or_else(|| ApiInfo { api, ..ApiInfo::default() });
+    let mut res = result::BenchResult::new(device, api, Suite::Basic, info);
+    res.thermals.start_c = thermo.celsius();
+    let to = timeout_override.unwrap_or(seconds + 30.0);
+    let mut samples = Vec::new();
+    match worker::WorkerHandle::spawn_stress(api, seconds, to, allow_software, false) {
+        Ok(mut h) => {
+            let outcome = loop {
+                for (sec, fps) in h.take_stress_samples() {
+                    let temp = thermo.celsius();
+                    if let Some(c) = temp {
+                        let pk = res.thermals.peak_c.get_or_insert(c);
+                        *pk = pk.max(c);
+                    }
+                    samples.push((sec, fps, temp));
+                }
+                if let Some(out) = h.poll() {
+                    for (sec, fps) in h.take_stress_samples() {
+                        samples.push((sec, fps, thermo.celsius()));
+                    }
+                    break out;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            };
+            if let worker::WorkerOutcome::StressDone { api_info, seconds: dur, error, .. } = outcome {
+                if let Some(i) = api_info {
+                    if !i.driver_renderer.is_empty() {
+                        res.api_info = i;
+                    }
+                }
+                let fps: Vec<f64> = samples.iter().map(|s| s.1).collect();
+                let first = fps.first().copied().unwrap_or(0.0);
+                let last = fps.last().copied().unwrap_or(0.0);
+                res.stress = Some(result::StressStats {
+                    seconds: dur,
+                    first_fps: first,
+                    last_fps: last,
+                    min_fps: fps.iter().copied().fold(f64::INFINITY, f64::min).min(last),
+                    retained: if first > 0.0 { last / first } else { 0.0 },
+                    samples,
+                });
+                if let Some(err) = error {
+                    res.tests.insert(
+                        TestId::Scene.key().into(),
+                        result::TestResult {
+                            group: "basic".into(),
+                            status: TestStatus::Crash,
+                            mode: api::TestMode::Core,
+                            unit: TestId::Scene.spec().unit.into(),
+                            diagnostic: Some(result::Diagnostic {
+                                kind: "signal".into(),
+                                signal: None,
+                                stage: Some("Measure".into()),
+                                message: err,
+                                stderr_tail: Vec::new(),
+                            }),
+                            ..result::TestResult::default()
+                        },
+                    );
+                } else {
+                    res.tests.insert(
+                        TestId::Scene.key().into(),
+                        result::TestResult {
+                            group: "basic".into(),
+                            status: TestStatus::Pass,
+                            mode: api::TestMode::Core,
+                            value: last,
+                            unit: TestId::Scene.spec().unit.into(),
+                            verified: true,
+                            ..result::TestResult::default()
+                        },
+                    );
+                }
+            }
+        }
+        Err(e) => {
+            res.tests.insert(
+                TestId::Scene.key().into(),
+                result::TestResult {
+                    group: "basic".into(),
+                    status: TestStatus::Crash,
+                    mode: api::TestMode::Core,
+                    unit: TestId::Scene.spec().unit.into(),
+                    diagnostic: Some(result::Diagnostic {
+                        kind: "signal".into(),
+                        signal: None,
+                        stage: Some("Load".into()),
+                        message: e,
+                        stderr_tail: Vec::new(),
+                    }),
+                    ..result::TestResult::default()
+                },
+            );
+        }
+    }
+    res.finish();
+    res
+}
+
+fn write_json_file(path: &std::path::Path, value: &impl serde::Serialize) -> Result<(), i32> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    let json = serde_json::to_string_pretty(value).unwrap_or_default() + "\n";
+    if let Err(e) = std::fs::write(path, json) {
+        eprintln!("gpu-bench: {}: {e}", path.display());
+        return Err(1);
+    }
+    Ok(())
 }
 
 fn env_size(name: &str) -> Option<(i32, i32)> {
@@ -188,34 +734,160 @@ struct Main {
     painter: Painter,
     batch: Box<ffi::rlRenderBatch>,
     last: f64,
-    cli: Option<Cli>,
     capture: Option<Capture>,
     #[cfg_attr(not(target_os = "emscripten"), allow(dead_code))]
     reported: String,
-    exit_code: i32,
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let cli = match parse(&args) {
-        Command::Exit(code) => std::process::exit(code),
-        Command::Run(cli) => cli,
+    let action = parse_cli(&args);
+
+    let allow_software = match action {
+        CliAction::Exit(code) => std::process::exit(code),
+        #[cfg(not(target_os = "emscripten"))]
+        CliAction::WorkerProbe { api, allow_software } => {
+            std::process::exit(worker::run_probe_worker(api, allow_software));
+        }
+        #[cfg(not(target_os = "emscripten"))]
+        CliAction::WorkerTest { api, test, seconds, warmup, allow_software, preview_fd } => {
+            #[cfg(target_os = "macos")]
+            mac::begin_activity();
+            std::process::exit(worker::run_test_worker(api, test, seconds, warmup, allow_software, preview_fd));
+        }
+        #[cfg(not(target_os = "emscripten"))]
+        CliAction::WorkerStress { api, seconds, allow_software, preview_fd } => {
+            #[cfg(target_os = "macos")]
+            mac::begin_activity();
+            std::process::exit(worker::run_stress_worker(api, seconds, allow_software, preview_fd));
+        }
+        CliAction::ProbeApis { api, json, allow_software } => {
+            std::process::exit(run_probe_apis_cli(api, json, allow_software));
+        }
+        CliAction::ListTests { api, suite } => {
+            std::process::exit(run_list_tests(api, suite));
+        }
+        #[cfg(not(target_os = "emscripten"))]
+        CliAction::RunAll { api, suite, seconds, warmup, timeout, json, json_dir, allow_software } => {
+            #[cfg(target_os = "macos")]
+            mac::begin_activity();
+            let probed = worker::probe_all_apis(allow_software);
+            let targets = match resolve_cli_apis(api, &probed) {
+                Ok(t) => t,
+                Err(code) => std::process::exit(code),
+            };
+            let tests = BenchTest::for_suite(suite);
+            let secs = seconds.unwrap_or(if suite == Suite::Full { 2.0 } else { 5.0 });
+            let warm = warmup.unwrap_or(if suite == Suite::Full { bench::FULL_WARMUP } else { bench::BASIC_WARMUP });
+            let mut results = Vec::new();
+            let mut worst_code = 0i32;
+            for avail in &targets {
+                let res = run_headless_suite(avail, suite, &tests, secs, warm, timeout, allow_software);
+                let _ = store::save(&res);
+                print!("{}", summary(&res));
+                if let Some(dir) = &json_dir {
+                    let path = dir.join(res.file_name());
+                    if let Err(c) = write_json_file(&path, &res) {
+                        worst_code = worst_code.max(c);
+                    }
+                }
+                worst_code = worst_code.max(res.exit_code());
+                results.push(res);
+            }
+            if let Some(path) = &json {
+                let write_res = if results.len() == 1 {
+                    write_json_file(path, &results[0])
+                } else {
+                    write_json_file(path, &results)
+                };
+                if let Err(c) = write_res {
+                    worst_code = worst_code.max(c);
+                }
+            }
+            std::process::exit(worst_code);
+        }
+        #[cfg(not(target_os = "emscripten"))]
+        CliAction::RunSingle { api, test, seconds, warmup, timeout, json, allow_software } => {
+            #[cfg(target_os = "macos")]
+            mac::begin_activity();
+            let probed = worker::probe_all_apis(allow_software);
+            let targets = match resolve_cli_apis(api, &probed) {
+                Ok(t) => t,
+                Err(code) => std::process::exit(code),
+            };
+            let suite = test.suite();
+            let secs = seconds.unwrap_or(if suite == Suite::Full { 2.0 } else { 5.0 });
+            let warm = warmup.unwrap_or(if suite == Suite::Full { bench::FULL_WARMUP } else { bench::BASIC_WARMUP });
+            let mut results = Vec::new();
+            let mut worst_code = 0i32;
+            for avail in &targets {
+                if !test.mode_for(avail.api).is_applicable() {
+                    eprintln!("gpu-bench: {} is N/A (UNSUPPORTED) on {}", test.key(), avail.api.label());
+                    worst_code = worst_code.max(2);
+                    continue;
+                }
+                let res = run_headless_suite(avail, suite, &[test], secs, warm, timeout, allow_software);
+                let _ = store::save(&res);
+                print!("{}", summary(&res));
+                worst_code = worst_code.max(res.exit_code());
+                results.push(res);
+            }
+            if let Some(path) = &json {
+                if results.len() == 1 {
+                    if let Err(c) = write_json_file(path, &results[0]) {
+                        worst_code = worst_code.max(c);
+                    }
+                } else if !results.is_empty() {
+                    if let Err(c) = write_json_file(path, &results) {
+                        worst_code = worst_code.max(c);
+                    }
+                }
+            }
+            std::process::exit(worst_code);
+        }
+        #[cfg(not(target_os = "emscripten"))]
+        CliAction::RunStress { api, seconds, timeout, json, allow_software } => {
+            #[cfg(target_os = "macos")]
+            mac::begin_activity();
+            let probed = worker::probe_all_apis(allow_software);
+            let targets = match resolve_cli_apis(api, &probed) {
+                Ok(t) => t,
+                Err(code) => std::process::exit(code),
+            };
+            let mut worst_code = 0i32;
+            let mut results = Vec::new();
+            for avail in &targets {
+                let res = run_headless_stress(avail, seconds, timeout, allow_software);
+                let _ = store::save(&res);
+                print!("{}", summary(&res));
+                worst_code = worst_code.max(res.exit_code());
+                results.push(res);
+            }
+            if let Some(path) = &json {
+                let write_res = if results.len() == 1 {
+                    write_json_file(path, &results[0])
+                } else {
+                    write_json_file(path, &results)
+                };
+                if let Err(c) = write_res {
+                    worst_code = worst_code.max(c);
+                }
+            }
+            std::process::exit(worst_code);
+        }
+        #[cfg(target_os = "emscripten")]
+        CliAction::RunAll { .. } | CliAction::RunSingle { .. } | CliAction::RunStress { .. } => false,
+        CliAction::Ui { allow_software } => allow_software,
     };
+
+    // Interactive UI Shell (or screenshot capture)
     let capture = std::env::var("GPU_BENCH_CAPTURE").ok().map(|path| Capture {
         path,
         scene: std::env::var("GPU_BENCH_SCENE").unwrap_or_else(|_| "home".into()),
         frames: 0,
         scenery: None,
     });
-    let hidden =
-        capture.is_some() || std::env::var("GPU_BENCH_HIDDEN").is_ok_and(|v| v == "1") || (cli.is_some() && !KMS);
-    let mut cli = cli;
-    if hidden && !KMS && !WEB {
-        // A hidden window shows nothing, so frames at its resolution mean nothing.
-        if let Some(cli) = &mut cli {
-            cli.plan.native_seconds = 0.0;
-        }
-    }
+    let hidden = capture.is_some() || std::env::var("GPU_BENCH_HIDDEN").is_ok_and(|v| v == "1");
     let asked = env_size("GPU_BENCH_WINDOW");
 
     let batch = unsafe {
@@ -230,7 +902,6 @@ fn main() {
                     unsafe extern "C" {
                         fn glfwInitHint(hint: i32, value: i32);
                     }
-                    // GLFW_COCOA_MENUBAR off: no Dock icon, never frontmost.
                     glfwInitHint(0x0005_1002, 0);
                 }
             }
@@ -256,8 +927,6 @@ fn main() {
             ffi::SetWindowSize(ww, wh);
             ffi::SetWindowPosition((mw - ww) / 2, ((mh - wh) / 2).max(30));
         }
-        // The same multi-buffered 2D batch on every platform, as Gizlet OS
-        // uses, so the 2D test measures the same submission pattern.
         let mut batch = Box::new(ffi::rlLoadRenderBatch(24, 4096));
         ffi::rlSetRenderBatchActive(batch.as_mut());
         ffi::SetExitKey(0);
@@ -274,26 +943,16 @@ fn main() {
     #[cfg(target_os = "macos")]
     mac::begin_activity();
     let device = device::collect();
+    let apis = worker::probe_all_apis(allow_software || WEB);
     let now = unsafe { ffi::GetTime() };
-    let mut app = App::new(device, device::Thermo::start(), now);
+    #[cfg_attr(not(target_os = "emscripten"), allow(unused_mut))]
+    let mut app = App::new(device, apis, device::Thermo::start(), now, allow_software || WEB);
     #[cfg(target_os = "emscripten")]
     web::configure(&mut app);
     let fonts = Fonts::new([text::SEED]);
     let painter = Painter::new(fonts, Theme::default());
-    if let Some(cli) = &cli {
-        app.start(cli.plan.clone());
-    }
-    let mut state = Main {
-        app,
-        controls: input::Controls::new(),
-        painter,
-        batch,
-        last: now,
-        cli,
-        capture,
-        reported: String::new(),
-        exit_code: 0,
-    };
+    let mut state =
+        Main { app, controls: input::Controls::new(), painter, batch, last: now, capture, reported: String::new() };
     state.setup_capture();
 
     #[cfg(target_os = "emscripten")]
@@ -301,9 +960,8 @@ fn main() {
     #[cfg(not(target_os = "emscripten"))]
     {
         while state.frame() {}
-        let code = state.exit_code;
         state.close();
-        std::process::exit(code);
+        std::process::exit(0);
     }
 }
 
@@ -311,13 +969,15 @@ impl Main {
     fn setup_capture(&mut self) {
         let Some(cap) = &mut self.capture else { return };
         let app = &mut self.app;
+        let api = app.api;
+        let allow_sw = app.allow_software;
         match cap.scene.as_str() {
             "pick" => {
                 app.pick = 2;
                 app.go(Screen::Pick);
             }
-            "run" => app.start(Plan::all(2.0, false)),
-            "stress" => app.start(Plan::stress(40.0)),
+            "run" => app.start(Plan::basic(api, 2.0, false, allow_sw)),
+            "stress" => app.start(Plan::stress(api, 40.0, allow_sw)),
             "result" => {
                 if let Some(s) = app.results.first() {
                     app.shown = Some(s.result.clone());
@@ -331,23 +991,21 @@ impl Main {
         app.since = -10.0;
     }
 
-    /// Whether the capture is ready to be taken this frame.
     fn capture_ready(&self) -> bool {
         let Some(cap) = &self.capture else { return false };
         if cap.frames < 6 {
             return false;
         }
         match cap.scene.as_str() {
-            "run" => self.app.runner.as_ref().is_some_and(|r| {
+            "run" => self.app.runner.as_ref().is_none_or(|r| {
                 let at = std::env::var("GPU_BENCH_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
-                r.at >= at && r.stage == Stage::Measure && r.live_value().is_some()
+                r.at >= at && r.stage == Stage::Measure && r.live_value().is_some() && r.preview().is_some()
             }),
-            "stress" => self.app.runner.as_ref().is_some_and(|r| r.chart.len() >= 4),
+            "stress" => self.app.runner.as_ref().is_none_or(|r| r.chart.len() >= 4),
             _ => true,
         }
     }
 
-    /// One frame; false once the app should close.
     fn frame(&mut self) -> bool {
         let now = unsafe { ffi::GetTime() };
         let dt = ((now - self.last) as f32).clamp(0.0, 0.1);
@@ -390,7 +1048,6 @@ impl Main {
             if ready {
                 if let Some(cap) = &self.capture {
                     let image = ffi::LoadImageFromScreen();
-                    // Blending leaves partial alpha in the framebuffer; pictures are opaque.
                     if image.format == ffi::PixelFormat::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 as i32
                         && !image.data.is_null()
                     {
@@ -415,21 +1072,6 @@ impl Main {
         self.app.after_frame();
         #[cfg(target_os = "emscripten")]
         self.report();
-        if let (Some(cli), Some(done)) = (&self.cli, self.app.finished.take()) {
-            print!("{}", summary(&done));
-            if let Some(path) = &cli.json {
-                let json = serde_json::to_string_pretty(&done).unwrap_or_default() + "\n";
-                if let Err(e) = std::fs::write(path, json) {
-                    eprintln!("gpu-bench: {}: {e}", path.display());
-                    self.exit_code = 1;
-                }
-            }
-            if !done.verified {
-                self.exit_code = self.exit_code.max(3);
-            }
-            return false;
-        }
-        // In a browser raylib's WindowShouldClose sleeps, which needs Asyncify; a page never closes itself.
         !self.app.quit && (WEB || !unsafe { ffi::WindowShouldClose() })
     }
 
@@ -465,35 +1107,49 @@ impl Main {
     }
 }
 
-/// The text the command line prints after a run.
+/// Concise CLI summary printed after a headless run.
+#[cfg_attr(target_os = "emscripten", allow(dead_code))]
 fn summary(r: &result::BenchResult) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "gpu-bench {VERSION} on {} · {} ({})",
+        "gpu-bench {VERSION} [{} · {}] on {} · {} ({})",
+        r.api.label(),
+        r.suite.key().to_uppercase(),
         r.device.short(),
         r.device.platform_label(),
-        r.device.gl_renderer
+        r.driver_renderer()
     );
-    for id in TestId::ALL {
-        if let Some(t) = r.test(id) {
-            let _ = writeln!(
-                out,
-                "  {:<15} {:>10} {:<10} score {:>7.0}  {}",
-                id.key(),
-                score::format_value(t.value),
-                id.spec().unit,
-                if t.verified { score::score(id, t.value) } else { 0.0 },
-                if t.verified { "verified" } else { "CHECK FAILED" }
-            );
-            if let Some(n) = &t.native {
+    let tests = BenchTest::for_suite(r.suite);
+    for bt in tests {
+        let Some(t) = r.test_any(bt) else { continue };
+        match t.status {
+            TestStatus::Pass => {
                 let _ = writeln!(
                     out,
-                    "  {:<15} {:.1} FPS avg, {:.1} 1% low, {:.1} ms p99 at {}x{}",
-                    "  native", n.avg_fps, n.low1_fps, n.p99_ms, n.resolution[0], n.resolution[1]
+                    "  {:<22} {:>10} {:<10} score {:>7.0}  PASS ({})",
+                    bt.key(),
+                    score::format_value(t.value),
+                    bt.unit(),
+                    score::score_test(bt, t.value),
+                    t.mode.label()
                 );
             }
+            TestStatus::Unsupported => {
+                let _ = writeln!(out, "  {:<22} {:>10} {:<10} {:>13}  N/A", bt.key(), "—", "", "");
+            }
+            other => {
+                let diag = t.short_diagnostic().unwrap_or_default();
+                let _ = writeln!(out, "  {:<22} {:<10}  {}", bt.key(), other.as_str(), diag);
+            }
+        }
+        if let Some(n) = &t.native {
+            let _ = writeln!(
+                out,
+                "  {:<22} {:.1} FPS avg, {:.1} 1% low, {:.1} ms p99 at {}x{}",
+                "  native", n.avg_fps, n.low1_fps, n.p99_ms, n.resolution[0], n.resolution[1]
+            );
         }
     }
     if let Some(s) = &r.stress {
@@ -506,14 +1162,27 @@ fn summary(r: &result::BenchResult) -> String {
             s.retained * 100.0
         );
     }
-    match r.composite_now() {
-        Some(c) => {
+    let _ = writeln!(
+        out,
+        "  coverage {} (PASS {} / FAIL {} / CRASH {} / TIMEOUT {} / N/A {})",
+        r.coverage.ratio_str(),
+        r.coverage.passed,
+        r.coverage.failed,
+        r.coverage.crashed,
+        r.coverage.timed_out,
+        r.coverage.unsupported
+    );
+    match (r.composite_now(), r.partial_composite_now()) {
+        (Some(c), _) => {
             let _ = writeln!(out, "  composite {c:.0}");
         }
-        None if r.stress.is_none() => {
-            let _ = writeln!(out, "  composite - (needs all six tests verified)");
+        (None, Some(pc)) => {
+            let _ = writeln!(out, "  composite - (partial avg {pc:.0}, unofficial)");
         }
-        None => {}
+        (None, None) if r.stress.is_none() => {
+            let _ = writeln!(out, "  composite - (requires all applicable tests PASS)");
+        }
+        _ => {}
     }
     out
 }
@@ -529,14 +1198,10 @@ mod mac {
         fn objc_msgSend();
     }
 
-    /// Tells macOS that a timed, user-started activity is running, so App
-    /// Nap and background scheduling do not slow the benchmark down when its
-    /// window is hidden or behind others.
     pub fn begin_activity() {
         type Send0 = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
         type SendStr = unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_char) -> *mut c_void;
         type SendActivity = unsafe extern "C" fn(*mut c_void, *mut c_void, u64, *mut c_void) -> *mut c_void;
-        // NSActivityUserInitiated | NSActivityLatencyCritical
         const OPTIONS: u64 = 0x00FF_FFFF | 0xFF_0000_0000;
         unsafe {
             let raw = objc_msgSend as unsafe extern "C" fn();
@@ -554,7 +1219,6 @@ mod mac {
             }
             let activity =
                 send_activity(info, sel_registerName(c"beginActivityWithOptions:reason:".as_ptr()), OPTIONS, reason);
-            // Kept for the life of the process.
             if !activity.is_null() {
                 send0(activity, sel_registerName(c"retain".as_ptr()));
             }
@@ -577,7 +1241,6 @@ mod art {
         let (w, h) = (p.w, p.h);
         let lime = rgb(0xa3e635);
         if icon {
-            // A chip with three rising bars on a dark gradient with a faint grid, full bleed.
             p.gradient_v(0.0, 0.0, w, h, rgb(0x1a2533), rgb(0x0b0f14));
             let step = w / 12.0;
             for k in 1..12 {
@@ -609,7 +1272,6 @@ mod art {
             }
             return;
         }
-        // Cover: the scene with the name on a dark band.
         p.gradient_v(
             0.0,
             h * 0.45,
@@ -627,7 +1289,7 @@ mod art {
         let tw = p.text(title, x + 34.0, h * 0.6, 96.0, Weight::Display, rgb(0xe6edf6));
         p.text(sub, x + 52.0 + tw, h * 0.6 + 52.0, 34.0, Weight::Bold, lime);
         p.text(
-            "Fill · ALU · 3D · 2D · Texture · Scene",
+            "GLES 2.0 · GLES 3.0 · Vulkan · Basic 6 + Full 20",
             x + 36.0,
             h * 0.6 + 122.0,
             26.0,
@@ -655,7 +1317,6 @@ mod web {
         unsafe { (gb_screen_pixels(0).max(1), gb_screen_pixels(1).max(1)) }
     }
 
-    /// Follows the page's canvas size.
     pub fn fit_canvas() {
         let (w, h) = screen_pixels();
         unsafe {
@@ -665,11 +1326,11 @@ mod web {
         }
     }
 
-    /// Shorter tests when the page asks (`globalThis.gbTestSeconds`), for its own checks.
     pub fn configure(app: &mut App) {
         let secs = unsafe { emscripten_run_script_int(c"(globalThis.gbTestSeconds | 0)".as_ptr()) };
         if secs > 0 {
             app.seconds = secs as f64;
+            app.full_seconds = secs as f64;
             app.stress_seconds = (secs * 6) as f64;
         }
     }

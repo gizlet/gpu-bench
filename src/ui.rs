@@ -2,19 +2,20 @@
 //! short side is 720 units and its long side at least 960, so one layout
 //! fits 640×480, 1024×768 and any desktop window.
 
+use crate::api::{GraphicsApi, Suite, TestMode, TestStatus};
 use crate::app::{App, Screen, MENU};
 use crate::bench::{Runner, Stage};
 use crate::input::{Button, Controls};
-use crate::result::{short_renderer, short_time, BenchResult, TestResult};
-use crate::score::{self, TestId};
+use crate::result::{compare_test_delta, short_renderer, short_time, BenchResult, TestResult};
+use crate::score::{self, BenchTest, FullGroup, FullTestId, TestId};
 use crate::store;
 use crate::text::Lang;
 use raylib_sys::{self as ffi, Color};
 use rayui::paint::Painter;
 use rayui::platform::fonts::Weight;
 
-const M: f32 = 40.0;
-const TOP: f32 = 112.0;
+const M: f32 = 36.0;
+const TOP: f32 = 104.0;
 
 const fn rgb(hex: u32) -> Color {
     Color { r: (hex >> 16) as u8, g: (hex >> 8) as u8, b: hex as u8, a: 255 }
@@ -50,8 +51,38 @@ fn tr(lang: Lang, zh: String, en: String) -> String {
     }
 }
 
-fn name(lang: Lang, id: TestId) -> &'static str {
-    lang.pick(id.spec().zh, id.spec().en)
+fn test_name(lang: Lang, t: BenchTest) -> &'static str {
+    lang.pick(t.zh(), t.en())
+}
+
+fn test_value_text(t: BenchTest, value: f64) -> String {
+    format!("{} {}", score::format_value(value), t.unit())
+}
+
+fn status_color(s: TestStatus) -> Color {
+    match s {
+        TestStatus::Pass => LIME,
+        TestStatus::Fail | TestStatus::Crash => CORAL,
+        TestStatus::Timeout => AMBER,
+        TestStatus::Unsupported => FAINT,
+    }
+}
+
+fn status_short(s: TestStatus) -> &'static str {
+    match s {
+        TestStatus::Pass => "PASS",
+        TestStatus::Fail => "FAIL",
+        TestStatus::Crash => "CRASH",
+        TestStatus::Timeout => "TIME",
+        TestStatus::Unsupported => "N/A",
+    }
+}
+
+fn group_code(t: BenchTest) -> &'static str {
+    match t {
+        BenchTest::Basic(_) => "B",
+        BenchTest::Full(id) => id.spec().group.spec().code,
+    }
 }
 
 pub fn draw(app: &App, p: &mut Painter, c: &Controls) {
@@ -70,12 +101,12 @@ pub fn draw(app: &App, p: &mut Painter, c: &Controls) {
     }
     let title = match app.screen {
         Screen::Home => app.lang.pick("显卡跑分", "GPU Bench"),
-        Screen::Pick => app.lang.pick("单项测试", "Single test"),
+        Screen::Pick => app.lang.pick("单项测试", "Single Test"),
         Screen::Run if app.runner.as_ref().is_some_and(|r| r.plan.stress) => {
-            app.lang.pick("热稳定性压测", "Thermal stress")
+            app.lang.pick("热稳定性压测", "Thermal Stress")
         }
         Screen::Run => app.lang.pick("正在跑分", "Running"),
-        Screen::Result => app.lang.pick("成绩", "Result"),
+        Screen::Result => app.lang.pick("成绩报告", "Result"),
         Screen::Compare => app.lang.pick("成绩对比", "Compare"),
     };
     header(p, app, title);
@@ -93,40 +124,151 @@ pub fn draw(app: &App, p: &mut Painter, c: &Controls) {
 
 fn header(p: &mut Painter, app: &App, title: &str) {
     let w = p.w;
-    p.rect(M, 30.0, 8.0, 36.0, 3.0, LIME);
-    let x = M + 22.0;
-    let tw = p.text(title, x, 24.0, 36.0, Weight::Display, TEXT);
+    p.rect(M, 26.0, 8.0, 36.0, 3.0, LIME);
+    let x = M + 20.0;
+    let tw = p.text(title, x, 20.0, 34.0, Weight::Display, TEXT);
     if title != app.lang.pick("显卡跑分", "GPU Bench") || app.lang == Lang::Zh {
-        p.text("GPU BENCH", x + tw + 16.0, 40.0, 17.0, Weight::Bold, LIME);
+        p.text("v0.2", x + tw + 12.0, 36.0, 15.0, Weight::Bold, FAINT);
     }
-    let renderer = short_renderer(&app.device.gl_renderer);
-    let short = app.device.short();
-    let chip = if short.contains(renderer.as_str()) { short } else { format!("{short} · {renderer}") };
-    let chip = p.fit(&chip, (w * 0.42).min(520.0), 18.0, Weight::Regular);
-    let cw = p.measure(&chip, 18.0, Weight::Regular) + 30.0;
-    p.rect(w - M - cw, 28.0, cw, 38.0, 19.0, PANEL);
-    p.outline(w - M - cw, 28.0, cw, 38.0, 19.0, 1.5, LINE);
-    p.text_mid(&chip, w - M - cw + 15.0, 47.0, 18.0, Weight::Regular, MUTED);
-    p.rect(M, 90.0, w - 2.0 * M, 1.5, 0.0, LINE);
+
+    match app.screen {
+        Screen::Home | Screen::Pick => {
+            draw_api_tabs(p, app, w - M, 44.0);
+        }
+        Screen::Compare => {
+            draw_compare_filter_tabs(p, app, w - M, 44.0);
+        }
+        Screen::Run | Screen::Result => {
+            let (api, renderer) = match app.screen {
+                Screen::Run => {
+                    let api = app.runner.as_ref().map(|r| r.plan.api).unwrap_or(app.api);
+                    let ren = app
+                        .runner
+                        .as_ref()
+                        .map(|r| short_renderer(r.result.driver_renderer()))
+                        .unwrap_or_else(|| short_renderer(&app.device.gl_renderer));
+                    (api, ren)
+                }
+                _ => {
+                    let api = app.shown.as_ref().map(|r| r.api).unwrap_or(app.api);
+                    let ren = app
+                        .shown
+                        .as_ref()
+                        .map(|r| short_renderer(r.driver_renderer()))
+                        .unwrap_or_else(|| short_renderer(&app.device.gl_renderer));
+                    (api, ren)
+                }
+            };
+            let chip = format!("{} · {}", api.label(), if renderer.is_empty() { app.device.short() } else { renderer });
+            let chip = p.fit(&chip, (w * 0.48).min(520.0), 17.0, Weight::Bold);
+            let cw = p.measure(&chip, 17.0, Weight::Bold) + 28.0;
+            p.rect(w - M - cw, 25.0, cw, 38.0, 19.0, PANEL);
+            p.outline(w - M - cw, 25.0, cw, 38.0, 19.0, 1.5, LINE_HI);
+            p.text_mid(&chip, w - M - cw + 14.0, 44.0, 17.0, Weight::Bold, CYAN);
+        }
+    }
+    p.rect(M, 84.0, w - 2.0 * M, 1.5, 0.0, LINE);
+}
+
+fn draw_api_tabs(p: &mut Painter, app: &App, right: f32, cy: f32) {
+    let tab_labels =
+        [(GraphicsApi::Gles2, "GLES 2.0"), (GraphicsApi::Gles3, "GLES 3.0"), (GraphicsApi::Vulkan, "Vulkan")];
+    let gap = 8.0;
+    let cap_w = 34.0;
+    let tab_ws: Vec<f32> = tab_labels.iter().map(|(_, s)| p.measure(s, 16.0, Weight::Bold) + 34.0).collect();
+    let total_w = cap_w * 2.0 + tab_ws.iter().sum::<f32>() + gap * 4.0;
+    let mut x = right - total_w;
+
+    // L1 cap
+    p.rect(x, cy - 14.0, cap_w, 28.0, 7.0, PANEL_HI);
+    p.outline(x, cy - 14.0, cap_w, 28.0, 7.0, 1.2, LINE_HI);
+    p.text_center("L1", x + cap_w / 2.0, cy, 14.0, Weight::Bold, MUTED);
+    x += cap_w + gap;
+
+    for (i, (api, label)) in tab_labels.into_iter().enumerate() {
+        let tw = tab_ws[i];
+        let avail = app.api_status(api).available;
+        let active = app.api == api;
+        let bg = if active { PANEL_HI } else { PANEL };
+        let border = if active {
+            if avail {
+                LIME
+            } else {
+                CORAL
+            }
+        } else {
+            LINE
+        };
+        p.rect(x, cy - 18.0, tw, 36.0, 18.0, bg);
+        p.outline(x, cy - 18.0, tw, 36.0, 18.0, if active { 2.0 } else { 1.2 }, border);
+        let dot_c = if avail { LIME } else { CORAL };
+        p.circle(x + 14.0, cy, 4.5, dot_c);
+        let tc = if active {
+            TEXT
+        } else if avail {
+            MUTED
+        } else {
+            FAINT
+        };
+        p.text_mid(label, x + 24.0, cy, 16.0, Weight::Bold, tc);
+        x += tw + gap;
+    }
+
+    // R1 cap
+    p.rect(x, cy - 14.0, cap_w, 28.0, 7.0, PANEL_HI);
+    p.outline(x, cy - 14.0, cap_w, 28.0, 7.0, 1.2, LINE_HI);
+    p.text_center("R1", x + cap_w / 2.0, cy, 14.0, Weight::Bold, MUTED);
+}
+
+fn draw_compare_filter_tabs(p: &mut Painter, app: &App, right: f32, cy: f32) {
+    let tabs: [(Option<GraphicsApi>, &str); 4] = [
+        (None, app.lang.pick("全部", "All")),
+        (Some(GraphicsApi::Gles2), "GLES 2.0"),
+        (Some(GraphicsApi::Gles3), "GLES 3.0"),
+        (Some(GraphicsApi::Vulkan), "Vulkan"),
+    ];
+    let gap = 6.0;
+    let cap_w = 32.0;
+    let ws: Vec<f32> = tabs.iter().map(|(_, s)| p.measure(s, 15.0, Weight::Bold) + 22.0).collect();
+    let total_w = cap_w * 2.0 + ws.iter().sum::<f32>() + gap * 5.0;
+    let mut x = right - total_w;
+
+    p.rect(x, cy - 14.0, cap_w, 28.0, 7.0, PANEL_HI);
+    p.outline(x, cy - 14.0, cap_w, 28.0, 7.0, 1.2, LINE_HI);
+    p.text_center("L1", x + cap_w / 2.0, cy, 13.0, Weight::Bold, MUTED);
+    x += cap_w + gap;
+
+    for (i, (flt, label)) in tabs.into_iter().enumerate() {
+        let tw = ws[i];
+        let active = app.cmp_filter == flt;
+        p.rect(x, cy - 16.0, tw, 32.0, 16.0, if active { PANEL_HI } else { PANEL });
+        p.outline(x, cy - 16.0, tw, 32.0, 16.0, if active { 2.0 } else { 1.2 }, if active { CYAN } else { LINE });
+        p.text_center(label, x + tw / 2.0, cy, 15.0, Weight::Bold, if active { TEXT } else { MUTED });
+        x += tw + gap;
+    }
+
+    p.rect(x, cy - 14.0, cap_w, 28.0, 7.0, PANEL_HI);
+    p.outline(x, cy - 14.0, cap_w, 28.0, 7.0, 1.2, LINE_HI);
+    p.text_center("R1", x + cap_w / 2.0, cy, 13.0, Weight::Bold, MUTED);
 }
 
 type Hints = Vec<(String, String)>;
 
 fn footer(p: &mut Painter, hints: &Hints) {
-    let y = p.h - 38.0;
-    p.rect(M, p.h - 72.0, p.w - 2.0 * M, 1.5, 0.0, LINE);
+    let y = p.h - 36.0;
+    p.rect(M, p.h - 68.0, p.w - 2.0 * M, 1.5, 0.0, LINE);
     let mut x = M;
     for (key, label) in hints {
-        x += keycap(p, x, y, key) + 10.0;
-        x += p.text_mid(label, x, y, 19.0, Weight::Regular, MUTED) + 28.0;
+        x += keycap(p, x, y, key) + 8.0;
+        x += p.text_mid(label, x, y, 17.0, Weight::Regular, MUTED) + 22.0;
     }
 }
 
 fn keycap(p: &mut Painter, x: f32, cy: f32, key: &str) -> f32 {
-    let w = (p.measure(key, 16.0, Weight::Bold) + 18.0).max(32.0);
-    p.rect(x, cy - 15.0, w, 30.0, 7.0, PANEL_HI);
-    p.outline(x, cy - 15.0, w, 30.0, 7.0, 1.5, LINE_HI);
-    p.text_center(key, x + w / 2.0, cy, 16.0, Weight::Bold, TEXT);
+    let w = (p.measure(key, 15.0, Weight::Bold) + 16.0).max(30.0);
+    p.rect(x, cy - 14.0, w, 28.0, 7.0, PANEL_HI);
+    p.outline(x, cy - 14.0, w, 28.0, 7.0, 1.5, LINE_HI);
+    p.text_center(key, x + w / 2.0, cy, 15.0, Weight::Bold, TEXT);
     w
 }
 
@@ -140,14 +282,22 @@ fn hint(c: &Controls, b: Button, label: &str) -> (String, String) {
 }
 
 fn card(p: &mut Painter, x: f32, y: f32, w: f32, h: f32) {
-    p.rect(x, y, w, h, 16.0, PANEL);
-    p.outline(x, y, w, h, 16.0, 1.5, LINE);
+    p.rect(x, y, w, h, 14.0, PANEL);
+    p.outline(x, y, w, h, 14.0, 1.5, LINE);
 }
 
 fn focus_card(p: &mut Painter, x: f32, y: f32, w: f32, h: f32, color: Color) {
-    p.shadow(x, y, w, h, 16.0, 14.0, 0.5);
-    p.rect(x, y, w, h, 16.0, PANEL_HI);
-    p.outline(x, y, w, h, 16.0, 2.5, color);
+    p.shadow(x, y, w, h, 14.0, 12.0, 0.45);
+    p.rect(x, y, w, h, 14.0, PANEL_HI);
+    p.outline(x, y, w, h, 14.0, 2.2, color);
+}
+
+fn pill(p: &mut Painter, x: f32, cy: f32, text: &str, size: f32, fg: Color, bg: Color) -> f32 {
+    let w = p.measure(text, size, Weight::Bold) + 18.0;
+    let h = size + 10.0;
+    p.rect(x, cy - h / 2.0, w, h, h / 2.0, bg);
+    p.text_center(text, x + w / 2.0, cy, size, Weight::Bold, fg);
+    w
 }
 
 fn check_mark(p: &mut Painter, cx: f32, cy: f32, r: f32, color: Color) {
@@ -169,185 +319,380 @@ fn bar(p: &mut Painter, x: f32, y: f32, w: f32, h: f32, t: f32, color: Color) {
     }
 }
 
-fn value_text(id: TestId, value: f64) -> String {
-    format!("{} {}", score::format_value(value), id.spec().unit)
-}
-
 // ---- Home --------------------------------------------------------------
 
 fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     let (w, lang) = (p.w, app.lang);
-    let lw = ((w - 3.0 * M) * 0.56).min(640.0);
-    let (th, gap) = (106.0, 14.0);
-    let est = app.plan_all().estimate().round() as i32;
+    let lw = ((w - 3.0 * M) * 0.55).min(620.0);
+    let avail = app.active_api().available;
+    let (th, gap) = (92.0, 11.0);
+    let basic_est = app.plan_basic().estimate().round() as i32;
+    let full_est = app.plan_full().estimate().round() as i32;
+    let full_app = FullTestId::applicable_count(app.api);
     let minutes = (app.stress_seconds / 60.0).round() as i32;
     let n = app.results.len();
-    let items: [(&str, String); MENU] = [
+
+    let items: [(&str, String, bool); MENU] = [
         (
-            lang.pick("运行全部测试", "Run all tests"),
-            tr(lang, format!("6 项测试 · 约 {est} 秒"), format!("6 tests · about {est} s")),
-        ),
-        (lang.pick("单项测试", "Single test"), lang.pick("挑一项单独运行", "Run one test on its own").into()),
-        (
-            lang.pick("热稳定性压测", "Thermal stress"),
+            lang.pick("Basic 基准跑分", "Basic Benchmark"),
             tr(
                 lang,
-                format!("满载 {minutes} 分钟，看会不会降频"),
-                format!("{minutes} minutes of load: does it throttle?"),
+                format!("6 项核心吞吐测试 · 约 {basic_est} 秒"),
+                format!("6 core throughput tests · ~{basic_est} s"),
             ),
+            avail,
         ),
         (
-            lang.pick("成绩与对比", "Results & compare"),
-            tr(lang, format!("{n} 份成绩，两两对比"), format!("{n} saved results side by side")),
+            lang.pick("Full 覆盖与吞吐测试", "Full Coverage & Perf"),
+            tr(
+                lang,
+                format!("9 组 {full_app}/20 项指令覆盖 + 吞吐 · 约 {full_est} 秒"),
+                format!("9 groups, {full_app}/20 coverage + perf · ~{full_est} s"),
+            ),
+            avail,
+        ),
+        (
+            lang.pick("单项测试", "Single Test"),
+            lang.pick("Basic 6 + Full 20 任选一项单独跑", "Pick any Basic (6) or Full (20) test").into(),
+            avail,
+        ),
+        (
+            lang.pick("热稳定性压测", "Thermal Stress"),
+            tr(
+                lang,
+                format!("满载 {minutes} 分钟，监测降频与温度曲线"),
+                format!("{minutes} min sustained load: throttling & thermals"),
+            ),
+            avail,
+        ),
+        (
+            lang.pick("成绩与对比", "Results & Compare"),
+            tr(
+                lang,
+                format!("{n} 份成绩，支持跨 API / 跨驱动对比"),
+                format!("{n} saved results: cross-API & cross-driver diff"),
+            ),
+            true,
         ),
     ];
-    for (i, (title, sub)) in items.iter().enumerate() {
+
+    for (i, (title, sub, enabled)) in items.iter().enumerate() {
         let y = TOP + i as f32 * (th + gap);
         let focus = app.menu == i;
-        let shift = if focus { 6.0 * ease(((app.now - app.since) / 0.25) as f32) } else { 0.0 };
+        let shift = if focus { 5.0 * ease(((app.now - app.since) / 0.25) as f32) } else { 0.0 };
         let x = M + shift;
+        let accent = if *enabled { LIME } else { CORAL };
         if focus {
-            focus_card(p, x, y, lw, th, LIME);
-            p.rect(x + 14.0, y + 22.0, 5.0, th - 44.0, 2.5, LIME);
+            focus_card(p, x, y, lw, th, accent);
+            p.rect(x + 12.0, y + 18.0, 5.0, th - 36.0, 2.5, accent);
         } else {
-            card(p, x, y, lw, th);
+            p.rect(x, y, lw, th, 14.0, if *enabled { PANEL } else { alpha(PANEL, 0.55) });
+            p.outline(x, y, lw, th, 14.0, 1.5, if *enabled { LINE } else { alpha(LINE, 0.6) });
         }
         p.text_mid(
             &format!("{:02}", i + 1),
-            x + 34.0,
+            x + 30.0,
             y + th / 2.0,
-            30.0,
+            26.0,
             Weight::Display,
-            if focus { LIME } else { FAINT },
+            if focus { accent } else { FAINT },
         );
-        let tx = x + 94.0;
-        p.text(title, tx, y + 20.0, 27.0, Weight::Bold, TEXT);
-        let sub = p.fit(sub, lw - 110.0, 19.0, Weight::Regular);
-        p.text(&sub, tx, y + 62.0, 19.0, Weight::Regular, MUTED);
+        let tx = x + 82.0;
+        p.text(title, tx, y + 15.0, 24.0, Weight::Bold, if *enabled { TEXT } else { FAINT });
+        if !*enabled {
+            let tag = lang.pick("不可用", "Unavailable");
+            let tw = p.measure(tag, 14.0, Weight::Bold) + 18.0;
+            pill(p, x + lw - tw - 16.0, y + 29.0, tag, 14.0, CORAL, alpha(CORAL, 0.16));
+        }
+        let sub = p.fit(sub, lw - 102.0, 17.0, Weight::Regular);
+        p.text(&sub, tx, y + 53.0, 17.0, Weight::Regular, if *enabled { MUTED } else { FAINT });
     }
 
-    let x1 = M + lw + M;
+    let x1 = M + lw + 28.0;
     let w1 = w - x1 - M;
-    let ch = 226.0;
-    card(p, x1, TOP, w1, ch);
-    p.text(lang.pick("最近成绩", "Latest result"), x1 + 24.0, TOP + 20.0, 19.0, Weight::Regular, MUTED);
-    match app.latest() {
-        Some(r) => {
-            let comp = r.composite_now().unwrap_or(0.0);
-            let nw = p.text(&format!("{comp:.0}"), x1 + 22.0, TOP + 46.0, 72.0, Weight::Display, LIME);
-            p.text(lang.pick("综合分", "composite"), x1 + 32.0 + nw, TOP + 90.0, 19.0, Weight::Regular, MUTED);
-            let who =
-                p.fit(&format!("{} · {}", r.device.short(), r.device.platform_label()), w1 - 48.0, 21.0, Weight::Bold);
-            p.text(&who, x1 + 24.0, TOP + 138.0, 21.0, Weight::Bold, TEXT);
-            let when = format!(
-                "{} · {}",
-                short_time(&r.ran_at),
-                if r.verified {
-                    lang.pick("画面校验通过", "verified")
-                } else {
-                    lang.pick("有项目未通过校验", "not verified")
-                }
-            );
-            p.text(&when, x1 + 24.0, TOP + 174.0, 17.0, Weight::Regular, if r.verified { MUTED } else { CORAL });
+    let ch = 224.0;
+
+    if !avail {
+        p.rect(x1, TOP, w1, ch, 14.0, PANEL);
+        p.outline(x1, TOP, w1, ch, 14.0, 2.0, CORAL);
+        let head = tr(lang, format!("{} 当前不可用", app.api.label()), format!("{} Unavailable", app.api.label()));
+        p.text(&head, x1 + 22.0, TOP + 20.0, 24.0, Weight::Bold, CORAL);
+        let reason = app.active_api().reason_for(lang == Lang::Zh);
+        let lines = p.wrap(reason, w1 - 44.0, 17.0, Weight::Regular);
+        for (k, line) in lines.iter().take(4).enumerate() {
+            p.text(line, x1 + 22.0, TOP + 62.0 + k as f32 * 25.0, 17.0, Weight::Regular, TEXT);
         }
-        None => {
-            p.text(lang.pick("还没有成绩", "No results yet"), x1 + 24.0, TOP + 64.0, 28.0, Weight::Bold, TEXT);
-            let tip =
-                lang.pick("选「运行全部测试」跑一次，约一分钟。", "Choose Run all tests; it takes about a minute.");
-            for (k, line) in p.wrap(tip, w1 - 48.0, 18.0, Weight::Regular).iter().enumerate() {
-                p.text(line, x1 + 24.0, TOP + 112.0 + k as f32 * 28.0, 18.0, Weight::Regular, MUTED);
+        let tip = lang.pick("按 L1 / R1 切换到其他可用的图形 API。", "Press L1 / R1 to switch to an available API.");
+        let tip = p.fit(tip, w1 - 44.0, 16.0, Weight::Bold);
+        p.text(&tip, x1 + 22.0, TOP + ch - 36.0, 16.0, Weight::Bold, AMBER);
+    } else {
+        card(p, x1, TOP, w1, ch);
+        let hdr = tr(lang, format!("{} 最近成绩", app.api.label()), format!("Latest {} result", app.api.label()));
+        p.text(&hdr, x1 + 22.0, TOP + 18.0, 18.0, Weight::Regular, MUTED);
+
+        let latest_basic = app.latest_basic(app.api);
+        let latest_full = app.latest_full(app.api);
+        if let Some(full) = latest_full {
+            let tag = format!("FULL {}", full.coverage.ratio_str());
+            let fg = if full.coverage.all_passed() { LIME } else { AMBER };
+            let pw = p.measure(&tag, 14.0, Weight::Bold) + 18.0;
+            pill(p, x1 + w1 - pw - 20.0, TOP + 28.0, &tag, 14.0, fg, alpha(fg, 0.16));
+        }
+
+        match (latest_basic, latest_full) {
+            (Some(r), _) => {
+                let comp = r.composite_now().unwrap_or(0.0);
+                let nw = p.text(&format!("{comp:.0}"), x1 + 20.0, TOP + 44.0, 66.0, Weight::Display, LIME);
+                p.text(
+                    lang.pick("Basic 综合分", "Basic score"),
+                    x1 + 28.0 + nw,
+                    TOP + 82.0,
+                    17.0,
+                    Weight::Regular,
+                    MUTED,
+                );
+                let who = p.fit(
+                    &format!("{} · {}", r.device.short(), short_renderer(r.driver_renderer())),
+                    w1 - 44.0,
+                    19.0,
+                    Weight::Bold,
+                );
+                p.text(&who, x1 + 22.0, TOP + 128.0, 19.0, Weight::Bold, TEXT);
+                let when = format!(
+                    "{} · {}",
+                    short_time(&r.ran_at),
+                    if r.verified {
+                        lang.pick("校验通过", "verified")
+                    } else {
+                        lang.pick("有失败项", "not verified")
+                    }
+                );
+                p.text(&when, x1 + 22.0, TOP + 158.0, 16.0, Weight::Regular, if r.verified { MUTED } else { CORAL });
+                if let Some(full) = latest_full {
+                    let fl = match (full.composite_now(), full.partial_composite_now()) {
+                        (Some(c), _) => tr(
+                            lang,
+                            format!("Full {} · 正式综合分 {c:.0}", full.coverage.ratio_str()),
+                            format!("Full {} · Official {c:.0}", full.coverage.ratio_str()),
+                        ),
+                        (None, Some(pc)) => tr(
+                            lang,
+                            format!("Full {} · 部分均值 {pc:.0}", full.coverage.ratio_str()),
+                            format!("Full {} · Partial {pc:.0}", full.coverage.ratio_str()),
+                        ),
+                        _ => format!("Full {}", full.coverage.ratio_str()),
+                    };
+                    let fl = p.fit(&fl, w1 - 44.0, 16.0, Weight::Bold);
+                    p.text(&fl, x1 + 22.0, TOP + 186.0, 16.0, Weight::Bold, CYAN);
+                }
+            }
+            (None, Some(full)) => {
+                let nw = p.text(
+                    &full.coverage.ratio_str(),
+                    x1 + 20.0,
+                    TOP + 48.0,
+                    62.0,
+                    Weight::Display,
+                    if full.coverage.all_passed() { LIME } else { AMBER },
+                );
+                p.text(
+                    lang.pick("Full 覆盖率", "Full coverage"),
+                    x1 + 28.0 + nw,
+                    TOP + 82.0,
+                    17.0,
+                    Weight::Regular,
+                    MUTED,
+                );
+                let sub = match (full.composite_now(), full.partial_composite_now()) {
+                    (Some(c), _) => tr(lang, format!("Full 正式综合分 {c:.0}"), format!("Full Official {c:.0}")),
+                    (None, Some(pc)) => {
+                        tr(lang, format!("部分均值 {pc:.0}（非正式）"), format!("Partial avg {pc:.0} (unofficial)"))
+                    }
+                    _ => lang.pick("无通过项", "No passing tests").into(),
+                };
+                p.text(&sub, x1 + 22.0, TOP + 132.0, 19.0, Weight::Bold, TEXT);
+                p.text(&short_time(&full.ran_at), x1 + 22.0, TOP + 164.0, 16.0, Weight::Regular, MUTED);
+            }
+            (None, None) => {
+                p.text(lang.pick("还没有成绩", "No results yet"), x1 + 22.0, TOP + 60.0, 26.0, Weight::Bold, TEXT);
+                let tip = lang.pick(
+                    "选 Basic 跑 6 项核心吞吐，或选 Full 跑 20 项完整指令覆盖。",
+                    "Run Basic (6 core tests) or Full (20 instruction coverage + perf tests).",
+                );
+                for (k, line) in p.wrap(tip, w1 - 44.0, 17.0, Weight::Regular).iter().enumerate() {
+                    p.text(line, x1 + 22.0, TOP + 104.0 + k as f32 * 26.0, 17.0, Weight::Regular, MUTED);
+                }
             }
         }
     }
 
-    let y2 = TOP + ch + 16.0;
+    let y2 = TOP + ch + 14.0;
     let d = &app.device;
+    let api_info = app.active_api().info.as_ref();
+    let active_ren = api_info
+        .map(|i| short_renderer(&i.driver_renderer))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| short_renderer(&d.gl_renderer));
+    let active_drv =
+        api_info.map(|i| i.driver_version.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| d.gl_version.clone());
+    let api_line = match api_info {
+        Some(i) if !i.dialect.is_empty() => format!("{} ({})", app.api.label(), i.dialect),
+        _ => app.api.label().to_string(),
+    };
+    let gpu = match d.gpu_max_mhz {
+        Some(mhz) => format!("{active_ren} · {mhz} MHz"),
+        None => active_ren,
+    };
     let cpu = match d.cpu_max_mhz {
         Some(mhz) => format!("{} · {mhz} MHz", d.cpu),
         None => d.cpu.clone(),
     };
-    let gpu = match d.gpu_max_mhz {
-        Some(mhz) => format!("{} · {mhz} MHz", short_renderer(&d.gl_renderer)),
-        None => short_renderer(&d.gl_renderer),
-    };
-    let screen = if d.refresh_hz > 0 {
-        format!("{}×{} @ {} Hz", d.native_resolution[0], d.native_resolution[1], d.refresh_hz)
+    let isolation = if cfg!(target_os = "emscripten") {
+        lang.pick("WebGL 1 浏览器沙盒", "WebGL 1 browser sandbox")
     } else {
-        format!("{}×{}", d.native_resolution[0], d.native_resolution[1])
+        lang.pick("独立子进程隔离 · 4-FBO", "Isolated worker · 4-FBO")
     };
     let rows = [
+        (lang.pick("接口", "API"), api_line),
         (lang.pick("显卡", "GPU"), gpu),
-        (lang.pick("驱动", "Driver"), d.gl_version.clone()),
+        (lang.pick("驱动", "Driver"), active_drv),
         (lang.pick("处理器", "CPU"), cpu),
-        (lang.pick("屏幕", "Screen"), screen),
         (lang.pick("系统", "System"), d.os.clone()),
+        (lang.pick("运行", "Mode"), isolation.to_string()),
     ];
     let rh = 34.0;
     let dh = 54.0 + rows.len() as f32 * rh;
     card(p, x1, y2, w1, dh);
-    p.text(lang.pick("本机", "This device"), x1 + 24.0, y2 + 18.0, 19.0, Weight::Regular, MUTED);
-    let label_w = if lang == Lang::Zh { 76.0 } else { 88.0 };
+    p.text(lang.pick("本机与当前 API", "Device & Active API"), x1 + 22.0, y2 + 16.0, 18.0, Weight::Regular, MUTED);
+    let label_w = if lang == Lang::Zh { 68.0 } else { 78.0 };
     for (k, (label, value)) in rows.iter().enumerate() {
-        let y = y2 + 66.0 + k as f32 * rh;
-        p.text_mid(label, x1 + 24.0, y, 17.0, Weight::Regular, FAINT);
-        let v = p.fit(if value.is_empty() { "—" } else { value }, w1 - 48.0 - label_w, 18.0, Weight::Regular);
-        p.text_mid(&v, x1 + 24.0 + label_w, y, 18.0, Weight::Regular, TEXT);
+        let y = y2 + 62.0 + k as f32 * rh;
+        p.text_mid(label, x1 + 22.0, y, 16.0, Weight::Regular, FAINT);
+        let v = p.fit(if value.is_empty() { "—" } else { value }, w1 - 44.0 - label_w, 17.0, Weight::Regular);
+        p.text_mid(&v, x1 + 22.0 + label_w, y, 17.0, Weight::Regular, TEXT);
     }
 
-    let mut hints = vec![hint(c, Button::A, lang.pick("选择", "Select")), hint(c, Button::Select, "中文 / English")];
+    let mut hints = vec![
+        hint(c, Button::A, lang.pick("选择", "Select")),
+        ("L1/R1".into(), lang.pick("切 API", "Switch API").into()),
+        hint(c, Button::Select, "中文 / EN"),
+    ];
     if app.can_quit {
         hints.push(hint(c, Button::B, lang.pick("退出", "Quit")));
     }
     hints
 }
 
-// ---- Single test -------------------------------------------------------
+// ---- Single test (Pick) ------------------------------------------------
 
 fn pick(app: &App, p: &mut Painter, c: &Controls) -> Hints {
-    let (w, lang) = (p.w, app.lang);
-    let n = TestId::ALL.len() as f32;
-    let gap = 8.0;
-    let rh = ((p.h - TOP - 92.0 - gap * (n - 1.0)) / n).min(80.0);
-    let latest = app.latest();
-    for (i, id) in TestId::ALL.into_iter().enumerate() {
-        let y = TOP + i as f32 * (rh + gap);
-        let focus = app.pick == i;
-        if focus {
-            focus_card(p, M, y, w - 2.0 * M, rh, LIME);
-        } else {
-            card(p, M, y, w - 2.0 * M, rh);
-        }
-        let spec = id.spec();
-        p.text(name(lang, id), M + 26.0, y + rh * 0.16, 24.0, Weight::Bold, TEXT);
-        let right = w - M - 26.0;
-        let weight =
-            tr(lang, format!("权重 {:.0}%", spec.weight * 100.0), format!("weight {:.0}%", spec.weight * 100.0));
-        let ww = p.measure(&weight, 16.0, Weight::Bold) + 20.0;
-        p.rect(right - ww, y + rh / 2.0 - 14.0, ww, 28.0, 14.0, alpha(LIME, 0.14));
-        p.text_center(&weight, right - ww / 2.0, y + rh / 2.0, 16.0, Weight::Bold, LIME);
-        let mut text_right = right - ww - 20.0;
-        if let Some(t) = latest.and_then(|r| r.test(id)) {
-            let s = format!("{:.0} · {}", score::score(id, t.value), value_text(id, t.value));
-            let sw = p.measure(&s, 18.0, Weight::Regular);
-            p.text_mid(&s, text_right - sw, y + rh / 2.0, 18.0, Weight::Regular, MUTED);
-            text_right -= sw + 20.0;
-        }
-        let about = p.fit(lang.pick(spec.zh_about, spec.en_about), text_right - M - 26.0, 17.0, Weight::Regular);
-        p.text(&about, M + 26.0, y + rh * 0.58, 17.0, Weight::Regular, MUTED);
+    let (w, h, lang) = (p.w, p.h, app.lang);
+    let tests = app.pick_tests();
+    let total = tests.len();
+
+    // Suite toggle bar
+    let bar_y = TOP - 4.0;
+    let mut bx = M;
+    for (suite, lbl) in
+        [(Suite::Basic, lang.pick("Basic (6 项)", "Basic (6)")), (Suite::Full, lang.pick("Full (20 项)", "Full (20)"))]
+    {
+        let active = app.pick_suite == suite;
+        let pw = pill(
+            p,
+            bx,
+            bar_y + 14.0,
+            lbl,
+            16.0,
+            if active { INK } else { MUTED },
+            if active { LIME } else { PANEL_HI },
+        );
+        bx += pw + 10.0;
     }
+    let applicable = tests.iter().filter(|t| t.mode_for(app.api).is_applicable()).count();
+    let meta = tr(
+        lang,
+        format!("{} · 适用 {applicable}/{total} · 第 {}/{total} 项", app.api.label(), app.pick + 1),
+        format!("{} · {applicable}/{total} applicable · {}/{total}", app.api.label(), app.pick + 1),
+    );
+    p.text_mid(&meta, bx + 10.0, bar_y + 14.0, 16.0, Weight::Regular, MUTED);
+
+    let list_top = TOP + 38.0;
+    let list_h = h - list_top - 84.0;
+    let visible = 6usize.min(total);
+    let start = if total <= visible { 0 } else { app.pick.saturating_sub(visible / 2).min(total - visible) };
+    let gap = 8.0;
+    let rh = ((list_h - gap * (visible.saturating_sub(1) as f32)) / visible as f32).min(78.0);
+    let latest = match app.pick_suite {
+        Suite::Basic => app.latest_basic(app.api),
+        Suite::Full => app.latest_full(app.api),
+    };
+
+    for (vi, idx) in (start..(start + visible).min(total)).enumerate() {
+        let t = tests[idx];
+        let y = list_top + vi as f32 * (rh + gap);
+        let focus = app.pick == idx;
+        let mode = t.mode_for(app.api);
+        let ok = app.active_api().available && mode.is_applicable();
+        if focus {
+            focus_card(p, M, y, w - 2.0 * M, rh, if ok { LIME } else { CORAL });
+        } else {
+            p.rect(M, y, w - 2.0 * M, rh, 14.0, if ok { PANEL } else { alpha(PANEL, 0.55) });
+            p.outline(M, y, w - 2.0 * M, rh, 14.0, 1.5, LINE);
+        }
+
+        // Group badge
+        let gc = group_code(t);
+        let gx = M + 18.0;
+        p.rect(gx, y + rh / 2.0 - 14.0, 40.0, 28.0, 8.0, alpha(CYAN, 0.16));
+        p.text_center(gc, gx + 20.0, y + rh / 2.0, 14.0, Weight::Bold, CYAN);
+
+        let tx = gx + 54.0;
+        p.text(test_name(lang, t), tx, y + rh * 0.14, 21.0, Weight::Bold, if ok { TEXT } else { FAINT });
+
+        let right = w - M - 18.0;
+        let (mc, mbg) = match mode {
+            TestMode::Core => (LIME, alpha(LIME, 0.15)),
+            TestMode::Reduced => (AMBER, alpha(AMBER, 0.18)),
+            TestMode::Na => (CORAL, alpha(CORAL, 0.16)),
+        };
+        let mw = p.measure(mode.label(), 14.0, Weight::Bold) + 18.0;
+        pill(p, right - mw, y + rh / 2.0, mode.label(), 14.0, mc, mbg);
+        let mut text_right = right - mw - 14.0;
+
+        if let Some(tr_res) = latest.and_then(|r| r.test_any(t)) {
+            let s = match tr_res.status {
+                TestStatus::Pass => format!("PASS · {}", test_value_text(t, tr_res.value)),
+                other => other.as_str().to_string(),
+            };
+            let sw = p.measure(&s, 16.0, Weight::Bold);
+            p.text_mid(&s, text_right - sw, y + rh / 2.0, 16.0, Weight::Bold, status_color(tr_res.status));
+            text_right -= sw + 16.0;
+        }
+
+        let about = if mode == TestMode::Na {
+            lang.pick("此测试需要 GLES 3.0 或 Vulkan 特性", "Requires GLES 3.0 or Vulkan")
+        } else {
+            lang.pick(t.zh_about(), t.en_about())
+        };
+        let about = p.fit(about, (text_right - tx).max(120.0), 15.0, Weight::Regular);
+        p.text(&about, tx, y + rh * 0.56, 15.0, Weight::Regular, if ok { MUTED } else { FAINT });
+    }
+
     vec![
         hint(c, Button::A, lang.pick("运行", "Run")),
+        hint(c, Button::X, lang.pick("切 Basic/Full", "Basic/Full")),
+        ("L1/R1".into(), lang.pick("切 API", "API").into()),
         hint(c, Button::B, lang.pick("返回", "Back")),
-        hint(c, Button::Select, "中文 / English"),
     ]
 }
 
 // ---- Running -----------------------------------------------------------
 
-/// Draws `tex`, an off-screen target, right side up.
-fn blit(p: &Painter, tex: ffi::Texture2D, x: f32, y: f32, w: f32, h: f32) {
+/// Draws `tex` (flipped vertically when `flipped_y` is true for raw OpenGL FBOs).
+fn blit(p: &Painter, tex: ffi::Texture2D, flipped_y: bool, x: f32, y: f32, w: f32, h: f32) {
     let s = p.scale;
-    let src = ffi::Rectangle { x: 0.0, y: 0.0, width: tex.width as f32, height: -(tex.height as f32) };
+    let src_h = if flipped_y { -(tex.height as f32) } else { tex.height as f32 };
+    let src = ffi::Rectangle { x: 0.0, y: 0.0, width: tex.width as f32, height: src_h };
     let dst = ffi::Rectangle { x: (x + p.origin.0) * s, y: (y + p.origin.1) * s, width: w * s, height: h * s };
     let tint = Color { r: 255, g: 255, b: 255, a: (255.0 * p.opacity) as u8 };
     unsafe { ffi::DrawTexturePro(tex, src, dst, ffi::Vector2 { x: 0.0, y: 0.0 }, 0.0, tint) };
@@ -360,11 +705,12 @@ fn clock(seconds: f64) -> String {
 
 fn stage_text(lang: Lang, r: &Runner) -> String {
     match r.stage {
-        Stage::Load | Stage::Warmup => lang.pick("预热与校准", "Warming up").into(),
+        Stage::Load => lang.pick("启动隔离进程", "Starting worker").into(),
+        Stage::Warmup => lang.pick("预热与校准", "Warming up").into(),
         Stage::Measure => {
-            tr(lang, format!("测量中 · 每批 {} 帧", r.batch), format!("Measuring · {} passes a batch", r.batch))
+            tr(lang, format!("测量中 · 每批 {} 帧", r.batch), format!("Measuring · {} passes/batch", r.batch))
         }
-        Stage::Probe => lang.pick("校验画面", "Checking pixels").into(),
+        Stage::Probe => lang.pick("像素校验与环链检查", "Verifying pixels & chain").into(),
         Stage::Native => lang.pick("原生分辨率实测", "Native resolution").into(),
         Stage::Done => lang.pick("完成", "Done").into(),
     }
@@ -372,36 +718,47 @@ fn stage_text(lang: Lang, r: &Runner) -> String {
 
 fn run(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     let lang = app.lang;
-    let hints = vec![hint(c, Button::B, lang.pick("取消", "Cancel"))];
+    let hints = vec![hint(c, Button::B, lang.pick("取消并终止 Worker", "Cancel & stop"))];
     let Some(r) = app.runner.as_ref() else { return hints };
     let (w, h) = (p.w, p.h);
     let avail = h - TOP - 200.0;
-    let pw = ((w - 3.0 * M) * 0.56).min(avail * 4.0 / 3.0);
+    let pw = ((w - 3.0 * M) * 0.54).min(avail * 4.0 / 3.0);
     let ph = pw * 0.75;
     p.rect(M - 6.0, TOP - 6.0, pw + 12.0, ph + 12.0, 14.0, PANEL);
     p.outline(M - 6.0, TOP - 6.0, pw + 12.0, ph + 12.0, 14.0, 1.5, LINE);
     match r.preview() {
-        Some(tex) => blit(p, tex, M, TOP, pw, ph),
+        Some((tex, flipped)) => blit(p, tex, flipped, M, TOP, pw, ph),
         None => {
             p.rect(M, TOP, pw, ph, 8.0, BG);
+            p.text_center(
+                lang.pick("等待离屏预览帧…", "Waiting for off-screen preview…"),
+                M + pw / 2.0,
+                TOP + ph / 2.0,
+                17.0,
+                Weight::Regular,
+                FAINT,
+            );
         }
     }
-    let label = tr(
-        lang,
-        format!("640×480 离屏 · 第 {} 帧", r.passes_drawn()),
-        format!("640×480 off-screen · pass {}", r.passes_drawn()),
-    );
-    let lw = p.measure(&label, 15.0, Weight::Bold) + 20.0;
-    p.rect(M + 10.0, TOP + 10.0, lw, 28.0, 8.0, alpha(BG, 0.78));
-    p.text_mid(&label, M + 20.0, TOP + 24.0, 15.0, Weight::Bold, TEXT);
 
-    let y = TOP + ph + 24.0;
-    let current = r.current().map(|id| name(lang, id)).unwrap_or("");
-    p.text(current, M, y, 28.0, Weight::Bold, TEXT);
+    let badge = match r.worker_pid {
+        Some(pid) => format!("Worker #{pid} · {} · 4-FBO · pass {}", r.plan.api.label(), r.passes_drawn()),
+        None => format!("{} · 4-FBO · pass {}", r.plan.api.label(), r.passes_drawn()),
+    };
+    let badge = p.fit(&badge, pw - 20.0, 14.0, Weight::Bold);
+    let lw = p.measure(&badge, 14.0, Weight::Bold) + 18.0;
+    p.rect(M + 8.0, TOP + 8.0, lw, 26.0, 8.0, alpha(BG, 0.80));
+    p.text_mid(&badge, M + 17.0, TOP + 21.0, 14.0, Weight::Bold, TEXT);
+
+    let y = TOP + ph + 20.0;
+    let current_name = r.current().map(|t| test_name(lang, t)).unwrap_or("");
+    let current_name = p.fit(current_name, pw * 0.62, 24.0, Weight::Bold);
+    p.text(&current_name, M, y, 24.0, Weight::Bold, TEXT);
     let stage = stage_text(lang, r);
-    let sw = p.measure(&stage, 18.0, Weight::Regular);
-    p.text(&stage, M + pw - sw, y + 8.0, 18.0, Weight::Regular, MUTED);
-    bar(p, M, y + 46.0, pw, 10.0, r.test_progress(), LIME);
+    let sw = p.measure(&stage, 16.0, Weight::Regular);
+    p.text(&stage, M + pw - sw, y + 6.0, 16.0, Weight::Regular, MUTED);
+    bar(p, M, y + 40.0, pw, 10.0, r.test_progress(), LIME);
+
     let mut status = tr(
         lang,
         format!(
@@ -411,64 +768,108 @@ fn run(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             clock(app.now - r.started)
         ),
         format!(
-            "Test {} of {} · {}",
+            "Test {} / {} · {}",
             (r.at + 1).min(r.plan.tests.len()),
             r.plan.tests.len(),
             clock(app.now - r.started)
         ),
     );
+    if let Some((el, lim)) = r.worker_watchdog() {
+        status.push_str(&format!(" · WD {:.0}/{:.0}s", el, lim));
+    }
     if let Some(t) = r.temperature() {
         status.push_str(&format!(" · {t:.1} °C"));
     }
-    p.text(&status, M, y + 68.0, 18.0, Weight::Regular, MUTED);
+    let status = p.fit(&status, pw, 16.0, Weight::Regular);
+    p.text(&status, M, y + 60.0, 16.0, Weight::Regular, MUTED);
 
-    let x1 = M + pw + M;
+    let x1 = M + pw + 28.0;
     let w1 = w - x1 - M;
     if r.plan.stress {
         stress_chart(p, lang, r.plan.seconds, &r.chart, r.live_value(), x1, TOP - 6.0, w1, ph + 12.0);
     } else {
-        test_list(p, app, r, x1, TOP - 6.0, w1, h - TOP - 92.0);
+        // Live status summary pills
+        let (pass_n, fail_n, crash_n, to_n) = r.live_counts();
+        let mut px = x1;
+        for (lbl, cnt, col) in
+            [("PASS", pass_n, LIME), ("FAIL", fail_n, CORAL), ("CRASH", crash_n, CORAL), ("TIME", to_n, AMBER)]
+        {
+            let txt = format!("{lbl} {cnt}");
+            let pw_pill = pill(
+                p,
+                px,
+                TOP + 8.0,
+                &txt,
+                14.0,
+                if cnt > 0 { col } else { FAINT },
+                alpha(col, if cnt > 0 { 0.16 } else { 0.06 }),
+            );
+            px += pw_pill + 6.0;
+        }
+        test_list(p, app, r, x1, TOP + 30.0, w1, h - TOP - 110.0);
     }
     hints
 }
 
 fn test_list(p: &mut Painter, app: &App, r: &Runner, x: f32, y: f32, w: f32, h: f32) {
     let lang = app.lang;
-    let n = r.plan.tests.len().max(1) as f32;
-    let rh = (h / n).min(72.0);
-    for (i, id) in r.plan.tests.iter().copied().enumerate() {
-        let ry = y + i as f32 * rh;
+    let total = r.plan.tests.len();
+    let visible = 7usize.min(total).max(1);
+    let start = if total <= visible { 0 } else { r.at.saturating_sub(visible / 2).min(total - visible) };
+    let rh = (h / visible as f32).min(70.0);
+
+    for (vi, idx) in (start..(start + visible).min(total)).enumerate() {
+        let t = r.plan.tests[idx];
+        let ry = y + vi as f32 * rh;
         let cy = ry + rh / 2.0;
-        let done = i < r.at || r.done();
-        let current = i == r.at && !r.done();
-        let recorded = r.result.test(id);
+        let done = idx < r.at || r.done();
+        let current = idx == r.at && !r.done();
+        let recorded = r.result.test_any(t);
+
         if current {
-            p.rect(x, ry + 4.0, w, rh - 8.0, 12.0, PANEL_HI);
+            p.rect(x, ry + 3.0, w, rh - 6.0, 10.0, PANEL_HI);
             let a = (app.now * 360.0) as f32 % 360.0;
-            p.ring(x + 26.0, cy, 10.0, 14.0, a, a + 260.0, CYAN);
+            p.ring(x + 22.0, cy, 9.0, 12.5, a, a + 260.0, CYAN);
         } else if done {
-            match recorded {
-                Some(t) if t.verified => check_mark(p, x + 26.0, cy, 14.0, LIME),
-                _ => cross_mark(p, x + 26.0, cy, 14.0),
+            match recorded.map(|tr| tr.status) {
+                Some(TestStatus::Pass) => check_mark(p, x + 22.0, cy, 12.0, LIME),
+                Some(TestStatus::Unsupported) => {
+                    p.circle(x + 22.0, cy, 11.0, alpha(FAINT, 0.3));
+                    p.text_center("—", x + 22.0, cy, 14.0, Weight::Bold, FAINT);
+                }
+                Some(TestStatus::Timeout) => {
+                    p.circle(x + 22.0, cy, 12.0, AMBER);
+                    p.text_center("T", x + 22.0, cy, 13.0, Weight::Bold, INK);
+                }
+                _ => cross_mark(p, x + 22.0, cy, 12.0),
             }
         } else {
-            p.ring(x + 26.0, cy, 11.0, 13.0, 0.0, 360.0, FAINT);
+            p.ring(x + 22.0, cy, 9.5, 11.5, 0.0, 360.0, FAINT);
         }
-        let tx = x + 54.0;
-        p.text_mid(name(lang, id), tx, cy - 12.0, 21.0, Weight::Bold, if done || current { TEXT } else { FAINT });
+
+        let tx = x + 46.0;
+        let label = format!("{} · {}", group_code(t), test_name(lang, t));
+        let label = p.fit(&label, w - 54.0, 18.0, Weight::Bold);
+        p.text_mid(&label, tx, cy - 11.0, 18.0, Weight::Bold, if done || current { TEXT } else { FAINT });
+
         let (detail, color) = match (done, current, recorded) {
-            (true, _, Some(t)) if t.verified => {
-                (format!("{:.0} · {}", score::score(id, t.value), value_text(id, t.value)), MUTED)
+            (true, _, Some(tr)) if tr.status == TestStatus::Pass => {
+                (format!("{:.0} · {}", score::score_test(t, tr.value), test_value_text(t, tr.value)), MUTED)
             }
-            (true, _, _) => (lang.pick("未通过画面校验", "Pixel check failed").to_string(), CORAL),
+            (true, _, Some(tr)) if tr.status == TestStatus::Unsupported => ("N/A".to_string(), FAINT),
+            (true, _, Some(tr)) => (
+                format!("{} · {}", tr.status.as_str(), tr.short_diagnostic().unwrap_or_default()),
+                status_color(tr.status),
+            ),
+            (true, _, None) => (lang.pick("失败", "Failed").to_string(), CORAL),
             (_, true, _) => match r.live_value() {
-                Some(v) if r.stage == Stage::Measure => (value_text(id, v), CYAN),
+                Some(v) if r.stage == Stage::Measure => (test_value_text(t, v), CYAN),
                 _ => (stage_text(lang, r), MUTED),
             },
             _ => (lang.pick("等待中", "Waiting").to_string(), FAINT),
         };
-        let detail = p.fit(&detail, w - 64.0, 17.0, Weight::Regular);
-        p.text_mid(&detail, tx, cy + 14.0, 17.0, Weight::Regular, color);
+        let detail = p.fit(&detail, w - 54.0, 15.0, Weight::Regular);
+        p.text_mid(&detail, tx, cy + 12.0, 15.0, Weight::Regular, color);
     }
 }
 
@@ -538,14 +939,16 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     let mut hints = vec![hint(c, Button::B, lang.pick("返回", "Back"))];
     let Some(res) = app.shown.as_ref() else { return hints };
     let (w, h) = (p.w, p.h);
-    let lw = (w * 0.36).min(380.0);
-    let ch = h - TOP - 92.0;
+    let lw = (w * 0.37).min(380.0);
+    let ch = h - TOP - 84.0;
     card(p, M, TOP, lw, ch);
+
     if let Some(stress) = &res.stress {
-        p.text(lang.pick("保持帧率", "Frame rate kept"), M + 26.0, TOP + 20.0, 19.0, Weight::Regular, MUTED);
+        p.text(lang.pick("保持帧率", "Frame rate kept"), M + 24.0, TOP + 18.0, 18.0, Weight::Regular, MUTED);
         let pct = format!("{:.0}%", stress.retained * 100.0);
-        p.text(&pct, M + 22.0, TOP + 48.0, 84.0, Weight::Display, if stress.retained >= 0.9 { LIME } else { AMBER });
+        p.text(&pct, M + 20.0, TOP + 44.0, 80.0, Weight::Display, if stress.retained >= 0.9 { LIME } else { AMBER });
         let lines = [
+            format!("{} · {}", res.api.label(), short_renderer(res.driver_renderer())),
             tr(lang, format!("开始 {:.1} FPS", stress.first_fps), format!("Start {:.1} FPS", stress.first_fps)),
             tr(lang, format!("结束 {:.1} FPS", stress.last_fps), format!("End {:.1} FPS", stress.last_fps)),
             tr(lang, format!("最低 {:.1} FPS", stress.min_fps), format!("Lowest {:.1} FPS", stress.min_fps)),
@@ -555,119 +958,354 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             },
         ];
         for (k, line) in lines.iter().enumerate() {
-            p.text(line, M + 26.0, TOP + 168.0 + k as f32 * 34.0, 19.0, Weight::Regular, TEXT);
+            let l = p.fit(line, lw - 44.0, 18.0, Weight::Regular);
+            p.text(&l, M + 24.0, TOP + 156.0 + k as f32 * 32.0, 18.0, Weight::Regular, TEXT);
         }
-        let x1 = M + lw + M;
+        let x1 = M + lw + 28.0;
         stress_chart(p, lang, stress.seconds, &stress.samples, None, x1, TOP, w - x1 - M, ch);
-        saved_line(app, p, M + 26.0, TOP + ch - 40.0, lw - 52.0);
+        saved_line(app, p, M + 24.0, TOP + ch - 34.0, lw - 48.0);
         return hints;
     }
 
     hints.insert(0, hint(c, Button::A, lang.pick("对比", "Compare")));
-    let composite = res.composite_now();
-    p.text(lang.pick("综合分", "Composite"), M + 26.0, TOP + 20.0, 19.0, Weight::Regular, MUTED);
-    let big = composite.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into());
-    p.text(&big, M + 22.0, TOP + 46.0, 92.0, Weight::Display, LIME);
-    let by = TOP + 168.0;
-    if res.verified {
-        check_mark(p, M + 38.0, by, 12.0, LIME);
-        p.text_mid(lang.pick("全部画面校验通过", "All pixel checks passed"), M + 60.0, by, 18.0, Weight::Bold, LIME);
+    hints.insert(1, hint(c, Button::Up, lang.pick("看详情", "Inspect")));
+    hints.insert(2, hint(c, Button::X, lang.pick("诊断日志", "Diag")));
+
+    let suite_pill = format!("{} · {}", res.api.label(), res.suite.key().to_uppercase());
+    pill(p, M + 20.0, TOP + 24.0, &suite_pill, 14.0, CYAN, alpha(CYAN, 0.16));
+
+    let tests = BenchTest::for_suite(res.suite);
+    let focused_test = tests.get(app.res_idx.min(tests.len().saturating_sub(1))).copied();
+    let focused_res = focused_test.and_then(|t| res.test_any(t));
+
+    let mut y = TOP + 48.0;
+    if res.suite == Suite::Full {
+        let cov_color = if res.coverage.all_passed() {
+            LIME
+        } else if res.coverage.passed > 0 {
+            AMBER
+        } else {
+            CORAL
+        };
+        let nw = p.text(&res.coverage.ratio_str(), M + 20.0, y, 68.0, Weight::Display, cov_color);
+        p.text(lang.pick("通过覆盖", "passed"), M + 28.0 + nw, y + 38.0, 17.0, Weight::Regular, MUTED);
+        y += 82.0;
+
+        let score_line = match (res.composite_now(), res.partial_composite_now()) {
+            (Some(c), _) => tr(lang, format!("Full 正式综合分：{c:.0}"), format!("Full Official: {c:.0}")),
+            (None, Some(pc)) => {
+                tr(lang, format!("部分均值：{pc:.0}（非正式）"), format!("Partial avg: {pc:.0} (unofficial)"))
+            }
+            _ => lang.pick("正式综合分：—", "Official composite: —").into(),
+        };
+        p.text(&score_line, M + 22.0, y, 19.0, Weight::Bold, if res.composite_now().is_some() { LIME } else { AMBER });
+        y += 30.0;
+
+        let cov_detail = format!(
+            "PASS {} · FAIL {} · CRASH {} · TIME {} · N/A {}",
+            res.coverage.passed,
+            res.coverage.failed,
+            res.coverage.crashed,
+            res.coverage.timed_out,
+            res.coverage.unsupported
+        );
+        let cov_detail = p.fit(&cov_detail, lw - 44.0, 14.0, Weight::Bold);
+        p.text(&cov_detail, M + 22.0, y, 14.0, Weight::Bold, MUTED);
+        y += 26.0;
     } else {
-        cross_mark(p, M + 38.0, by, 12.0);
-        p.text_mid(lang.pick("有项目未通过校验", "Some checks failed"), M + 60.0, by, 18.0, Weight::Bold, CORAL);
+        let composite = res.composite_now();
+        p.text(lang.pick("综合分", "Composite"), M + 22.0, y, 17.0, Weight::Regular, MUTED);
+        y += 22.0;
+        let big = composite.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into());
+        p.text(&big, M + 20.0, y, 78.0, Weight::Display, LIME);
+        y += 90.0;
+        if res.verified {
+            check_mark(p, M + 32.0, y + 8.0, 10.0, LIME);
+            p.text_mid(
+                lang.pick("全部校验与环链通过", "All checks & chain passed"),
+                M + 50.0,
+                y + 8.0,
+                16.0,
+                Weight::Bold,
+                LIME,
+            );
+        } else {
+            cross_mark(p, M + 32.0, y + 8.0, 10.0);
+            p.text_mid(
+                lang.pick("存在失败或崩溃项", "Some checks failed/crashed"),
+                M + 50.0,
+                y + 8.0,
+                16.0,
+                Weight::Bold,
+                CORAL,
+            );
+        }
+        y += 30.0;
     }
-    let mut y = by + 40.0;
+
     let who =
-        p.fit(&format!("{} · {}", res.device.short(), res.device.platform_label()), lw - 52.0, 19.0, Weight::Bold);
-    p.text(&who, M + 26.0, y, 19.0, Weight::Bold, TEXT);
-    y += 30.0;
-    for line in [short_renderer(&res.device.gl_renderer), res.device.gl_version.clone(), short_time(&res.ran_at)] {
+        p.fit(&format!("{} · {}", res.device.short(), res.device.platform_label()), lw - 44.0, 17.0, Weight::Bold);
+    p.text(&who, M + 22.0, y, 17.0, Weight::Bold, TEXT);
+    y += 24.0;
+    for line in [short_renderer(res.driver_renderer()), res.driver_version().to_string(), short_time(&res.ran_at)] {
         if line.is_empty() {
             continue;
         }
-        let line = p.fit(&line, lw - 52.0, 16.0, Weight::Regular);
-        p.text(&line, M + 26.0, y, 16.0, Weight::Regular, MUTED);
-        y += 26.0;
+        let l = p.fit(&line, lw - 44.0, 15.0, Weight::Regular);
+        p.text(&l, M + 22.0, y, 15.0, Weight::Regular, MUTED);
+        y += 21.0;
     }
-    y += 10.0;
-    if res.device.software_renderer {
-        for line in p.wrap(
-            lang.pick("软件渲染：显卡没参与，成绩不代表硬件。", "Software renderer: the GPU did not draw this."),
-            lw - 52.0,
-            16.0,
-            Weight::Regular,
-        ) {
-            p.text(&line, M + 26.0, y, 16.0, Weight::Regular, AMBER);
-            y += 24.0;
-        }
+    if res.is_software() {
+        p.text(
+            lang.pick("软件渲染：成绩不代表硬件 GPU", "Software renderer: CPU fallback"),
+            M + 22.0,
+            y,
+            15.0,
+            Weight::Bold,
+            AMBER,
+        );
+        y += 22.0;
     }
     if let Some(n) = res.test(TestId::Scene).and_then(|t| t.native.as_ref()) {
         let line = tr(
             lang,
-            format!(
-                "原生 {}×{}：平均 {:.1} FPS，1% 低帧 {:.1}",
-                n.resolution[0], n.resolution[1], n.avg_fps, n.low1_fps
-            ),
-            format!(
-                "Native {}×{}: {:.1} FPS avg, 1% low {:.1}",
-                n.resolution[0], n.resolution[1], n.avg_fps, n.low1_fps
-            ),
+            format!("原生 {}×{}：{:.1} FPS（1%低 {:.1}）", n.resolution[0], n.resolution[1], n.avg_fps, n.low1_fps),
+            format!("Native {}×{}: {:.1} FPS (1% {:.1})", n.resolution[0], n.resolution[1], n.avg_fps, n.low1_fps),
         );
-        for l in p.wrap(&line, lw - 52.0, 17.0, Weight::Regular) {
-            p.text(&l, M + 26.0, y, 17.0, Weight::Regular, TEXT);
-            y += 26.0;
-        }
+        let l = p.fit(&line, lw - 44.0, 15.0, Weight::Regular);
+        p.text(&l, M + 22.0, y, 15.0, Weight::Regular, TEXT);
+        y += 22.0;
     }
     if let (Some(a), Some(b)) = (res.thermals.start_c, res.thermals.peak_c) {
-        p.text(
-            &tr(lang, format!("温度 {a:.1} → {b:.1} °C"), format!("Temperature {a:.1} → {b:.1} °C")),
-            M + 26.0,
-            y,
-            17.0,
-            Weight::Regular,
-            MUTED,
-        );
-        y += 26.0;
+        p.text(&format!("Temp {a:.1} → {b:.1} °C"), M + 22.0, y, 15.0, Weight::Regular, MUTED);
+        y += 22.0;
     }
-    let note = lang.pick(
-        "1000 分约等于 R36S V30（质子 OS）。基准值还没在真机上标定，设备之间的比例不受影响。",
-        "1000 ≈ an R36S V30 on Gizlet OS. The reference is not yet calibrated on that handheld; ratios between devices are unaffected.",
-    );
-    let lines = p.wrap(note, lw - 52.0, 15.0, Weight::Regular);
-    let ny = (TOP + ch - 70.0 - lines.len() as f32 * 22.0).max(y + 8.0);
-    for (k, line) in lines.iter().enumerate() {
-        p.text(line, M + 26.0, ny + k as f32 * 22.0, 15.0, Weight::Regular, FAINT);
-    }
-    saved_line(app, p, M + 26.0, TOP + ch - 40.0, lw - 52.0);
 
-    let x1 = M + lw + M;
-    let w1 = w - x1 - M;
-    let scores = res.scores();
-    let top = scores.iter().map(|s| s.1).fold(1500.0, f64::max) * 1.08;
-    let n = TestId::ALL.len() as f32;
-    let rh = ch / n;
-    for (i, id) in TestId::ALL.into_iter().enumerate() {
-        let y = TOP + i as f32 * rh;
-        let t = res.test(id);
-        p.text(name(lang, id), x1, y + 8.0, 22.0, Weight::Bold, TEXT);
-        let (score_text, color) = match t {
-            Some(t) if t.verified => (format!("{:.0}", score::score(id, t.value)), TEXT),
-            Some(_) => (lang.pick("未通过", "failed").to_string(), CORAL),
-            None => ("—".to_string(), FAINT),
+    // Focused test diagnostic card inside left panel
+    if let (Some(ft), Some(fr)) = (focused_test, focused_res) {
+        let box_y = (y + 8.0).min(TOP + ch - 134.0);
+        let box_h = (TOP + ch - 42.0 - box_y).max(74.0);
+        p.rect(M + 16.0, box_y, lw - 32.0, box_h, 10.0, BG2);
+        p.outline(M + 16.0, box_y, lw - 32.0, box_h, 10.0, 1.2, status_color(fr.status));
+        let fh = p.fit(&format!("{} · {}", ft.key(), fr.status.as_str()), lw - 52.0, 14.0, Weight::Bold);
+        p.text(&fh, M + 24.0, box_y + 8.0, 14.0, Weight::Bold, status_color(fr.status));
+        let diag_str = if let Some(d) = fr.short_diagnostic() {
+            d
+        } else if let Some(chk) = &fr.check {
+            format!(
+                "probes {}/{} · max Δ={}/{} · chain={}",
+                chk.probes_passed,
+                chk.probes_total,
+                chk.max_delta,
+                chk.tolerance,
+                if chk.chain_ok { "ok" } else { "fail" }
+            )
+        } else {
+            test_value_text(ft, fr.value)
         };
-        let sw = p.measure(&score_text, 24.0, Weight::Bold);
-        p.text(&score_text, x1 + w1 - sw, y + 6.0, 24.0, Weight::Bold, color);
-        if let Some(t) = t {
-            let raw = value_text(id, t.value);
-            let rw = p.measure(&raw, 16.0, Weight::Regular);
-            p.text(&raw, x1 + w1 - sw - 18.0 - rw, y + 12.0, 16.0, Weight::Regular, MUTED);
+        for (k, l) in p.wrap(&diag_str, lw - 52.0, 14.0, Weight::Regular).iter().take(3).enumerate() {
+            p.text(l, M + 24.0, box_y + 28.0 + k as f32 * 19.0, 14.0, Weight::Regular, TEXT);
         }
-        let s = scores.iter().find(|(sid, _)| *sid == id).map(|s| s.1).unwrap_or(0.0);
-        let by = y + 44.0;
-        bar(p, x1, by, w1, 10.0, (s / top) as f32, if t.is_some_and(|t| t.verified) { LIME } else { CORAL });
-        let mark = x1 + w1 * (1000.0 / top) as f32;
-        p.rect(mark - 1.0, by - 5.0, 2.0, 20.0, 0.0, alpha(TEXT, 0.55));
     }
+    saved_line(app, p, M + 22.0, TOP + ch - 30.0, lw - 44.0);
+
+    // Right list: Basic 6 or scrollable Full 20
+    let x1 = M + lw + 26.0;
+    let w1 = w - x1 - M;
+    if res.suite == Suite::Basic {
+        let scores = res.scores();
+        let top = scores.iter().map(|s| s.1).fold(1500.0, f64::max) * 1.08;
+        let n = TestId::ALL.len() as f32;
+        let rh = ch / n;
+        for (i, id) in TestId::ALL.into_iter().enumerate() {
+            let ry = TOP + i as f32 * rh;
+            let focus = app.res_idx == i;
+            if focus {
+                p.rect(x1 - 8.0, ry + 2.0, w1 + 16.0, rh - 6.0, 10.0, PANEL_HI);
+                p.outline(x1 - 8.0, ry + 2.0, w1 + 16.0, rh - 6.0, 10.0, 1.5, LIME);
+            }
+            let bt = BenchTest::Basic(id);
+            let t = res.test(id);
+            p.text(test_name(lang, bt), x1, ry + 8.0, 20.0, Weight::Bold, TEXT);
+            let (st_text, scol) = match t {
+                Some(t) if t.status == TestStatus::Pass => (format!("{:.0}", score::score(id, t.value)), TEXT),
+                Some(t) => (t.status.as_str().to_string(), status_color(t.status)),
+                None => ("—".into(), FAINT),
+            };
+            let sw = p.measure(&st_text, 22.0, Weight::Bold);
+            p.text(&st_text, x1 + w1 - sw, ry + 6.0, 22.0, Weight::Bold, scol);
+            if let Some(t) = t {
+                let raw = if t.status == TestStatus::Pass {
+                    test_value_text(bt, t.value)
+                } else {
+                    t.short_diagnostic().unwrap_or_default()
+                };
+                let raw = p.fit(&raw, (w1 - sw - 180.0).max(100.0), 15.0, Weight::Regular);
+                let rw = p.measure(&raw, 15.0, Weight::Regular);
+                p.text(
+                    &raw,
+                    x1 + w1 - sw - 14.0 - rw,
+                    ry + 11.0,
+                    15.0,
+                    Weight::Regular,
+                    if t.status == TestStatus::Pass { MUTED } else { scol },
+                );
+            }
+            let s = scores.iter().find(|(sid, _)| *sid == id).map(|s| s.1).unwrap_or(0.0);
+            let by = ry + 42.0;
+            bar(
+                p,
+                x1,
+                by,
+                w1,
+                9.0,
+                (s / top) as f32,
+                if t.is_some_and(|t| t.status == TestStatus::Pass) { LIME } else { CORAL },
+            );
+            let mark = x1 + w1 * (1000.0 / top) as f32;
+            p.rect(mark - 1.0, by - 4.0, 2.0, 17.0, 0.0, alpha(TEXT, 0.5));
+        }
+    } else {
+        let total = FullTestId::ALL.len();
+        let visible = 8usize;
+        let start = app.res_idx.saturating_sub(visible / 2).min(total.saturating_sub(visible));
+        let rh = ch / visible as f32;
+        for (vi, idx) in (start..(start + visible).min(total)).enumerate() {
+            let id = FullTestId::ALL[idx];
+            let bt = BenchTest::Full(id);
+            let ry = TOP + vi as f32 * rh;
+            let focus = app.res_idx == idx;
+            let t = res.full_test(id);
+            let st = t.map(|r| r.status).unwrap_or(TestStatus::Unsupported);
+            if focus {
+                p.rect(x1, ry + 2.0, w1, rh - 5.0, 10.0, PANEL_HI);
+                p.outline(x1, ry + 2.0, w1, rh - 5.0, 10.0, 1.8, status_color(st));
+            } else if vi.is_multiple_of(2) {
+                p.rect(x1, ry + 2.0, w1, rh - 5.0, 10.0, alpha(PANEL, 0.65));
+            }
+            let cy = ry + rh / 2.0;
+            p.rect(x1 + 8.0, cy - 11.0, 32.0, 22.0, 6.0, alpha(CYAN, 0.16));
+            p.text_center(id.spec().group.spec().code, x1 + 24.0, cy, 13.0, Weight::Bold, CYAN);
+
+            let nm = p.fit(test_name(lang, bt), w1 * 0.44, 17.0, Weight::Bold);
+            p.text_mid(
+                &nm,
+                x1 + 48.0,
+                cy - 9.0,
+                17.0,
+                Weight::Bold,
+                if st == TestStatus::Unsupported { FAINT } else { TEXT },
+            );
+
+            let right = x1 + w1 - 10.0;
+            let sw = p.measure(status_short(st), 13.0, Weight::Bold) + 16.0;
+            pill(p, right - sw, cy, status_short(st), 13.0, status_color(st), alpha(status_color(st), 0.16));
+
+            let sub = match t {
+                Some(tr) if tr.status == TestStatus::Pass => {
+                    format!("{:.0} · {}", score::score_full(id, tr.value), test_value_text(bt, tr.value))
+                }
+                Some(tr) => tr.short_diagnostic().unwrap_or_else(|| tr.status.as_str().into()),
+                None => "—".into(),
+            };
+            let sub = p.fit(&sub, (w1 - sw - 68.0).max(80.0), 14.0, Weight::Regular);
+            p.text_mid(
+                &sub,
+                x1 + 48.0,
+                cy + 12.0,
+                14.0,
+                Weight::Regular,
+                if st == TestStatus::Pass { MUTED } else { status_color(st) },
+            );
+        }
+    }
+
+    // Expanded diagnostic modal (X)
+    if app.res_expand {
+        if let (Some(ft), Some(fr)) = (focused_test, focused_res) {
+            let mw = (w - 2.0 * M).min(780.0);
+            let mh = (h - 180.0).min(480.0);
+            let mx = (w - mw) / 2.0;
+            let my = (h - mh) / 2.0;
+            p.rect(0.0, 0.0, w, h, 0.0, alpha(BG, 0.72));
+            p.rect(mx, my, mw, mh, 16.0, PANEL);
+            p.outline(mx, my, mw, mh, 16.0, 2.0, status_color(fr.status));
+            let title = format!("{} ({}) · {}", test_name(lang, ft), ft.key(), fr.status.as_str());
+            p.text(&title, mx + 24.0, my + 20.0, 22.0, Weight::Bold, status_color(fr.status));
+            let mut dy = my + 58.0;
+            if let Some(chk) = &fr.check {
+                let s = format!(
+                    "Probes: {}/{}  |  Max delta: {} (tol {})  |  4-FBO Chain: {}",
+                    chk.probes_passed,
+                    chk.probes_total,
+                    chk.max_delta,
+                    chk.tolerance,
+                    if chk.chain_ok { "PASS" } else { "FAIL" }
+                );
+                p.text(&s, mx + 24.0, dy, 16.0, Weight::Bold, TEXT);
+                dy += 26.0;
+                if let Some(mm) = &chk.first_mismatch {
+                    let m = format!(
+                        "First mismatch at ({}, {}): expected {:?}, actual {:?}",
+                        mm.x, mm.y, mm.expected, mm.actual
+                    );
+                    p.text(&m, mx + 24.0, dy, 16.0, Weight::Regular, CORAL);
+                    dy += 26.0;
+                }
+            }
+            if let Some(d) = &fr.diagnostic {
+                let hdr = format!(
+                    "Kind: {}  |  Stage: {}  |  Signal: {}",
+                    d.kind,
+                    d.stage.as_deref().unwrap_or("—"),
+                    d.signal.as_deref().unwrap_or("—")
+                );
+                p.text(&hdr, mx + 24.0, dy, 16.0, Weight::Bold, AMBER);
+                dy += 26.0;
+                for l in p.wrap(&d.message, mw - 48.0, 15.0, Weight::Regular).iter().take(3) {
+                    p.text(l, mx + 24.0, dy, 15.0, Weight::Regular, TEXT);
+                    dy += 22.0;
+                }
+                if !d.stderr_tail.is_empty() {
+                    dy += 8.0;
+                    p.text("stderr tail:", mx + 24.0, dy, 14.0, Weight::Bold, MUTED);
+                    dy += 20.0;
+                    for line in d.stderr_tail.iter().rev().take(8).rev() {
+                        if dy > my + mh - 36.0 {
+                            break;
+                        }
+                        let l = p.fit(line, mw - 48.0, 13.0, Weight::Regular);
+                        p.text(&l, mx + 24.0, dy, 13.0, Weight::Regular, MUTED);
+                        dy += 18.0;
+                    }
+                }
+            } else {
+                let s = format!(
+                    "Value: {}  |  Score: {:.0}  |  Passes: {} in {:.2}s  |  Batch ms: [{:.2}, {:.2}, {:.2}]",
+                    test_value_text(ft, fr.value),
+                    score::score_test(ft, fr.value),
+                    fr.passes,
+                    fr.seconds,
+                    fr.batch_ms[0],
+                    fr.batch_ms[1],
+                    fr.batch_ms[2]
+                );
+                for l in p.wrap(&s, mw - 48.0, 16.0, Weight::Regular) {
+                    p.text(&l, mx + 24.0, dy, 16.0, Weight::Regular, TEXT);
+                    dy += 24.0;
+                }
+            }
+            p.text(
+                lang.pick("按 X 或 B 关闭", "Press X or B to close"),
+                mx + 24.0,
+                my + mh - 32.0,
+                15.0,
+                Weight::Regular,
+                FAINT,
+            );
+        }
+    }
+
     hints
 }
 
@@ -683,139 +1321,376 @@ fn saved_line(app: &App, p: &mut Painter, x: f32, y: f32, w: f32) {
         Some(Err(e)) => tr(app.lang, format!("保存失败：{e}"), format!("Could not save: {e}")),
         None => return,
     };
-    let line = p.fit(&line, w, 14.0, Weight::Regular);
+    let line = p.fit(&line, w, 13.0, Weight::Regular);
     let color = if matches!(app.saved_to, Some(Err(_))) { CORAL } else { FAINT };
-    p.text(&line, x, y, 14.0, Weight::Regular, color);
+    p.text(&line, x, y, 13.0, Weight::Regular, color);
 }
 
 // ---- Compare -----------------------------------------------------------
 
 fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     let lang = app.lang;
-    let mut hints = vec![hint(c, Button::B, lang.pick("返回", "Back"))];
+    let mut hints =
+        vec![("L1/R1".into(), lang.pick("滤 API", "Filter API").into()), hint(c, Button::B, lang.pick("返回", "Back"))];
     let (w, h) = (p.w, p.h);
     let Some((a, b)) = app.pair() else {
-        let msg = if app.results.is_empty() {
-            lang.pick("还没有成绩。先在本机跑一次。", "No results yet. Run the benchmark first.")
+        let msg = if app.filtered_results().is_empty() {
+            lang.pick(
+                "当前筛选下还没有成绩。按 L1/R1 切换筛选或先跑一次。",
+                "No results for this filter. Press L1/R1 or run a test first.",
+            )
         } else {
             lang.pick("至少要两份成绩才能对比。", "Comparing needs at least two results.")
         };
-        p.text_center(msg, w / 2.0, h / 2.0 - 40.0, 26.0, Weight::Bold, TEXT);
+        p.text_center(msg, w / 2.0, h / 2.0 - 40.0, 22.0, Weight::Bold, TEXT);
         let tip = if cfg!(target_os = "emscripten") {
-            lang.pick("网页版只列出这个浏览器里跑过的成绩。", "The web version lists the results run in this browser.")
+            lang.pick("网页版只列出这个浏览器里跑过的成绩。", "The web version lists results saved in this browser.")
                 .to_string()
         } else if cfg!(feature = "gizlet-os") {
             tr(
                 lang,
-                format!("在其他设备上跑完后，把成绩文件（.json）拷进这台掌机主目录的「{}」文件夹就能对比。电脑上的 Gizlet 启动器可以在 TF 卡页或掌机页拷文件。", store::SHARED_FOLDER),
-                format!("Copy result files (.json) from other devices into the \"{}\" folder in this handheld's home folder. Gizlet for Mac and Windows copy files from their TF card and handheld pages.", store::SHARED_FOLDER),
+                format!("把其他设备的 .json 成绩拷进主目录的「{}」文件夹即可跨设备对比。", store::SHARED_FOLDER),
+                format!(
+                    "Copy .json results into \"{}\" in this handheld's home folder to compare.",
+                    store::SHARED_FOLDER
+                ),
             )
         } else {
             let dir = store::tilde(&store::results_dir().display().to_string());
             tr(
                 lang,
-                format!("把其他设备的成绩文件（.json）放进 {dir}，这里就会列出来。"),
-                format!("Put result files (.json) from other devices in {dir} to compare them here."),
+                format!("把其他设备的 .json 放进 {dir} 即可在此对比。"),
+                format!("Put .json results in {dir} to compare them here."),
             )
         };
-        for (k, line) in p.wrap(&tip, (w - 4.0 * M).min(760.0), 18.0, Weight::Regular).iter().enumerate() {
-            p.text_center(line, w / 2.0, h / 2.0 + 10.0 + k as f32 * 28.0, 18.0, Weight::Regular, MUTED);
+        for (k, line) in p.wrap(&tip, (w - 4.0 * M).min(760.0), 17.0, Weight::Regular).iter().enumerate() {
+            p.text_center(line, w / 2.0, h / 2.0 + 10.0 + k as f32 * 26.0, 17.0, Weight::Regular, MUTED);
         }
         return hints;
     };
-    hints.insert(0, hint(c, Button::Left, lang.pick("换成绩", "Change")));
-    hints.insert(1, hint(c, Button::Up, lang.pick("换 A/B", "Switch A/B")));
-    hints.insert(2, hint(c, Button::Y, lang.pick("交换", "Swap")));
 
-    let cw = (w - 3.0 * M) / 2.0;
-    let chh = 112.0;
+    hints.insert(0, hint(c, Button::Left, lang.pick("换成绩", "Change")));
+    hints.insert(
+        1,
+        hint(c, Button::Up, if app.cmp_detail { lang.pick("滚动", "Scroll") } else { lang.pick("换 A/B", "A/B") }),
+    );
+    hints.insert(
+        2,
+        hint(
+            c,
+            Button::X,
+            if app.cmp_detail { lang.pick("摘要", "Summary") } else { lang.pick("逐项对比", "Item diff") },
+        ),
+    );
+    hints.insert(3, hint(c, Button::Y, lang.pick("交换", "Swap")));
+
+    let cw = (w - 2.0 * M - 24.0) / 2.0;
+    let chh = 104.0;
     for (slot, (r, color, label)) in [(a, LIME, "A"), (b, CYAN, "B")].into_iter().enumerate() {
-        let x = M + slot as f32 * (cw + M);
-        if app.slot == slot {
+        let x = M + slot as f32 * (cw + 24.0);
+        if app.slot == slot && !app.cmp_detail {
             focus_card(p, x, TOP, cw, chh, color);
-            p.text_mid("‹", x + 8.0, TOP + chh / 2.0, 30.0, Weight::Bold, color);
-            p.text_mid("›", x + cw - 20.0, TOP + chh / 2.0, 30.0, Weight::Bold, color);
+            p.text_mid("‹", x + 6.0, TOP + chh / 2.0, 28.0, Weight::Bold, color);
+            p.text_mid("›", x + cw - 18.0, TOP + chh / 2.0, 28.0, Weight::Bold, color);
         } else {
             card(p, x, TOP, cw, chh);
         }
-        p.rect(x + 26.0, TOP + 20.0, 30.0, 30.0, 8.0, color);
-        p.text_center(label, x + 41.0, TOP + 35.0, 18.0, Weight::Bold, INK);
-        let comp = r.composite_now().map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into());
-        let compw = p.measure(&comp, 40.0, Weight::Display);
-        p.text(&comp, x + cw - 30.0 - compw, TOP + 30.0, 40.0, Weight::Display, color);
-        let who = p.fit(&r.device.short(), cw - 110.0 - compw, 21.0, Weight::Bold);
-        p.text(&who, x + 68.0, TOP + 22.0, 21.0, Weight::Bold, TEXT);
+        p.rect(x + 22.0, TOP + 16.0, 28.0, 28.0, 7.0, color);
+        p.text_center(label, x + 36.0, TOP + 30.0, 17.0, Weight::Bold, INK);
+
+        let headline = if r.suite == Suite::Full {
+            let sc = r
+                .composite_now()
+                .or_else(|| r.partial_composite_now())
+                .map(|v| format!("{v:.0}"))
+                .unwrap_or_else(|| "—".into());
+            format!("{} · {sc}", r.coverage.ratio_str())
+        } else {
+            r.composite_now().map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into())
+        };
+        let hw = p.measure(&headline, 28.0, Weight::Display);
+        p.text(&headline, x + cw - 26.0 - hw, TOP + 20.0, 28.0, Weight::Display, color);
+
+        let who =
+            p.fit(&format!("{} · {}", r.device.short(), r.api.label()), (cw - 88.0 - hw).max(80.0), 19.0, Weight::Bold);
+        p.text(&who, x + 58.0, TOP + 18.0, 19.0, Weight::Bold, TEXT);
         let sub = format!(
             "{} · {} · {}",
-            r.device.platform_label(),
-            short_renderer(&r.device.gl_renderer),
+            r.suite.key().to_uppercase(),
+            short_renderer(r.driver_renderer()),
             short_time(&r.ran_at)
         );
-        let sub = p.fit(&sub, cw - 56.0, 15.0, Weight::Regular);
-        p.text(&sub, x + 26.0, TOP + 70.0, 15.0, Weight::Regular, MUTED);
+        let sub = p.fit(&sub, cw - 48.0, 14.0, Weight::Regular);
+        p.text(&sub, x + 22.0, TOP + 64.0, 14.0, Weight::Regular, MUTED);
     }
 
     let caveats = a.caveats(b);
-    let rows_top = TOP + chh + 18.0;
-    let rows_bottom = h - 92.0 - if caveats.is_empty() { 0.0 } else { 34.0 };
-    let n = TestId::ALL.len() as f32 + 1.0;
-    let rh = (rows_bottom - rows_top) / n;
+    let rows_top = TOP + chh + 14.0;
+    let rows_bottom = h - 80.0 - if caveats.is_empty() { 0.0 } else { 28.0 };
     let mid = w / 2.0;
-    let row = |p: &mut Painter, i: usize, label: &str, va: Option<f64>, vb: Option<f64>, ta: String, tb: String| {
-        let y = rows_top + i as f32 * rh;
-        if i % 2 == 0 {
-            p.rect(M, y, w - 2.0 * M, rh, 8.0, alpha(PANEL, 0.7));
-        }
-        let cy = y + rh * 0.42;
-        p.text_mid(label, M + 16.0, cy, 19.0, Weight::Bold, TEXT);
-        let taw = p.measure(&ta, 18.0, Weight::Regular);
-        p.text_mid(&ta, mid - 70.0 - taw, cy, 18.0, Weight::Regular, LIME);
-        p.text_mid(&tb, mid + 70.0, cy, 18.0, Weight::Regular, CYAN);
-        let (diff, dc) = match (va, vb) {
-            (Some(x), Some(y)) if x > 0.0 && y > 0.0 => (score::percent(x, y), if x >= y { LIME } else { CYAN }),
-            _ => ("—".into(), FAINT),
-        };
-        p.text_center(&diff, mid, cy, 18.0, Weight::Bold, dc);
-        if let (Some(va), Some(vb)) = (va, vb) {
-            let top = va.max(vb).max(1e-9);
-            let bw = (w - 2.0 * M) * 0.5 - 90.0;
-            let yb = y + rh * 0.78;
-            p.rect(mid - 70.0 - bw * (va / top) as f32, yb, bw * (va / top) as f32, 5.0, 2.5, alpha(LIME, 0.8));
-            p.rect(mid + 70.0, yb, bw * (vb / top) as f32, 5.0, 2.5, alpha(CYAN, 0.8));
-        }
-    };
-    let comp = |r: &BenchResult| r.composite_now();
-    row(
-        p,
-        0,
-        lang.pick("综合分", "Composite"),
-        comp(a),
-        comp(b),
-        comp(a).map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into()),
-        comp(b).map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into()),
-    );
-    for (i, id) in TestId::ALL.into_iter().enumerate() {
-        let get = |r: &BenchResult| r.test(id).filter(|t| t.verified).map(|t: &TestResult| t.value);
-        let show = |v: Option<f64>| v.map(|v| value_text(id, v)).unwrap_or_else(|| "—".into());
-        row(p, i + 1, name(lang, id), get(a), get(b), show(get(a)), show(get(b)));
-    }
-    if let Some(first) = caveats.first() {
-        let note = match *first {
-            "bench" => {
-                lang.pick("两份成绩的测试版本不同，分数不可比。", "Different benchmark versions: not comparable.")
+    let is_full = a.suite == Suite::Full || b.suite == Suite::Full;
+
+    if app.cmp_detail {
+        let list = if is_full { BenchTest::for_suite(Suite::Full) } else { BenchTest::for_suite(Suite::Basic) };
+        let visible = 7usize.min(list.len()).max(1);
+        let start = app.cmp_scroll.min(list.len().saturating_sub(visible));
+        let rh = (rows_bottom - rows_top) / visible as f32;
+        for (vi, idx) in (start..(start + visible).min(list.len())).enumerate() {
+            let bt = list[idx];
+            let y = rows_top + vi as f32 * rh;
+            if vi.is_multiple_of(2) {
+                p.rect(M, y, w - 2.0 * M, rh, 8.0, alpha(PANEL, 0.72));
             }
-            "platform" => lang.pick(
-                "平台不同：差异里包含系统与图形接口。",
-                "Different platforms: the gap includes the OS and graphics API.",
-            ),
-            "system" => lang.pick(
-                "系统或驱动版本不同：差异里包含软件。",
-                "Different OS or driver versions: the gap includes software.",
-            ),
-            _ => lang.pick("有一份是软件渲染，显卡没参与。", "One result used a software renderer."),
+            let (ta, tb) = (a.test_any(bt), b.test_any(bt));
+            let cy = y + rh * 0.36;
+            let lbl = p.fit(
+                &format!("{} {}", group_code(bt), test_name(lang, bt)),
+                (mid - M - 180.0).max(120.0),
+                16.0,
+                Weight::Bold,
+            );
+            p.text_mid(&lbl, M + 12.0, cy, 16.0, Weight::Bold, TEXT);
+
+            let cell_str = |t: Option<&TestResult>| match t {
+                None => "—".into(),
+                Some(t) if t.status == TestStatus::Pass => test_value_text(bt, t.value),
+                Some(t) => t.status.as_str().into(),
+            };
+            let sa = cell_str(ta);
+            let sb = cell_str(tb);
+            let saw = p.measure(&sa, 15.0, Weight::Bold);
+            p.text_mid(
+                &sa,
+                mid - 64.0 - saw,
+                cy,
+                15.0,
+                Weight::Bold,
+                ta.map(|t| if t.status == TestStatus::Pass { LIME } else { status_color(t.status) }).unwrap_or(FAINT),
+            );
+            p.text_mid(
+                &sb,
+                mid + 64.0,
+                cy,
+                15.0,
+                Weight::Bold,
+                tb.map(|t| if t.status == TestStatus::Pass { CYAN } else { status_color(t.status) }).unwrap_or(FAINT),
+            );
+
+            let delta = compare_test_delta(ta, tb);
+            let dc = if delta == "REGRESSED" {
+                CORAL
+            } else if delta.contains("→PASS") || delta.starts_with('+') {
+                LIME
+            } else if delta.starts_with('-') {
+                CYAN
+            } else {
+                MUTED
+            };
+            p.text_center(&delta, mid, cy, 15.0, Weight::Bold, dc);
+
+            // Second sub-line: failure/crash diagnostics if either side failed/crashed
+            let diag = match (
+                ta.filter(|t| t.status != TestStatus::Pass && t.status != TestStatus::Unsupported)
+                    .and_then(|t| t.short_diagnostic()),
+                tb.filter(|t| t.status != TestStatus::Pass && t.status != TestStatus::Unsupported)
+                    .and_then(|t| t.short_diagnostic()),
+            ) {
+                (Some(da), Some(db)) => Some(format!("[A] {da}  |  [B] {db}")),
+                (Some(da), None) => Some(format!("[A] {da}")),
+                (None, Some(db)) => Some(format!("[B] {db}")),
+                (None, None) => None,
+            };
+            if let Some(diag) = diag {
+                let d = p.fit(&diag, w - 2.0 * M - 24.0, 13.0, Weight::Regular);
+                p.text_mid(&d, M + 12.0, y + rh * 0.76, 13.0, Weight::Regular, CORAL);
+            }
+        }
+    } else if !is_full {
+        // Basic summary table (Composite + 6 tests)
+        let n = TestId::ALL.len() as f32 + 1.0;
+        let rh = (rows_bottom - rows_top) / n;
+        let draw_row = |p: &mut Painter,
+                        i: usize,
+                        label: &str,
+                        va: Option<f64>,
+                        vb: Option<f64>,
+                        ta: String,
+                        tb: String,
+                        delta: String| {
+            let y = rows_top + i as f32 * rh;
+            if i.is_multiple_of(2) {
+                p.rect(M, y, w - 2.0 * M, rh, 8.0, alpha(PANEL, 0.7));
+            }
+            let cy = y + rh * 0.42;
+            p.text_mid(label, M + 14.0, cy, 18.0, Weight::Bold, TEXT);
+            let taw = p.measure(&ta, 17.0, Weight::Regular);
+            p.text_mid(&ta, mid - 68.0 - taw, cy, 17.0, Weight::Regular, LIME);
+            p.text_mid(&tb, mid + 68.0, cy, 17.0, Weight::Regular, CYAN);
+            let dc = if delta == "REGRESSED" {
+                CORAL
+            } else if delta.starts_with('+') || delta.contains("→PASS") {
+                LIME
+            } else if delta.starts_with('-') {
+                CYAN
+            } else {
+                FAINT
+            };
+            p.text_center(&delta, mid, cy, 17.0, Weight::Bold, dc);
+            if let (Some(va), Some(vb)) = (va, vb) {
+                if va > 0.0 && vb > 0.0 {
+                    let top = va.max(vb);
+                    let bw = (w - 2.0 * M) * 0.5 - 88.0;
+                    let yb = y + rh * 0.78;
+                    p.rect(mid - 68.0 - bw * (va / top) as f32, yb, bw * (va / top) as f32, 5.0, 2.5, alpha(LIME, 0.8));
+                    p.rect(mid + 68.0, yb, bw * (vb / top) as f32, 5.0, 2.5, alpha(CYAN, 0.8));
+                }
+            }
         };
-        p.text_mid(note, M, h - 92.0 - 14.0, 17.0, Weight::Regular, AMBER);
+        let (ca, cb) = (a.composite_now(), b.composite_now());
+        let cdiff = match (ca, cb) {
+            (Some(x), Some(y)) => score::percent(x, y),
+            _ => "—".into(),
+        };
+        draw_row(
+            p,
+            0,
+            lang.pick("综合分", "Composite"),
+            ca,
+            cb,
+            ca.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into()),
+            cb.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into()),
+            cdiff,
+        );
+        for (i, id) in TestId::ALL.into_iter().enumerate() {
+            let bt = BenchTest::Basic(id);
+            let (ta, tb) = (a.test(id), b.test(id));
+            let va = ta.filter(|t| t.status == TestStatus::Pass).map(|t| t.value);
+            let vb = tb.filter(|t| t.status == TestStatus::Pass).map(|t| t.value);
+            let show = |t: Option<&TestResult>| match t {
+                Some(t) if t.status == TestStatus::Pass => test_value_text(bt, t.value),
+                Some(t) => t.status.as_str().into(),
+                None => "—".into(),
+            };
+            draw_row(p, i + 1, test_name(lang, bt), va, vb, show(ta), show(tb), compare_test_delta(ta, tb));
+        }
+    } else {
+        // Full summary: Coverage + Official/Partial + 9 Group rollups
+        let rows = 11usize;
+        let rh = (rows_bottom - rows_top) / rows as f32;
+        let draw_line = |p: &mut Painter, i: usize, label: &str, sa: &str, sb: &str, delta: &str, dc: Color| {
+            let y = rows_top + i as f32 * rh;
+            if i.is_multiple_of(2) {
+                p.rect(M, y, w - 2.0 * M, rh, 6.0, alpha(PANEL, 0.7));
+            }
+            let cy = y + rh / 2.0;
+            let l = p.fit(label, (mid - M - 160.0).max(120.0), 16.0, Weight::Bold);
+            p.text_mid(&l, M + 12.0, cy, 16.0, Weight::Bold, TEXT);
+            let saw = p.measure(sa, 16.0, Weight::Bold);
+            p.text_mid(sa, mid - 66.0 - saw, cy, 16.0, Weight::Bold, LIME);
+            p.text_mid(sb, mid + 66.0, cy, 16.0, Weight::Bold, CYAN);
+            p.text_center(delta, mid, cy, 16.0, Weight::Bold, dc);
+        };
+        let cov_d = a.coverage.passed as i64 - b.coverage.passed as i64;
+        let cov_s = if cov_d > 0 {
+            format!("+{cov_d}")
+        } else if cov_d < 0 {
+            format!("{cov_d}")
+        } else {
+            "±0".into()
+        };
+        draw_line(
+            p,
+            0,
+            lang.pick("覆盖通过率", "Coverage"),
+            &a.coverage.ratio_str(),
+            &b.coverage.ratio_str(),
+            &cov_s,
+            if cov_d > 0 {
+                LIME
+            } else if cov_d < 0 {
+                CORAL
+            } else {
+                MUTED
+            },
+        );
+        let (pa, pb) = (
+            a.composite_now().or_else(|| a.partial_composite_now()),
+            b.composite_now().or_else(|| b.partial_composite_now()),
+        );
+        let pdiff = match (pa, pb) {
+            (Some(x), Some(y)) => score::percent(x, y),
+            _ => "—".into(),
+        };
+        draw_line(
+            p,
+            1,
+            lang.pick("综合 / 部分均值", "Score / Partial"),
+            &pa.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into()),
+            &pb.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into()),
+            &pdiff,
+            if pdiff.starts_with('+') {
+                LIME
+            } else if pdiff.starts_with('-') {
+                CYAN
+            } else {
+                FAINT
+            },
+        );
+        for (gi, g) in FullGroup::ALL.into_iter().enumerate() {
+            let group_tests: Vec<FullTestId> = FullTestId::ALL.into_iter().filter(|t| t.spec().group == g).collect();
+            let stats = |r: &BenchResult| {
+                let (mut pass, mut app_cnt, mut ratios) = (0u32, 0u32, Vec::new());
+                for &id in &group_tests {
+                    if let Some(t) = r.full_test(id) {
+                        if t.status != TestStatus::Unsupported {
+                            app_cnt += 1;
+                            if t.status == TestStatus::Pass {
+                                pass += 1;
+                                ratios.push(score::score_full(id, t.value));
+                            }
+                        }
+                    }
+                }
+                let mean =
+                    if ratios.is_empty() { None } else { Some(ratios.iter().sum::<f64>() / ratios.len() as f64) };
+                (pass, app_cnt, mean)
+            };
+            let (pa_n, pa_a, pa_m) = stats(a);
+            let (pb_n, pb_a, pb_m) = stats(b);
+            let sa = if pa_a == 0 { "N/A".into() } else { format!("{pa_n}/{pa_a}") };
+            let sb = if pb_a == 0 { "N/A".into() } else { format!("{pb_n}/{pb_a}") };
+            let (delta, dc) = match (pa_m, pb_m) {
+                (Some(x), Some(y)) if pa_n == pb_n => {
+                    let s = score::percent(x, y);
+                    let c = if x >= y { LIME } else { CYAN };
+                    (s, c)
+                }
+                _ if pa_n > pb_n => (format!("+{} pass", pa_n - pb_n), LIME),
+                _ if pa_n < pb_n => (format!("-{} pass", pb_n - pa_n), CORAL),
+                _ => ("—".into(), FAINT),
+            };
+            let label = format!("{} {}", g.spec().code, lang.pick(g.spec().zh, g.spec().en));
+            draw_line(p, gi + 2, &label, &sa, &sb, &delta, dc);
+        }
     }
+
+    if !caveats.is_empty() {
+        let mut notes = Vec::new();
+        for c in &caveats {
+            notes.push(match *c {
+                "bench" => lang.pick("测试版本不同", "different bench version"),
+                "suite" => lang.pick("套件不同 (Basic vs Full)", "Basic vs Full"),
+                "api" => lang.pick("跨 API 对比（含接口与驱动开销）", "cross-API diff"),
+                "driver" => lang.pick("驱动版本不同", "different GPU driver"),
+                "platform" => lang.pick("平台不同", "different platform"),
+                "system" => lang.pick("系统/内核不同", "different OS/kernel"),
+                _ => lang.pick("含软件渲染", "includes software renderer"),
+            });
+        }
+        let line = p.fit(&format!("注：{}", notes.join(" · ")), w - 2.0 * M, 15.0, Weight::Regular);
+        p.text_mid(&line, M, h - 80.0 - 10.0, 15.0, Weight::Regular, AMBER);
+    }
+
     hints
 }
 

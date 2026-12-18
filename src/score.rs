@@ -1,20 +1,16 @@
-//! The six tests, their reference values and how results become scores.
-//!
-//! A test's score is `1000 × value / reference`, and the composite is the
-//! weighted geometric mean of the six scores, so one strong test cannot hide a
-//! weak one. The reference values are provisional estimates for an R36S V30 on
-//! Gizlet OS until they are calibrated on that handheld; ratios between two
-//! devices do not depend on them, because every device divides by the same
-//! numbers. Scores are always recomputed from the raw values, so a later
-//! calibration rescales old results too.
+//! Basic (6) and Full (9 groups, 20 tests) test definitions, per-API
+//! applicability matrices, reference values and weighted geometric scoring.
 
-/// Changes whenever a workload changes, which makes older results incomparable.
-pub const BENCH_VERSION: u32 = 1;
-/// Names the reference values in effect.
-pub const REFERENCE: &str = "provisional-1";
-/// Every scored test renders into an off-screen target of this size.
+use crate::api::{GraphicsApi, Suite, TestMode};
+
+/// Changes whenever any workload's geometry, pass count or anti-cheat chain changes.
+pub const BENCH_VERSION: u32 = 2;
+/// Names the reference values in effect (calibrated/targeted at R36S V30 Mali-G31).
+pub const REFERENCE: &str = "r36s-v30-v2";
+/// Every scored test renders into a 4-FBO ring of this off-screen size.
 pub const OFFSCREEN: (i32, i32) = (640, 480);
 
+/// Basic suite: the six core throughput tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TestId {
     Fill,
@@ -25,11 +21,136 @@ pub enum TestId {
     Scene,
 }
 
+/// Full suite: the nine instruction & pipeline coverage groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum FullGroup {
+    G1Fp32Math,
+    G2BranchLoop,
+    G3FuncTernary,
+    G4IntBitwise,
+    G5UboSkinning,
+    G6TexFormats,
+    G7RopDeriv,
+    G8FboMrt,
+    G9GeomInstancing,
+}
+
+pub struct GroupSpec {
+    pub id: &'static str,
+    pub code: &'static str,
+    pub weight: f64,
+    pub zh: &'static str,
+    pub en: &'static str,
+}
+
+const GROUP_SPECS: [GroupSpec; 9] = [
+    GroupSpec { id: "G1_fp32_math", code: "G1", weight: 0.12, zh: "FP32 数学与超越函数", en: "FP32 Math" },
+    GroupSpec { id: "G2_branch_loop", code: "G2", weight: 0.12, zh: "动态分支与循环", en: "Branch & Loop" },
+    GroupSpec {
+        id: "G3_func_ternary", code: "G3", weight: 0.08, zh: "函数调用与三目选择", en: "Funcs & Ternary"
+    },
+    GroupSpec { id: "G4_int_bitwise", code: "G4", weight: 0.10, zh: "整数与位运算 ALU", en: "Int & Bitwise" },
+    GroupSpec {
+        id: "G5_ubo_skinning", code: "G5", weight: 0.12, zh: "大 Uniform/UBO 与蒙皮", en: "UBO & Skinning"
+    },
+    GroupSpec {
+        id: "G6_tex_formats", code: "G6", weight: 0.14, zh: "多采样器、格式与 Mipmap", en: "Textures & Mips"
+    },
+    GroupSpec {
+        id: "G7_rop_deriv", code: "G7", weight: 0.12, zh: "混合、模板、裁剪与导数", en: "ROP & Derivatives"
+    },
+    GroupSpec {
+        id: "G8_fbo_mrt",
+        code: "G8",
+        weight: 0.12,
+        zh: "多 Pass FBO、MRT 与 Keep-Load",
+        en: "FBO/MRT/KeepLoad",
+    },
+    GroupSpec {
+        id: "G9_geom_instancing",
+        code: "G9",
+        weight: 0.08,
+        zh: "实例化与索引几何管线",
+        en: "Instancing & Geom",
+    },
+];
+
+impl FullGroup {
+    pub const ALL: [FullGroup; 9] = [
+        FullGroup::G1Fp32Math,
+        FullGroup::G2BranchLoop,
+        FullGroup::G3FuncTernary,
+        FullGroup::G4IntBitwise,
+        FullGroup::G5UboSkinning,
+        FullGroup::G6TexFormats,
+        FullGroup::G7RopDeriv,
+        FullGroup::G8FboMrt,
+        FullGroup::G9GeomInstancing,
+    ];
+
+    pub fn spec(self) -> &'static GroupSpec {
+        &GROUP_SPECS[self as usize]
+    }
+}
+
+/// Full suite: all 20 deterministic coverage + throughput tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum FullTestId {
+    AluFp32Trans,
+    AluFp32Special,
+    CfBranchDiv,
+    CfLoopDynamic,
+    CfFuncInout,
+    CfTernarySelect,
+    AluIntArith,
+    AluBitwisePack,
+    MemUboStd140,
+    MemSkinningBones,
+    TexMultiSampler,
+    TexFormatsSwizzle,
+    TexMipmapLod,
+    RopBlendModes,
+    RopStencilScissor,
+    RopDiscardDeriv,
+    FboMrtBlit,
+    FboKeepLoad,
+    GeomInstancingId,
+    GeomIndexedRestart,
+}
+
+/// Any benchmark test across Basic (6) and Full (20).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BenchTest {
+    Basic(TestId),
+    Full(FullTestId),
+}
+
+#[allow(dead_code)]
 pub struct Spec {
     pub key: &'static str,
     pub unit: &'static str,
     pub weight: f64,
     pub reference: f64,
+    pub tolerance: u8,
+    pub zh: &'static str,
+    pub en: &'static str,
+    pub zh_about: &'static str,
+    pub en_about: &'static str,
+}
+
+#[allow(dead_code)]
+pub struct FullSpec {
+    pub key: &'static str,
+    pub group: FullGroup,
+    pub unit: &'static str,
+    pub reference: f64,
+    pub tolerance: u8,
+    pub es2_tolerance: u8,
+    pub es2: TestMode,
+    pub es3: TestMode,
+    pub vk: TestMode,
+    pub es2_note_zh: &'static str,
+    pub es2_note_en: &'static str,
     pub zh: &'static str,
     pub en: &'static str,
     pub zh_about: &'static str,
@@ -42,6 +163,7 @@ const SPECS: [Spec; 6] = [
         unit: "MPix/s",
         weight: 0.20,
         reference: 230.0,
+        tolerance: 8,
         zh: "像素填充",
         en: "Fill rate",
         zh_about: "8 层全屏半透明贴图叠加：内存带宽与混合吞吐",
@@ -52,6 +174,7 @@ const SPECS: [Spec; 6] = [
         unit: "MPix/s",
         weight: 0.20,
         reference: 22.0,
+        tolerance: 16,
         zh: "片元算力",
         en: "Shader ALU",
         zh_about: "程序化噪声与光照，几乎不采样纹理：着色器算力",
@@ -62,6 +185,7 @@ const SPECS: [Spec; 6] = [
         unit: "MTris/s",
         weight: 0.20,
         reference: 2.4,
+        tolerance: 14,
         zh: "3D 几何",
         en: "3D geometry",
         zh_about: "静态顶点缓冲 + 硬件实例化，每帧约 2.4 万三角形",
@@ -72,6 +196,7 @@ const SPECS: [Spec; 6] = [
         unit: "K verts/s",
         weight: 0.15,
         reference: 260.0,
+        tolerance: 3,
         zh: "2D 批提交",
         en: "2D batching",
         zh_about: "每帧 3584 个动态顶点、32 次裁剪切换：驱动与 CPU 开销",
@@ -82,6 +207,7 @@ const SPECS: [Spec; 6] = [
         unit: "MTexels/s",
         weight: 0.10,
         reference: 140.0,
+        tolerance: 6,
         zh: "纹理带宽",
         en: "Texture bandwidth",
         zh_about: "两张 1024² 多级纹理，每像素 4 次三线性采样",
@@ -92,10 +218,354 @@ const SPECS: [Spec; 6] = [
         unit: "FPS",
         weight: 0.15,
         reference: 60.0,
+        tolerance: 3,
         zh: "综合场景",
         en: "Combined scene",
         zh_about: "3D 场景 + 粒子 + HUD；另测原生分辨率帧率",
         en_about: "3D scene with particles and a HUD, plus a run at the native resolution",
+    },
+];
+
+const FULL_SPECS: [FullSpec; 20] = [
+    FullSpec {
+        key: "alu_fp32_trans",
+        group: FullGroup::G1Fp32Math,
+        unit: "MPix/s",
+        reference: 34.0,
+        tolerance: 4,
+        es2_tolerance: 6,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "FP32 超越函数链",
+        en: "FP32 Transcendentals",
+        zh_about: "sin/cos/atan/exp2/log2/pow/inversesqrt/sqrt + mod/fract/smoothstep/mix 复合链",
+        en_about: "sin/cos/atan/exp2/log2/pow/inversesqrt/sqrt + mod/fract/smoothstep/mix chain",
+    },
+    FullSpec {
+        key: "alu_fp32_special",
+        group: FullGroup::G1Fp32Math,
+        unit: "MPix/s",
+        reference: 42.0,
+        tolerance: 3,
+        es2_tolerance: 3,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "FP32 精度与矩阵运算",
+        en: "FP32 Precision & Mat",
+        zh_about: "FMA 乘加链、step/sign/abs、近零归一化保护、mat3*vec3 与 mat4*vec4 变换",
+        en_about: "FMA chains, step/sign/abs, near-zero safe normalize, mat3*vec3 and mat4*vec4",
+    },
+    FullSpec {
+        key: "cf_branch_div",
+        group: FullGroup::G2BranchLoop,
+        unit: "MPix/s",
+        reference: 30.0,
+        tolerance: 2,
+        es2_tolerance: 2,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "Warp 内发散分支",
+        en: "Divergent Branching",
+        zh_about: "4 层嵌套 if/else if/else，在 2×2 像素块内强制分叉，验证执行掩码恢复",
+        en_about: "4-level nested if/else forcing 2x2 quad divergence and exec-mask reconvergence",
+    },
+    FullSpec {
+        key: "cf_loop_dynamic",
+        group: FullGroup::G2BranchLoop,
+        unit: "MPix/s",
+        reference: 22.0,
+        tolerance: 2,
+        es2_tolerance: 2,
+        es2: TestMode::Reduced,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "静态上限≤32+动态break",
+        es2_note_en: "static cap <=32 + break",
+        zh: "动态边界循环与跳出",
+        en: "Dynamic Loop/Break",
+        zh_about: "Uniform 控制边界的 for/while，含数据相关 break/continue 迭代计数着色",
+        en_about: "Uniform-bounded loops with data-dependent break/continue iteration shading",
+    },
+    FullSpec {
+        key: "cf_func_inout",
+        group: FullGroup::G3FuncTernary,
+        unit: "MPix/s",
+        reference: 36.0,
+        tolerance: 2,
+        es2_tolerance: 2,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "嵌套函数与 inout/结构体",
+        en: "Functions & inout",
+        zh_about: "4 层自定义函数调用，in/out/inout 参数、结构体返回值、函数重载与局部数组写入",
+        en_about: "4-deep function calls, in/out/inout params, struct returns, overloads, local arrays",
+    },
+    FullSpec {
+        key: "cf_ternary_select",
+        group: FullGroup::G3FuncTernary,
+        unit: "MPix/s",
+        reference: 45.0,
+        tolerance: 2,
+        es2_tolerance: 2,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "嵌套三目与布尔选择",
+        en: "Ternary & Bool Select",
+        zh_about: "多层 ?: 选择链、lessThan/any/all 向量比较、&&/|| 短路副作用隔离",
+        en_about: "Nested ?: chains, lessThan/any/all vector compares, &&/|| short-circuit isolation",
+    },
+    FullSpec {
+        key: "alu_int_arith",
+        group: FullGroup::G4IntBitwise,
+        unit: "MPix/s",
+        reference: 48.0,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需 ES 3.0 / Vulkan",
+        es2_note_en: "Requires ES 3.0 / Vulkan",
+        zh: "32 位整数算术与 Flat 传递",
+        en: "32-bit Int ALU",
+        zh_about: "int/uint 加减乘除取模、有符号负数运算及 VS→FS flat 整数插值传递",
+        en_about: "32-bit int/uint add/sub/mul/div/mod, signed negatives, VS->FS flat integer varyings",
+    },
+    FullSpec {
+        key: "alu_bitwise_pack",
+        group: FullGroup::G4IntBitwise,
+        unit: "MPix/s",
+        reference: 60.0,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需 ES 3.0 / Vulkan",
+        es2_note_en: "Requires ES 3.0 / Vulkan",
+        zh: "位运算与位重解释",
+        en: "Bitwise & Bitcast",
+        zh_about: "& | ^ ~、算术/逻辑移位 << >>、floatBitsToUint/uintBitsToFloat、pack/unpack",
+        en_about: "& | ^ ~, arithmetic/logical shifts << >>, floatBitsToUint/uintBitsToFloat, packing",
+    },
+    FullSpec {
+        key: "mem_ubo_std140",
+        group: FullGroup::G5UboSkinning,
+        unit: "MPix/s",
+        reference: 76.0,
+        tolerance: 2,
+        es2_tolerance: 2,
+        es2: TestMode::Reduced,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "降级为 vec4[64] uniform 数组",
+        es2_note_en: "vec4[64] uniform array",
+        zh: "4 KiB std140 UBO 动态索引",
+        en: "std140 UBO Indexing",
+        zh_about: "4 KiB std140 UBO 混合 vec3/vec4/float/mat4 对齐，VS/FS 运行时动态下标访问",
+        en_about: "4 KiB std140 UBO mixed vec3/vec4/float/mat4 alignment with VS/FS dynamic indexing",
+    },
+    FullSpec {
+        key: "mem_skinning_bones",
+        group: FullGroup::G5UboSkinning,
+        unit: "MTris/s",
+        reference: 1.8,
+        tolerance: 12,
+        es2_tolerance: 12,
+        es2: TestMode::Reduced,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "32 骨骼 vec4[96] + float 索引",
+        es2_note_en: "32-bone vec4[96] + float idx",
+        zh: "64 骨骼 4 权重蒙皮",
+        en: "64-Bone Skinning",
+        zh_about: "64×mat4 骨骼调色板 + 顶点 4 骨骼索引/权重蒙皮，8000 蒙皮三角形 + 深度测试",
+        en_about: "64x mat4 bone palette + 4-bone vertex skinning, 8,000 triangles + depth test",
+    },
+    FullSpec {
+        key: "tex_multi_sampler",
+        group: FullGroup::G6TexFormats,
+        unit: "MTexels/s",
+        reference: 142.0,
+        tolerance: 4,
+        es2_tolerance: 4,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "8 单元并发采样与 NPOT 环绕",
+        en: "8-Unit Multi-Sampler",
+        zh_about: "同时绑定 8 张 sampler2D（TEXTURE0..7），混合 REPEAT/CLAMP/MIRRORED 与 192×144 NPOT",
+        en_about: "8 bound sampler2D units (TEXTURE0..7), REPEAT/CLAMP/MIRRORED and 192x144 NPOT",
+    },
+    FullSpec {
+        key: "tex_formats_swizzle",
+        group: FullGroup::G6TexFormats,
+        unit: "MTexels/s",
+        reference: 120.0,
+        tolerance: 4,
+        es2_tolerance: 6,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需 ES 3.0 / Vulkan",
+        es2_note_en: "Requires ES 3.0 / Vulkan",
+        zh: "多纹理格式与通道 Swizzle",
+        en: "Formats & Swizzle",
+        zh_about: "R8 / RG8 / RGBA8 / SRGB8_ALPHA8 / RGBA16F HDR 纹理 + BGRA/R001 硬件 Swizzle 映射",
+        en_about: "R8 / RG8 / RGBA8 / SRGB8_ALPHA8 / RGBA16F HDR textures + BGRA/R001 swizzle",
+    },
+    FullSpec {
+        key: "tex_mipmap_lod",
+        group: FullGroup::G6TexFormats,
+        unit: "MTexels/s",
+        reference: 110.0,
+        tolerance: 3,
+        es2_tolerance: 4,
+        es2: TestMode::Reduced,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "Cube + 自动 Mipmap bias",
+        es2_note_en: "Cube + mipmap bias",
+        zh: "显式 LOD、texelFetch 与数组/立方体",
+        en: "Mipmap/Array/Cube",
+        zh_about: "textureLod / textureGrad 显式层级、texelFetch 整数采样、sampler2DArray (4 层) 与 samplerCube",
+        en_about: "textureLod / textureGrad explicit mips, texelFetch, sampler2DArray (4) & samplerCube",
+    },
+    FullSpec {
+        key: "rop_blend_modes",
+        group: FullGroup::G7RopDeriv,
+        unit: "MPix/s",
+        reference: 115.0,
+        tolerance: 4,
+        es2_tolerance: 4,
+        es2: TestMode::Reduced,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "跳过 MIN/MAX（ES3 核心）",
+        es2_note_en: "skips MIN/MAX (ES3 core)",
+        zh: "分离混合方程与写掩码",
+        en: "Blend Eq & ColorMask",
+        zh_about: "独立 RGB/Alpha 因子，ADD / SUBTRACT / REVERSE_SUBTRACT / MIN / MAX 方程与 colorMask",
+        en_about: "Separate RGB/A blend factors, ADD/SUB/REV_SUB/MIN/MAX equations and colorMask",
+    },
+    FullSpec {
+        key: "rop_stencil_scissor",
+        group: FullGroup::G7RopDeriv,
+        unit: "MPix/s",
+        reference: 95.0,
+        tolerance: 2,
+        es2_tolerance: 2,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "双面模板测试与 16 裁剪区",
+        en: "Stencil & Scissor",
+        zh_about: "REPLACE / INCR / INVERT 模板操作、前后分离模板规则 + 深度联动 + 16 个精确 scissor 边界",
+        en_about: "REPLACE/INCR/INVERT two-sided stencil + depth interaction + 16 scissor regions",
+    },
+    FullSpec {
+        key: "rop_discard_deriv",
+        group: FullGroup::G7RopDeriv,
+        unit: "MPix/s",
+        reference: 48.0,
+        tolerance: 5,
+        es2_tolerance: 5,
+        es2: TestMode::Reduced,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "导数依赖 OES_standard_derivatives",
+        es2_note_en: "OES_standard_derivatives",
+        zh: "Discard+Early-Z 与屏幕导数",
+        en: "Discard & dFdx/dFdy",
+        zh_about: "alpha-cutout discard 禁止写入深度（防 Early-Z 错误遮挡）+ dFdx/dFdy/fwidth 梯度可视化",
+        en_about: "Alpha-cutout discard depth safety (Early-Z) + dFdx/dFdy/fwidth gradient check",
+    },
+    FullSpec {
+        key: "fbo_mrt_blit",
+        group: FullGroup::G8FboMrt,
+        unit: "MPix/s",
+        reference: 52.0,
+        tolerance: 5,
+        es2_tolerance: 5,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需 ES 3.0 / Vulkan",
+        es2_note_en: "Requires ES 3.0 / Vulkan",
+        zh: "4-MRT 延迟解析与 Blit 缩放",
+        en: "4-MRT & FBO Blit",
+        zh_about: "Pass 1 写入 4 个 MRT（3×RGBA8 + 1×RG16F），Pass 2 采样合成，末尾执行 FBO/Image Blit 缩放",
+        en_about: "Pass 1 writes 4 MRT (3xRGBA8 + RG16F), Pass 2 resolves, final Blit 2x scale",
+    },
+    FullSpec {
+        key: "fbo_keep_load",
+        group: FullGroup::G8FboMrt,
+        unit: "MPix/s",
+        reference: 74.0,
+        tolerance: 3,
+        es2_tolerance: 3,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "TBDR 跨 Pass Keep-Load 保留",
+        en: "FBO Keep-Load",
+        zh_about: "Pass 1 写 FBO A → Pass 2 切 FBO B 强制 TBDR 刷出 → Pass 3 无 Clear 重绑 FBO A 保留色彩与深度叠加",
+        en_about: "Pass 1 FBO A -> Pass 2 FBO B TBDR flush -> Pass 3 LOAD_OP_LOAD FBO A color+depth",
+    },
+    FullSpec {
+        key: "geom_instancing_id",
+        group: FullGroup::G9GeomInstancing,
+        unit: "MTris/s",
+        reference: 2.4,
+        tolerance: 4,
+        es2_tolerance: 4,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需 ES 3.0 / Vulkan",
+        es2_note_en: "Requires ES 3.0 / Vulkan",
+        zh: "硬件实例化与混合顶点格式",
+        en: "Instancing & Attrs",
+        zh_about: "gl_InstanceID/gl_VertexID、divisor=1 与 divisor=2、FLOAT/HALF_FLOAT/UNORM8 混合属性与 flat 着色",
+        en_about: "gl_InstanceID/gl_VertexID, divisor=1 & 2, FLOAT/HALF_FLOAT/UNORM8 attrs & flat",
+    },
+    FullSpec {
+        key: "geom_indexed_restart",
+        group: FullGroup::G9GeomInstancing,
+        unit: "MTris/s",
+        reference: 2.9,
+        tolerance: 3,
+        es2_tolerance: 3,
+        es2: TestMode::Reduced,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "16 位索引 + CW/CCW 剔除",
+        es2_note_en: "16-bit indices + CW/CCW cull",
+        zh: "32 位索引与图元重启剔除",
+        en: "Indexed & Restart",
+        zh_about: "UNSIGNED_INT/SHORT 索引缓冲、Primitive Restart 三角带断缝、CW/CCW 背面剔除切换",
+        en_about: "32-bit/16-bit index buffer, primitive restart strip gaps, CW/CCW backface cull",
     },
 ];
 
@@ -115,16 +585,181 @@ impl TestId {
     }
 }
 
-/// `1000 × value / reference`.
+impl FullTestId {
+    pub const ALL: [FullTestId; 20] = [
+        FullTestId::AluFp32Trans,
+        FullTestId::AluFp32Special,
+        FullTestId::CfBranchDiv,
+        FullTestId::CfLoopDynamic,
+        FullTestId::CfFuncInout,
+        FullTestId::CfTernarySelect,
+        FullTestId::AluIntArith,
+        FullTestId::AluBitwisePack,
+        FullTestId::MemUboStd140,
+        FullTestId::MemSkinningBones,
+        FullTestId::TexMultiSampler,
+        FullTestId::TexFormatsSwizzle,
+        FullTestId::TexMipmapLod,
+        FullTestId::RopBlendModes,
+        FullTestId::RopStencilScissor,
+        FullTestId::RopDiscardDeriv,
+        FullTestId::FboMrtBlit,
+        FullTestId::FboKeepLoad,
+        FullTestId::GeomInstancingId,
+        FullTestId::GeomIndexedRestart,
+    ];
+
+    pub fn spec(self) -> &'static FullSpec {
+        &FULL_SPECS[self as usize]
+    }
+
+    pub fn key(self) -> &'static str {
+        self.spec().key
+    }
+
+    pub fn from_key(key: &str) -> Option<FullTestId> {
+        FullTestId::ALL.into_iter().find(|id| id.key() == key)
+    }
+
+    pub fn mode_for(self, api: GraphicsApi) -> TestMode {
+        let s = self.spec();
+        match api {
+            GraphicsApi::Gles2 => s.es2,
+            GraphicsApi::Gles3 => s.es3,
+            GraphicsApi::Vulkan => s.vk,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn tolerance_for(self, api: GraphicsApi) -> u8 {
+        let s = self.spec();
+        if api == GraphicsApi::Gles2 {
+            s.es2_tolerance
+        } else {
+            s.tolerance
+        }
+    }
+
+    pub fn applicable_count(api: GraphicsApi) -> usize {
+        FullTestId::ALL.iter().filter(|t| t.mode_for(api).is_applicable()).count()
+    }
+}
+
+impl BenchTest {
+    pub fn for_suite(suite: Suite) -> Vec<BenchTest> {
+        match suite {
+            Suite::Basic => TestId::ALL.into_iter().map(BenchTest::Basic).collect(),
+            Suite::Full => FullTestId::ALL.into_iter().map(BenchTest::Full).collect(),
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<BenchTest> {
+        TestId::from_key(key).map(BenchTest::Basic).or_else(|| FullTestId::from_key(key).map(BenchTest::Full))
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            BenchTest::Basic(id) => id.key(),
+            BenchTest::Full(id) => id.key(),
+        }
+    }
+
+    pub fn suite(self) -> Suite {
+        match self {
+            BenchTest::Basic(_) => Suite::Basic,
+            BenchTest::Full(_) => Suite::Full,
+        }
+    }
+
+    pub fn group_id(self) -> &'static str {
+        match self {
+            BenchTest::Basic(_) => "basic",
+            BenchTest::Full(id) => id.spec().group.spec().id,
+        }
+    }
+
+    pub fn unit(self) -> &'static str {
+        match self {
+            BenchTest::Basic(id) => id.spec().unit,
+            BenchTest::Full(id) => id.spec().unit,
+        }
+    }
+
+    pub fn reference(self) -> f64 {
+        match self {
+            BenchTest::Basic(id) => id.spec().reference,
+            BenchTest::Full(id) => id.spec().reference,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn tolerance_for(self, api: GraphicsApi) -> u8 {
+        match self {
+            BenchTest::Basic(id) => id.spec().tolerance,
+            BenchTest::Full(id) => id.tolerance_for(api),
+        }
+    }
+
+    pub fn mode_for(self, api: GraphicsApi) -> TestMode {
+        match self {
+            BenchTest::Basic(_) => TestMode::Core,
+            BenchTest::Full(id) => id.mode_for(api),
+        }
+    }
+
+    pub fn zh(self) -> &'static str {
+        match self {
+            BenchTest::Basic(id) => id.spec().zh,
+            BenchTest::Full(id) => id.spec().zh,
+        }
+    }
+
+    pub fn en(self) -> &'static str {
+        match self {
+            BenchTest::Basic(id) => id.spec().en,
+            BenchTest::Full(id) => id.spec().en,
+        }
+    }
+
+    pub fn zh_about(self) -> &'static str {
+        match self {
+            BenchTest::Basic(id) => id.spec().zh_about,
+            BenchTest::Full(id) => id.spec().zh_about,
+        }
+    }
+
+    pub fn en_about(self) -> &'static str {
+        match self {
+            BenchTest::Basic(id) => id.spec().en_about,
+            BenchTest::Full(id) => id.spec().en_about,
+        }
+    }
+}
+
+/// `1000 × value / reference` for Basic tests.
 pub fn score(id: TestId, value: f64) -> f64 {
-    if value.is_finite() && value > 0.0 {
-        1000.0 * value / id.spec().reference
+    score_raw(id.spec().reference, value)
+}
+
+/// `1000 × value / reference` for Full tests.
+pub fn score_full(id: FullTestId, value: f64) -> f64 {
+    score_raw(id.spec().reference, value)
+}
+
+/// `1000 × value / reference` for any test.
+pub fn score_test(test: BenchTest, value: f64) -> f64 {
+    score_raw(test.reference(), value)
+}
+
+fn score_raw(reference: f64, value: f64) -> f64 {
+    if value.is_finite() && value > 0.0 && reference > 0.0 {
+        1000.0 * value / reference
     } else {
         0.0
     }
 }
 
-/// The weighted geometric mean of all six scores, or `None` unless every test
+/// The weighted geometric mean of all six Basic scores, or `None` unless every test
 /// has a positive score.
 pub fn composite(scores: &[(TestId, f64)]) -> Option<f64> {
     if TestId::ALL.iter().any(|id| !scores.iter().any(|(s, v)| s == id && *v > 0.0)) {
@@ -138,6 +773,62 @@ pub fn composite(scores: &[(TestId, f64)]) -> Option<f64> {
         sum += id.spec().weight * value.ln();
     }
     Some((sum / weight).exp())
+}
+
+/// Computes effective normalized weights for every applicable Full test under `api`.
+/// Each applicable group splits its weight evenly across its applicable tests, and
+/// if an entire group is N/A (such as G4 on GLES 2.0), remaining weights normalize to 1.0.
+pub fn full_weights(api: GraphicsApi) -> Vec<(FullTestId, f64)> {
+    let mut raw: Vec<(FullTestId, f64)> = Vec::new();
+    let mut total_group_w = 0.0;
+    for g in FullGroup::ALL {
+        let tests: Vec<FullTestId> =
+            FullTestId::ALL.into_iter().filter(|t| t.spec().group == g && t.mode_for(api).is_applicable()).collect();
+        if tests.is_empty() {
+            continue;
+        }
+        let gw = g.spec().weight;
+        total_group_w += gw;
+        let each = gw / tests.len() as f64;
+        for t in tests {
+            raw.push((t, each));
+        }
+    }
+    if total_group_w > 0.0 {
+        for (_, w) in &mut raw {
+            *w /= total_group_w;
+        }
+    }
+    raw
+}
+
+/// Computes `(official_composite, partial_composite)` for the Full suite under `api`.
+///
+/// - `official_composite` is `Some(...)` only when EVERY applicable test has a positive score.
+/// - `partial_composite` is the weighted geometric mean of all passing applicable tests
+///   (useful during driver Bring-Up like `gizlet/g31` when 18/20 pass).
+pub fn full_composites(api: GraphicsApi, scores: &[(FullTestId, f64)]) -> (Option<f64>, Option<f64>) {
+    let weights = full_weights(api);
+    if weights.is_empty() {
+        return (None, None);
+    }
+    let mut all_present = true;
+    let mut pass_w = 0.0;
+    let mut pass_sum = 0.0;
+    for (id, w) in &weights {
+        match scores.iter().find(|(sid, _)| sid == id).map(|(_, v)| *v) {
+            Some(v) if v.is_finite() && v > 0.0 => {
+                pass_w += *w;
+                pass_sum += *w * v.ln();
+            }
+            _ => {
+                all_present = false;
+            }
+        }
+    }
+    let partial = if pass_w > 0.0 { Some((pass_sum / pass_w).exp()) } else { None };
+    let official = if all_present { partial } else { None };
+    (official, partial)
 }
 
 /// `+12%` style difference of `a` over `b`.
@@ -174,6 +865,24 @@ mod tests {
     fn weights_sum_to_one() {
         let sum: f64 = TestId::ALL.iter().map(|id| id.spec().weight).sum();
         assert!((sum - 1.0).abs() < 1e-9);
+        let group_sum: f64 = FullGroup::ALL.iter().map(|g| g.spec().weight).sum();
+        assert!((group_sum - 1.0).abs() < 1e-9);
+        for api in GraphicsApi::ALL {
+            let wsum: f64 = full_weights(api).iter().map(|(_, w)| *w).sum();
+            assert!((wsum - 1.0).abs() < 1e-9, "{api:?} weight sum {wsum}");
+        }
+    }
+
+    #[test]
+    fn full_applicability_matches_spec() {
+        assert_eq!(FullTestId::ALL.len(), 20);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 20);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 20);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 15);
+        let es2_core = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Core).count();
+        let es2_red = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Reduced).count();
+        let es2_na = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Na).count();
+        assert_eq!((es2_core, es2_red, es2_na), (8, 7, 5));
     }
 
     #[test]
@@ -183,11 +892,30 @@ mod tests {
             assert!((s - 1000.0).abs() < 1e-9);
         }
         assert!((composite(&all).unwrap() - 1000.0).abs() < 1e-6);
+
+        for api in GraphicsApi::ALL {
+            let full_scores: Vec<_> = FullTestId::ALL
+                .iter()
+                .filter(|t| t.mode_for(api).is_applicable())
+                .map(|&id| (id, score_full(id, id.spec().reference)))
+                .collect();
+            let (official, partial) = full_composites(api, &full_scores);
+            assert!((official.unwrap() - 1000.0).abs() < 1e-6);
+            assert!((partial.unwrap() - 1000.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn full_partial_composite_preserved_on_failure() {
+        let mut scores: Vec<_> = FullTestId::ALL.iter().map(|&id| (id, 900.0)).collect();
+        scores[17].1 = 0.0; // fbo_keep_load failed
+        let (official, partial) = full_composites(GraphicsApi::Gles3, &scores);
+        assert!(official.is_none());
+        assert!((partial.unwrap() - 900.0).abs() < 1e-6);
     }
 
     #[test]
     fn composite_ratio_does_not_depend_on_references() {
-        // Device B is 20% faster than device A in every test.
         let a: Vec<_> = TestId::ALL.iter().map(|&id| (id, score(id, 10.0))).collect();
         let b: Vec<_> = TestId::ALL.iter().map(|&id| (id, score(id, 12.0))).collect();
         let ratio = composite(&b).unwrap() / composite(&a).unwrap();
@@ -207,6 +935,11 @@ mod tests {
     fn keys_round_trip() {
         for id in TestId::ALL {
             assert_eq!(TestId::from_key(id.key()), Some(id));
+            assert_eq!(BenchTest::from_key(id.key()), Some(BenchTest::Basic(id)));
+        }
+        for id in FullTestId::ALL {
+            assert_eq!(FullTestId::from_key(id.key()), Some(id));
+            assert_eq!(BenchTest::from_key(id.key()), Some(BenchTest::Full(id)));
         }
         assert_eq!(percent(110.0, 100.0), "+10%");
         assert_eq!(percent(90.0, 100.0), "-10%");

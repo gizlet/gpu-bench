@@ -4,6 +4,8 @@
 //! (`#version 330`) and browsers WebGL 1 (`#version 100`). Shader bodies use
 //! `ATTR`, `VARY`, `TEX` and `FRAG`, which each header defines.
 
+#![allow(dead_code)]
+
 use raylib_sys as ffi;
 use std::ffi::{CStr, CString};
 

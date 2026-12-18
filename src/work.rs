@@ -1,9 +1,7 @@
-//! The six workloads.
-//!
-//! Each draws one pass into the bound off-screen target (640×480, which the
-//! pass clears) and can draw a verification pass whose pixels it predicts.
-//! Every picture comes from integer hashes, so all devices draw the same
-//! frames with the same amount of work.
+//! The six workloads (used for native-resolution presentation, Web thermal
+//! stress, and Store art rendering).
+
+#![allow(dead_code)]
 
 use crate::gl::{self, Program};
 use crate::mesh::{self, Attr, Mesh};
@@ -910,7 +908,10 @@ fn scene_instances() -> Vec<Instance> {
             let a = n as f32 * 2.399963;
             let scale = 0.8 + 0.6 * hash3(n, 41, 0);
             let c = SCENE_PALETTE[(n % 5) as usize];
-            ([r * a.cos(), scale * 0.55, r * a.sin(), scale], [c[0], c[1], c[2], hash3(n, 42, 0) * 6.283])
+            (
+                [r * a.cos(), scale * 0.55, r * a.sin(), scale],
+                [c[0], c[1], c[2], hash3(n, 42, 0) * std::f32::consts::TAU],
+            )
         })
         .collect()
 }

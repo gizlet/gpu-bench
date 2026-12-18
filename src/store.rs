@@ -1,11 +1,4 @@
-//! Where results are kept.
-//!
-//! Native builds write one JSON file per run to `$GIZLET_SAVE_DIR/results/`
-//! (`./save/results/` when run outside a Launcher). On Gizlet OS each file is
-//! also copied to `~/Gizlet GPU Bench/` in the profile's home folder, which a
-//! computer reaches through the desktop Launchers' TF card and handheld pages,
-//! so results from other devices can be copied in there and compared.
-//! In a browser the results live in the player's storage.
+//! Where results are kept (Schema v2 + backward-compatible v1 loading).
 
 use crate::result::BenchResult;
 use std::path::PathBuf;
@@ -48,7 +41,7 @@ pub fn save(result: &BenchResult) -> Result<String, String> {
     #[cfg(target_os = "emscripten")]
     {
         let mut all: Vec<BenchResult> = web::load();
-        all.retain(|r| r.ran_at != result.ran_at);
+        all.retain(|r| r.ran_at != result.ran_at || r.api != result.api || r.suite != result.suite);
         all.insert(0, result.clone());
         all.truncate(40);
         web::store(&all)?;
@@ -79,7 +72,10 @@ pub fn list() -> Vec<Saved> {
     let mut out: Vec<Saved> = Vec::new();
     #[cfg(target_os = "emscripten")]
     {
-        out.extend(web::load().into_iter().map(|result| Saved { source: "browser storage".into(), result }));
+        out.extend(web::load().into_iter().map(|mut result| {
+            result.normalize_legacy();
+            Saved { source: "browser storage".into(), result }
+        }));
     }
     #[cfg(not(target_os = "emscripten"))]
     {
@@ -114,8 +110,12 @@ pub fn tilde(path: &str) -> String {
 
 pub fn read(path: &std::path::Path) -> Option<BenchResult> {
     let text = std::fs::read_to_string(path).ok()?;
-    let result: BenchResult = serde_json::from_str(&text).ok()?;
-    (result.app == crate::result::APP_ID).then_some(result)
+    let mut result: BenchResult = serde_json::from_str(&text).ok()?;
+    if result.app != crate::result::APP_ID {
+        return None;
+    }
+    result.normalize_legacy();
+    Some(result)
 }
 
 #[cfg(target_os = "emscripten")]

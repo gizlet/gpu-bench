@@ -1,13 +1,13 @@
-//! The result file: what ran, on which device, and the raw values.
-//!
-//! Scores are stored for readers of the file, but the app always recomputes
-//! them from the raw values with its own reference values (see `score`).
+//! Result file Schema v2 (with full v1 backward-compatible loading), coverage
+//! summaries, pixel/crash diagnostics, and side-by-side comparison tables.
 
-use crate::score::{self, TestId};
+use crate::api::{ApiInfo, GraphicsApi, Suite, TestMode, TestStatus};
+use crate::score::{self, BenchTest, FullTestId, TestId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const APP_ID: &str = "io.gizlet.gpu-bench";
+pub const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeviceInfo {
@@ -24,12 +24,17 @@ pub struct DeviceInfo {
     pub gpu_max_mhz: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_mib: Option<u32>,
+    #[serde(default)]
     pub gl_vendor: String,
+    #[serde(default)]
     pub gl_renderer: String,
+    #[serde(default)]
     pub gl_version: String,
     #[serde(default)]
     pub glsl_version: String,
+    #[serde(default)]
     pub software_renderer: bool,
+    #[serde(default)]
     pub native_resolution: [i32; 2],
     #[serde(default)]
     pub refresh_hz: i32,
@@ -84,8 +89,46 @@ pub struct NativeStats {
     pub frames: u32,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PixelMismatch {
+    pub x: i32,
+    pub y: i32,
+    pub expected: [u8; 3],
+    pub actual: [u8; 3],
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckSummary {
+    pub probes_total: u32,
+    pub probes_passed: u32,
+    pub max_delta: u32,
+    pub tolerance: u32,
+    pub chain_ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_mismatch: Option<PixelMismatch>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Diagnostic {
+    /// `pixel_mismatch`, `chain_stall`, `shader_error`, `api_error`, `signal`, `timeout`, `unsupported`.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stderr_tail: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TestResult {
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub status: TestStatus,
+    #[serde(default)]
+    pub mode: TestMode,
     pub value: f64,
     pub unit: String,
     pub score: f64,
@@ -97,7 +140,75 @@ pub struct TestResult {
     pub batch_ms: [f64; 3],
     pub verified: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<Diagnostic>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeStats>,
+}
+
+impl TestResult {
+    /// Short one-line failure/crash summary for UI detail cards and compare rows.
+    pub fn short_diagnostic(&self) -> Option<String> {
+        if self.status == TestStatus::Pass {
+            return None;
+        }
+        if self.status == TestStatus::Unsupported {
+            return Some(
+                self.diagnostic
+                    .as_ref()
+                    .map(|d| d.message.clone())
+                    .unwrap_or_else(|| "Not applicable for this API".into()),
+            );
+        }
+        if let Some(d) = &self.diagnostic {
+            if let Some(sig) = &d.signal {
+                return Some(format!("{sig} ({}): {}", d.stage.as_deref().unwrap_or("?"), d.message));
+            }
+            if let Some(chk) = &self.check {
+                if let Some(mm) = &chk.first_mismatch {
+                    return Some(format!(
+                        "px({},{}) exp={:?} got={:?} Δ={}>{}",
+                        mm.x, mm.y, mm.expected, mm.actual, chk.max_delta, chk.tolerance
+                    ));
+                }
+            }
+            return Some(d.message.clone());
+        }
+        if let Some(chk) = &self.check {
+            if let Some(mm) = &chk.first_mismatch {
+                return Some(format!(
+                    "px({},{}) exp={:?} got={:?} Δ={}>{}",
+                    mm.x, mm.y, mm.expected, mm.actual, chk.max_delta, chk.tolerance
+                ));
+            }
+            if !chk.chain_ok {
+                return Some("4-FBO anti-cheat chain stalled".into());
+            }
+        }
+        Some(self.status.as_str().into())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverageSummary {
+    pub passed: u32,
+    pub failed: u32,
+    pub crashed: u32,
+    pub timed_out: u32,
+    pub unsupported: u32,
+    pub applicable: u32,
+    pub total: u32,
+}
+
+impl CoverageSummary {
+    pub fn ratio_str(&self) -> String {
+        format!("{}/{}", self.passed, self.applicable)
+    }
+
+    pub fn all_passed(&self) -> bool {
+        self.applicable > 0 && self.passed == self.applicable
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -129,9 +240,19 @@ pub struct BenchResult {
     #[serde(default)]
     pub reference: String,
     pub ran_at: String,
+    #[serde(default)]
+    pub api: GraphicsApi,
+    #[serde(default)]
+    pub suite: Suite,
     pub device: DeviceInfo,
+    #[serde(default)]
+    pub api_info: ApiInfo,
+    #[serde(default)]
+    pub coverage: CoverageSummary,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composite: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial_composite: Option<f64>,
     pub verified: bool,
     pub tests: BTreeMap<String, TestResult>,
     #[serde(default)]
@@ -141,52 +262,226 @@ pub struct BenchResult {
 }
 
 impl BenchResult {
-    pub fn new(device: DeviceInfo) -> BenchResult {
+    pub fn new(device: DeviceInfo, api: GraphicsApi, suite: Suite, api_info: ApiInfo) -> BenchResult {
+        let mut device = device;
+        if !api_info.driver_renderer.is_empty() {
+            device.gl_vendor = api_info.driver_vendor.clone();
+            device.gl_renderer = api_info.driver_renderer.clone();
+            device.gl_version = api_info.driver_version.clone();
+            device.glsl_version = api_info.shader_version.clone();
+            device.software_renderer = api_info.software_renderer;
+        }
         BenchResult {
-            schema: 1,
+            schema: SCHEMA_VERSION,
             app: APP_ID.into(),
             app_version: crate::VERSION.into(),
             bench_version: score::BENCH_VERSION,
             reference: score::REFERENCE.into(),
             ran_at: utc_now(),
+            api,
+            suite,
             device,
+            api_info,
             ..BenchResult::default()
         }
+    }
+
+    /// Normalizes a legacy `schema: 1` result in-memory so the v2 UI and CLI
+    /// can read and compare older JSON files seamlessly.
+    pub fn normalize_legacy(&mut self) {
+        if self.schema <= 1 {
+            self.api = GraphicsApi::Gles3;
+            self.suite = Suite::Basic;
+            if self.api_info.driver_renderer.is_empty() {
+                self.api_info = ApiInfo {
+                    api: GraphicsApi::Gles3,
+                    dialect: if self.device.platform == "web" {
+                        "es2".into()
+                    } else if self.device.platform == "gizlet-os" {
+                        "es3".into()
+                    } else {
+                        "gl33".into()
+                    },
+                    driver_vendor: self.device.gl_vendor.clone(),
+                    driver_renderer: self.device.gl_renderer.clone(),
+                    driver_version: self.device.gl_version.clone(),
+                    shader_version: self.device.glsl_version.clone(),
+                    software_renderer: self.device.software_renderer,
+                };
+            }
+            for t in self.tests.values_mut() {
+                if t.group.is_empty() {
+                    t.group = "basic".into();
+                }
+                t.mode = TestMode::Core;
+                t.status = if t.verified { TestStatus::Pass } else { TestStatus::Fail };
+            }
+            self.recompute_coverage();
+        } else {
+            if self.api_info.driver_renderer.is_empty() && !self.device.gl_renderer.is_empty() {
+                self.api_info.api = self.api;
+                self.api_info.driver_vendor = self.device.gl_vendor.clone();
+                self.api_info.driver_renderer = self.device.gl_renderer.clone();
+                self.api_info.driver_version = self.device.gl_version.clone();
+                self.api_info.shader_version = self.device.glsl_version.clone();
+                self.api_info.software_renderer = self.device.software_renderer;
+            }
+            if self.coverage.total == 0 && !self.tests.is_empty() {
+                self.recompute_coverage();
+            }
+        }
+    }
+
+    pub fn driver_renderer(&self) -> &str {
+        if !self.api_info.driver_renderer.is_empty() {
+            &self.api_info.driver_renderer
+        } else {
+            &self.device.gl_renderer
+        }
+    }
+
+    pub fn driver_version(&self) -> &str {
+        if !self.api_info.driver_version.is_empty() {
+            &self.api_info.driver_version
+        } else {
+            &self.device.gl_version
+        }
+    }
+
+    pub fn is_software(&self) -> bool {
+        self.api_info.software_renderer || self.device.software_renderer
     }
 
     pub fn test(&self, id: TestId) -> Option<&TestResult> {
         self.tests.get(id.key())
     }
 
-    /// Each test's score from its raw value with this version's reference values.
+    pub fn full_test(&self, id: FullTestId) -> Option<&TestResult> {
+        self.tests.get(id.key())
+    }
+
+    pub fn test_any(&self, t: BenchTest) -> Option<&TestResult> {
+        self.tests.get(t.key())
+    }
+
+    /// Basic scores recomputed from raw values.
     pub fn scores(&self) -> Vec<(TestId, f64)> {
         TestId::ALL
             .into_iter()
-            .filter_map(|id| self.test(id).map(|t| (id, if t.verified { score::score(id, t.value) } else { 0.0 })))
+            .filter_map(|id| {
+                self.test(id).map(|t| {
+                    let s = if t.verified && t.status == TestStatus::Pass { score::score(id, t.value) } else { 0.0 };
+                    (id, s)
+                })
+            })
             .collect()
     }
 
-    /// The composite from this version's reference values, when all six tests
-    /// ran, passed their checks and use this version's workloads.
+    /// Full scores recomputed from raw values.
+    pub fn full_scores(&self) -> Vec<(FullTestId, f64)> {
+        FullTestId::ALL
+            .into_iter()
+            .filter_map(|id| {
+                self.full_test(id).map(|t| {
+                    let s =
+                        if t.verified && t.status == TestStatus::Pass { score::score_full(id, t.value) } else { 0.0 };
+                    (id, s)
+                })
+            })
+            .collect()
+    }
+
+    /// Official composite score for this result's suite, recomputed from raw values.
     pub fn composite_now(&self) -> Option<f64> {
         if self.bench_version != score::BENCH_VERSION {
             return None;
         }
-        score::composite(&self.scores())
+        match self.suite {
+            Suite::Basic => score::composite(&self.scores()),
+            Suite::Full => score::full_composites(self.api, &self.full_scores()).0,
+        }
     }
 
-    /// Fills in the stored scores and the overall verdict.
-    pub fn finish(&mut self) {
-        for id in TestId::ALL {
-            if let Some(t) = self.tests.get_mut(id.key()) {
-                t.score = if t.verified { score::score(id, t.value) } else { 0.0 };
+    /// Partial composite for Full runs when some tests failed/crashed.
+    pub fn partial_composite_now(&self) -> Option<f64> {
+        if self.bench_version != score::BENCH_VERSION {
+            return None;
+        }
+        match self.suite {
+            Suite::Basic => None,
+            Suite::Full => score::full_composites(self.api, &self.full_scores()).1,
+        }
+    }
+
+    pub fn recompute_coverage(&mut self) {
+        let mut cov = CoverageSummary::default();
+        for t in self.tests.values() {
+            cov.total += 1;
+            match t.status {
+                TestStatus::Pass => {
+                    cov.passed += 1;
+                    cov.applicable += 1;
+                }
+                TestStatus::Fail => {
+                    cov.failed += 1;
+                    cov.applicable += 1;
+                }
+                TestStatus::Crash => {
+                    cov.crashed += 1;
+                    cov.applicable += 1;
+                }
+                TestStatus::Timeout => {
+                    cov.timed_out += 1;
+                    cov.applicable += 1;
+                }
+                TestStatus::Unsupported => {
+                    cov.unsupported += 1;
+                }
             }
         }
-        self.verified = !self.tests.is_empty() && self.tests.values().all(|t| t.verified);
-        self.composite = self.composite_now();
+        self.coverage = cov;
     }
 
-    /// `bench-r36s-v30-20261215-071842.json`.
+    /// Fills in stored per-test scores, coverage counters, composite and partial composite.
+    pub fn finish(&mut self) {
+        for (k, t) in self.tests.iter_mut() {
+            if let Some(bt) = BenchTest::from_key(k) {
+                if t.group.is_empty() {
+                    t.group = bt.group_id().into();
+                }
+                if t.unit.is_empty() {
+                    t.unit = bt.unit().into();
+                }
+                if t.status == TestStatus::Pass && t.verified {
+                    t.score = score::score_test(bt, t.value);
+                } else {
+                    t.score = 0.0;
+                    if t.status != TestStatus::Pass {
+                        t.verified = false;
+                        t.value = 0.0;
+                        t.fps = 0.0;
+                    }
+                }
+            }
+        }
+        self.recompute_coverage();
+        self.verified = self.coverage.applicable > 0 && self.coverage.passed == self.coverage.applicable;
+        self.composite = self.composite_now();
+        self.partial_composite = if self.suite == Suite::Full { self.partial_composite_now() } else { None };
+    }
+
+    /// Exit code per §06 CLI spec: 0 = all applicable PASS, 3 = any FAIL, 4 = any CRASH/TIMEOUT.
+    pub fn exit_code(&self) -> i32 {
+        if self.coverage.crashed > 0 || self.coverage.timed_out > 0 {
+            4
+        } else if self.coverage.failed > 0 || !self.verified {
+            3
+        } else {
+            0
+        }
+    }
+
+    /// `<suite>-<api>-<device>-<YYYYMMDD>-<HHMMSS>.json` (or `stress-<api>-...`).
     #[cfg_attr(target_os = "emscripten", allow(dead_code))]
     pub fn file_name(&self) -> String {
         let slug: String = self
@@ -203,33 +498,37 @@ impl BenchResult {
             .join("-");
         let stamp: String = self.ran_at.chars().filter(|c| c.is_ascii_digit()).take(14).collect();
         let (date, time) = stamp.split_at(stamp.len().min(8));
-        let kind = if self.stress.is_some() { "stress" } else { "bench" };
-        format!("{kind}-{}-{date}-{time}.json", if slug.is_empty() { "device" } else { &slug })
+        let kind = if self.stress.is_some() { "stress" } else { self.suite.key() };
+        format!("{kind}-{}-{}-{date}-{time}.json", self.api.key(), if slug.is_empty() { "device" } else { &slug })
     }
 
-    /// Software, driver or version differences that make two results differ
-    /// for reasons other than the hardware.
+    /// Software, API, suite, driver or version differences between two results.
     pub fn caveats(&self, other: &BenchResult) -> Vec<&'static str> {
         let mut out = Vec::new();
         if self.bench_version != other.bench_version {
             out.push("bench");
         }
+        if self.suite != other.suite {
+            out.push("suite");
+        }
+        if self.api != other.api {
+            out.push("api");
+        }
         if self.device.platform != other.device.platform {
             out.push("platform");
-        } else if self.device.os != other.device.os
-            || self.device.kernel != other.device.kernel
-            || self.device.gl_version != other.device.gl_version
-        {
+        } else if self.driver_version() != other.driver_version() || self.driver_renderer() != other.driver_renderer() {
+            out.push("driver");
+        } else if self.device.os != other.device.os || self.device.kernel != other.device.kernel {
             out.push("system");
         }
-        if self.device.software_renderer || other.device.software_renderer {
+        if self.is_software() || other.is_software() {
             out.push("software");
         }
         out
     }
 }
 
-/// The current time as `2026-12-15T07:18:42Z`.
+/// The current time as `2026-12-18T09:42:10Z`.
 pub fn utc_now() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     utc(secs)
@@ -238,7 +537,6 @@ pub fn utc_now() -> String {
 pub fn utc(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
-    // Howard Hinnant's civil_from_days.
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -251,42 +549,130 @@ pub fn utc(secs: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
-/// `2026-12-15 07:18` from `2026-12-15T07:18:42Z`.
+/// `2026-12-18 09:42` from `2026-12-18T09:42:10Z`.
 pub fn short_time(ran_at: &str) -> String {
     ran_at.get(..16).map(|s| s.replace('T', " ")).unwrap_or_else(|| ran_at.to_string())
 }
 
-/// The table `gpu-bench --compare A B` prints.
+/// Format status transition or perf delta between two tests.
+pub fn compare_test_delta(ta: Option<&TestResult>, tb: Option<&TestResult>) -> String {
+    let short = |s: TestStatus| match s {
+        TestStatus::Unsupported => "N/A",
+        other => other.as_str(),
+    };
+    match (ta, tb) {
+        (Some(a), Some(b)) => match (a.status, b.status) {
+            (TestStatus::Pass, TestStatus::Pass) => score::percent(a.value, b.value),
+            (TestStatus::Pass, TestStatus::Fail | TestStatus::Crash | TestStatus::Timeout) => {
+                format!("{}→PASS", short(b.status))
+            }
+            (TestStatus::Fail | TestStatus::Crash | TestStatus::Timeout, TestStatus::Pass) => "REGRESSED".into(),
+            (TestStatus::Unsupported, TestStatus::Unsupported) => "N/A".into(),
+            (sa, sb) if sa == sb => short(sa).into(),
+            (sa, sb) => format!("{}→{}", short(sb), short(sa)),
+        },
+        _ => "—".into(),
+    }
+}
+
+/// The table `gpu-bench --compare A B` prints (supports v1/v2, Basic/Full, cross-API & cross-driver).
 pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
     use std::fmt::Write;
     let mut out = String::new();
-    let name = |r: &BenchResult| format!("{} · {}", r.device.short(), r.device.platform_label());
-    let _ = writeln!(out, "A  {}  {}  {}", name(a), short_renderer(&a.device.gl_renderer), a.ran_at);
-    let _ = writeln!(out, "B  {}  {}  {}", name(b), short_renderer(&b.device.gl_renderer), b.ran_at);
+    let header_line = |tag: &str, r: &BenchResult| {
+        format!(
+            "{tag}  {} · {}  [{} · {}]  {}  {}",
+            r.device.short(),
+            r.device.platform_label(),
+            r.api.label(),
+            r.suite.key().to_uppercase(),
+            short_renderer(r.driver_renderer()),
+            r.ran_at
+        )
+    };
+    let _ = writeln!(out, "{}", header_line("A", a));
+    let _ = writeln!(out, "{}", header_line("B", b));
     let _ = writeln!(out);
-    let _ = writeln!(out, "{:<18} {:>14} {:>14} {:>8}", "test", "A", "B", "A vs B");
-    let fmt = |v: Option<f64>| v.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into());
+
+    let is_full = a.suite == Suite::Full || b.suite == Suite::Full;
+    let fmt_opt = |v: Option<f64>| v.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into());
+
+    let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", "summary", "A", "B", "A vs B");
+    let cov_diff = if a.coverage.applicable > 0 && b.coverage.applicable > 0 {
+        let d = a.coverage.passed as i64 - b.coverage.passed as i64;
+        if d > 0 {
+            format!("+{d}")
+        } else if d < 0 {
+            format!("{d}")
+        } else {
+            "±0".into()
+        }
+    } else {
+        "—".into()
+    };
+    let _ = writeln!(
+        out,
+        "{:<22} {:>18} {:>18} {:>12}",
+        "coverage",
+        a.coverage.ratio_str(),
+        b.coverage.ratio_str(),
+        cov_diff
+    );
     let (ca, cb) = (a.composite_now(), b.composite_now());
-    let diff = match (ca, cb) {
+    let cdiff = match (ca, cb) {
         (Some(x), Some(y)) => score::percent(x, y),
         _ => "—".into(),
     };
-    let _ = writeln!(out, "{:<18} {:>14} {:>14} {:>8}", "composite", fmt(ca), fmt(cb), diff);
-    for id in TestId::ALL {
-        let (ta, tb) = (a.test(id), b.test(id));
-        let cell = |t: Option<&TestResult>| {
-            t.map(|t| format!("{} {}", score::format_value(t.value), id.spec().unit)).unwrap_or_else(|| "—".into())
-        };
-        let diff = match (ta, tb) {
-            (Some(x), Some(y)) => score::percent(x.value, y.value),
+    let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", "composite", fmt_opt(ca), fmt_opt(cb), cdiff);
+    if is_full {
+        let (pa, pb) = (a.partial_composite_now().or(ca), b.partial_composite_now().or(cb));
+        let pdiff = match (pa, pb) {
+            (Some(x), Some(y)) => score::percent(x, y),
             _ => "—".into(),
         };
-        let _ = writeln!(out, "{:<18} {:>14} {:>14} {:>8}", id.key(), cell(ta), cell(tb), diff);
-        if id == TestId::Scene {
+        let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", "partial_composite", fmt_opt(pa), fmt_opt(pb), pdiff);
+    }
+    let _ = writeln!(out);
+
+    let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", "test", "status A", "status B", "A vs B perf");
+    let cell = |bt: BenchTest, t: Option<&TestResult>| match t {
+        None => "—".into(),
+        Some(t) => match t.status {
+            TestStatus::Pass => format!("PASS {} {}", score::format_value(t.value), bt.unit()),
+            TestStatus::Fail => {
+                if let Some(chk) = &t.check {
+                    format!("FAIL Δ={}>{}", chk.max_delta, chk.tolerance)
+                } else {
+                    "FAIL".into()
+                }
+            }
+            TestStatus::Crash => {
+                let sig = t
+                    .diagnostic
+                    .as_ref()
+                    .and_then(|d| d.signal.as_deref())
+                    .and_then(|s| s.split_whitespace().next())
+                    .unwrap_or("CRASH");
+                format!("CRASH {sig}")
+            }
+            TestStatus::Timeout => "TIMEOUT".into(),
+            TestStatus::Unsupported => "N/A".into(),
+        },
+    };
+
+    let list = if is_full { BenchTest::for_suite(Suite::Full) } else { BenchTest::for_suite(Suite::Basic) };
+    for bt in list {
+        let (ta, tb) = (a.test_any(bt), b.test_any(bt));
+        if ta.is_none() && tb.is_none() {
+            continue;
+        }
+        let delta = compare_test_delta(ta, tb);
+        let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", bt.key(), cell(bt, ta), cell(bt, tb), delta);
+        if let BenchTest::Basic(TestId::Scene) = bt {
             if let (Some(na), Some(nb)) = (ta.and_then(|t| t.native.as_ref()), tb.and_then(|t| t.native.as_ref())) {
                 let _ = writeln!(
                     out,
-                    "{:<18} {:>14} {:>14} {:>8}",
+                    "{:<22} {:>18} {:>18} {:>12}",
                     "  native avg FPS",
                     format!("{:.1} @{}x{}", na.avg_fps, na.resolution[0], na.resolution[1]),
                     format!("{:.1} @{}x{}", nb.avg_fps, nb.resolution[0], nb.resolution[1]),
@@ -294,17 +680,50 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
                 );
             }
         }
+        for (tag, tr) in [("A", ta), ("B", tb)] {
+            if let Some(tr) = tr {
+                if tr.status != TestStatus::Pass && tr.status != TestStatus::Unsupported {
+                    if let Some(diag) = tr.short_diagnostic() {
+                        let _ = writeln!(out, "    [{tag}] {diag}");
+                    }
+                }
+            }
+        }
     }
+
     for caveat in a.caveats(b) {
         let _ = writeln!(
             out,
             "note: {}",
             match caveat {
                 "bench" => "different benchmark versions; scores are not comparable",
-                "platform" => "different platforms; the difference includes the OS and graphics API",
-                "system" => "different OS, kernel or driver versions; the difference includes software",
+                "suite" => "different test suites (Basic vs Full)",
+                "api" => "different graphics APIs; gap includes API & driver pipeline overhead",
+                "driver" => "different GPU drivers or versions; gap includes driver differences",
+                "platform" => "different platforms; gap includes the OS and graphics stack",
+                "system" => "different OS or kernel versions",
                 _ => "a software renderer ran on the CPU",
             }
+        );
+    }
+    if a.coverage.failed + a.coverage.crashed + a.coverage.timed_out > 0 {
+        let _ = writeln!(
+            out,
+            "note: A has {} unverified tests ({} FAIL, {} CRASH, {} TIMEOUT).",
+            a.coverage.failed + a.coverage.crashed + a.coverage.timed_out,
+            a.coverage.failed,
+            a.coverage.crashed,
+            a.coverage.timed_out
+        );
+    }
+    if b.coverage.failed + b.coverage.crashed + b.coverage.timed_out > 0 {
+        let _ = writeln!(
+            out,
+            "note: B has {} unverified tests ({} FAIL, {} CRASH, {} TIMEOUT).",
+            b.coverage.failed + b.coverage.crashed + b.coverage.timed_out,
+            b.coverage.failed,
+            b.coverage.crashed,
+            b.coverage.timed_out
         );
     }
     out
@@ -314,24 +733,74 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
 mod tests {
     use super::*;
 
-    fn sample(value: f64) -> BenchResult {
-        let mut r = BenchResult::new(DeviceInfo {
+    fn sample_basic(value: f64, api: GraphicsApi) -> BenchResult {
+        let dev = DeviceInfo {
             platform: "gizlet-os".into(),
             model: "Game Console R36S V30".into(),
-            os: "Debian GNU/Linux 13".into(),
-            gl_renderer: "Mali-G31 (Panfrost)".into(),
-            gl_version: "OpenGL ES 3.2 Mesa 26.3.2".into(),
+            os: "Gizlet OS v0.14.0".into(),
             native_resolution: [640, 480],
             ..DeviceInfo::default()
-        });
-        r.ran_at = "2026-12-15T07:18:42Z".into();
+        };
+        let info = ApiInfo {
+            api,
+            dialect: if api == GraphicsApi::Vulkan { "spirv-1.3".into() } else { "es3".into() },
+            driver_vendor: "Mesa".into(),
+            driver_renderer: "Mali-G31 (Panfrost)".into(),
+            driver_version: "OpenGL ES 3.2 Mesa 26.3.2".into(),
+            shader_version: "OpenGL ES GLSL ES 3.00".into(),
+            software_renderer: false,
+        };
+        let mut r = BenchResult::new(dev, api, Suite::Basic, info);
+        r.ran_at = "2026-12-18T09:30:12Z".into();
         for id in TestId::ALL {
             r.tests.insert(
                 id.key().into(),
                 TestResult {
+                    group: "basic".into(),
+                    status: TestStatus::Pass,
+                    mode: TestMode::Core,
                     value: value * id.spec().reference,
                     unit: id.spec().unit.into(),
                     verified: true,
+                    ..TestResult::default()
+                },
+            );
+        }
+        r.finish();
+        r
+    }
+
+    fn sample_full(value: f64, api: GraphicsApi, driver: &str) -> BenchResult {
+        let dev = DeviceInfo {
+            platform: "gizlet-os".into(),
+            model: "Game Console R36S V30".into(),
+            os: "Gizlet OS v0.14.0".into(),
+            native_resolution: [640, 480],
+            ..DeviceInfo::default()
+        };
+        let info = ApiInfo {
+            api,
+            dialect: "es3".into(),
+            driver_vendor: "Gizlet".into(),
+            driver_renderer: driver.into(),
+            driver_version: driver.into(),
+            shader_version: "OpenGL ES GLSL ES 3.00".into(),
+            software_renderer: false,
+        };
+        let mut r = BenchResult::new(dev, api, Suite::Full, info);
+        r.ran_at = "2026-12-18T09:42:10Z".into();
+        for id in FullTestId::ALL {
+            let mode = id.mode_for(api);
+            let status = if mode.is_applicable() { TestStatus::Pass } else { TestStatus::Unsupported };
+            r.tests.insert(
+                id.key().into(),
+                TestResult {
+                    group: id.spec().group.spec().id.into(),
+                    status,
+                    mode,
+                    value: if status == TestStatus::Pass { value * id.spec().reference } else { 0.0 },
+                    unit: id.spec().unit.into(),
+                    verified: status == TestStatus::Pass,
                     ..TestResult::default()
                 },
             );
@@ -348,34 +817,108 @@ mod tests {
     }
 
     #[test]
-    fn finish_scores_and_round_trips() {
-        let r = sample(1.0);
+    fn finish_scores_and_round_trips_v2() {
+        let r = sample_basic(1.0, GraphicsApi::Vulkan);
         assert!(r.verified);
+        assert_eq!(r.schema, 2);
+        assert_eq!(r.coverage.passed, 6);
+        assert_eq!(r.coverage.applicable, 6);
         assert!((r.composite.unwrap() - 1000.0).abs() < 1e-6);
         let json = serde_json::to_string_pretty(&r).unwrap();
         let back: BenchResult = serde_json::from_str(&json).unwrap();
         assert_eq!(back, r);
-        assert_eq!(r.file_name(), "bench-r36s-v30-20261215-071842.json");
+        assert_eq!(r.file_name(), "basic-vulkan-r36s-v30-20261218-093012.json");
     }
 
     #[test]
-    fn unverified_tests_void_the_composite() {
-        let mut r = sample(1.0);
-        r.tests.get_mut("geom_3d").unwrap().verified = false;
+    fn schema_v1_migrates_cleanly() {
+        let v1_json = r#"{
+            "schema": 1,
+            "app": "io.gizlet.gpu-bench",
+            "app_version": "0.1.1",
+            "bench_version": 1,
+            "reference": "provisional-1",
+            "ran_at": "2026-12-15T07:18:42Z",
+            "device": {
+                "platform": "gizlet-os",
+                "model": "Game Console R36S V30",
+                "os": "Gizlet OS v0.13.1",
+                "cpu": "4x Cortex-A35",
+                "gl_vendor": "Mesa",
+                "gl_renderer": "Mali-G31 (Panfrost)",
+                "gl_version": "OpenGL ES 3.2 Mesa 26.3.2",
+                "software_renderer": false,
+                "native_resolution": [640, 480]
+            },
+            "composite": 1000.0,
+            "verified": true,
+            "tests": {
+                "fillrate": { "value": 230.0, "unit": "MPix/s", "score": 1000.0, "fps": 93.6, "passes": 400, "seconds": 4.2, "verified": true }
+            }
+        }"#;
+        let mut r: BenchResult = serde_json::from_str(v1_json).unwrap();
+        r.normalize_legacy();
+        assert_eq!(r.api, GraphicsApi::Gles3);
+        assert_eq!(r.suite, Suite::Basic);
+        assert_eq!(r.bench_version, 1);
+        assert_eq!(r.api_info.driver_renderer, "Mali-G31 (Panfrost)");
+        assert_eq!(r.coverage.passed, 1);
+        assert_eq!(r.test(TestId::Fill).unwrap().status, TestStatus::Pass);
+        assert!(r.composite_now().is_none()); // bench_version 1 != 2
+    }
+
+    #[test]
+    fn unverified_tests_void_the_composite_and_keep_partial() {
+        let mut r = sample_basic(1.0, GraphicsApi::Gles3);
+        let g = r.tests.get_mut("geom_3d").unwrap();
+        g.status = TestStatus::Fail;
+        g.verified = false;
         r.finish();
         assert!(!r.verified);
         assert!(r.composite.is_none());
+        assert_eq!(r.exit_code(), 3);
+
+        let mut f = sample_full(0.9, GraphicsApi::Gles3, "Mali-G31 (g31-dev)");
+        let k = f.tests.get_mut("fbo_keep_load").unwrap();
+        k.status = TestStatus::Fail;
+        k.verified = false;
+        let m = f.tests.get_mut("fbo_mrt_blit").unwrap();
+        m.status = TestStatus::Crash;
+        m.verified = false;
+        f.finish();
+        assert!(!f.verified);
+        assert!(f.composite.is_none());
+        assert!((f.partial_composite.unwrap() - 900.0).abs() < 1e-6);
+        assert_eq!(f.coverage.passed, 18);
+        assert_eq!(f.coverage.failed, 1);
+        assert_eq!(f.coverage.crashed, 1);
+        assert_eq!(f.exit_code(), 4);
     }
 
     #[test]
-    fn compare_reports_differences_and_caveats() {
-        let a = sample(1.2);
-        let mut b = sample(1.0);
-        b.device.gl_version = "OpenGL ES 3.2 Mesa 26.2.0".into();
+    fn compare_reports_full_coverage_and_pixel_diagnostics() {
+        let mut a = sample_full(0.95, GraphicsApi::Gles3, "Mali-G31 (g31-dev 0.4.1)");
+        let b = sample_full(1.0, GraphicsApi::Gles3, "Mali-G31 (Panfrost)");
+        let kl = a.tests.get_mut("fbo_keep_load").unwrap();
+        kl.status = TestStatus::Fail;
+        kl.verified = false;
+        kl.check = Some(CheckSummary {
+            probes_total: 16,
+            probes_passed: 8,
+            max_delta: 184,
+            tolerance: 3,
+            chain_ok: true,
+            first_mismatch: Some(PixelMismatch { x: 120, y: 96, expected: [196, 140, 62], actual: [12, 16, 22] }),
+        });
+        a.finish();
+
         let table = compare_table(&a, &b);
-        assert!(table.contains("+20%"), "{table}");
-        assert!(table.contains("driver versions"), "{table}");
-        assert_eq!(a.caveats(&a), Vec::<&str>::new());
+        assert!(table.contains("19/20"), "{table}");
+        assert!(table.contains("20/20"), "{table}");
+        assert!(table.contains("FAIL Δ=184>3"), "{table}");
+        assert!(table.contains("px(120,96)"), "{table}");
+        assert!(table.contains("REGRESSED"), "{table}");
+        assert!(table.contains("different GPU drivers"), "{table}");
     }
 
     #[test]
@@ -385,6 +928,6 @@ mod tests {
             short_renderer("ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)"),
             "NVIDIA GeForce RTX 3060"
         );
-        assert_eq!(sample(1.0).device.short(), "R36S V30");
+        assert_eq!(sample_basic(1.0, GraphicsApi::Gles3).device.short(), "R36S V30");
     }
 }

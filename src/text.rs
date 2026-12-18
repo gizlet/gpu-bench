@@ -38,6 +38,37 @@ impl Lang {
     }
 }
 
-/// Every Chinese string the interface draws, so rayui can rasterize the glyphs
-/// before the first frame.
-pub const SEED: &str = "显卡跑分全部运行单项测试三分钟压热稳定性成绩对比历史返回取消确定开始结果已保存到本机设备型号系统处理器图形驱动上限屏幕分辨率原生帧率平均低帧验证通过未失败暂定基准分换算请选择左右切换语言像素填充片元算力几何批提交纹理带宽综合场景每秒万三角形顶点次采样层叠加程序化噪声光照静态缓冲硬件实例动态裁剪多级粒子另测温度降频保留最高最低正在预热校准测量离屏渲染中空格没有记录先跑一次再来不同版本软件差异含渲染器的分数与上一次第秒共项约内存兆赫摄氏度℃×·—：（）%";
+/// Every Chinese character and symbol the interface draws, so rayui can
+/// rasterize all glyphs before the first frame.
+pub const SEED: &str = "§°±²·×Δ–—…‹›℃←↑→↓∈≤、。「」一万三上下不与两个中为主举义乎乘交仅他代令件任份传位低体何作例依保信值像允元充兆先光入全共关其内再写冲准减几出函分切列则创初到制刷前剔剪副力加动化区半单卡即历压原参叉及双发取变叠口另只可台史右号合同名后吐向吞含启告器噪回因图在场均块型基填境声处备复多大失头夹套始子存学安完定实宽对导射少尔尾局层屏属崩嵌工左差已布带帧幕平并序库度延建开异式引张强归当录形彩待循心志态性恢息情成或才执批找把护报择拷持指按挡换据探接控掩提插摄摘操支收放效散数整文断方无日时明映显景暂曲最有未末本术机权束来板构析枚果染查栅标校样核格梯检模次止正此每比氏求沙没法注测浏消深混温渲溃滚满滤点热照片版物特独率环理生用界留的皮监盒盖目相看着矩短码硬确示禁离秒称移程稳空立符第等筛算管粒精系素索约级纹线组终绑结绕统绩综缓缝缩缺网联背能自至色蒙藏行表裁装要覆规视览角解言计认记许设访证诊试详语误请读调负败贴赖赫超越足跑跨路跳软载较辑辨边过运近返还这进迟迭退适选透逐递通逻道遮部采释里重量钟链销错闭问队防阵降限除隐隔集零需静非面页顶项预频驱验骨骼高默齐（），：；";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::score::{FullGroup, FullTestId, TestId};
+
+    #[test]
+    fn seed_covers_all_score_cjk_glyphs() {
+        let mut missing = Vec::new();
+        let mut check = |s: &str| {
+            for ch in s.chars() {
+                if ch as u32 > 127 && !SEED.contains(ch) && !missing.contains(&ch) {
+                    missing.push(ch);
+                }
+            }
+        };
+        for id in TestId::ALL {
+            check(id.spec().zh);
+            check(id.spec().zh_about);
+        }
+        for g in FullGroup::ALL {
+            check(g.spec().zh);
+        }
+        for id in FullTestId::ALL {
+            check(id.spec().zh);
+            check(id.spec().zh_about);
+            check(id.spec().es2_note_zh);
+        }
+        assert!(missing.is_empty(), "Missing SEED glyphs: {missing:?}");
+    }
+}

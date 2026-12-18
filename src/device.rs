@@ -25,29 +25,32 @@ pub fn platform() -> &'static str {
     }
 }
 
-/// Everything about this device; call once the window is open.
-pub fn collect() -> DeviceInfo {
-    let mut d = DeviceInfo {
-        platform: platform().into(),
-        gl_vendor: gl::string(gl::VENDOR),
-        gl_renderer: gl::string(gl::RENDERER),
-        gl_version: gl::string(gl::VERSION),
-        glsl_version: gl::string(gl::SHADING_LANGUAGE_VERSION),
-        ..DeviceInfo::default()
-    };
-    unsafe {
-        d.native_resolution = [ffi::GetRenderWidth(), ffi::GetRenderHeight()];
-        d.refresh_hz = ffi::GetMonitorRefreshRate(ffi::GetCurrentMonitor());
-    }
+/// Hardware/OS info readable without opening any display window (used by headless CLI).
+pub fn collect_headless() -> DeviceInfo {
+    let mut d = DeviceInfo { platform: platform().into(), ..DeviceInfo::default() };
     #[cfg(target_os = "linux")]
     linux(&mut d, Path::new("/"));
     #[cfg(target_os = "macos")]
     macos(&mut d);
     #[cfg(windows)]
     windows(&mut d);
+    d
+}
+
+/// Everything about this device; call once the window is open.
+pub fn collect() -> DeviceInfo {
+    let mut d = collect_headless();
+    d.gl_vendor = gl::string(gl::VENDOR);
+    d.gl_renderer = gl::string(gl::RENDERER);
+    d.gl_version = gl::string(gl::VERSION);
+    d.glsl_version = gl::string(gl::SHADING_LANGUAGE_VERSION);
+    unsafe {
+        d.native_resolution = [ffi::GetRenderWidth(), ffi::GetRenderHeight()];
+        d.refresh_hz = ffi::GetMonitorRefreshRate(ffi::GetCurrentMonitor());
+    }
     #[cfg(target_os = "emscripten")]
     web(&mut d);
-    d.software_renderer = gl::is_software(&d.gl_renderer);
+    d.software_renderer = crate::api::is_software_renderer(&d.gl_renderer);
     d
 }
 

@@ -1,10 +1,12 @@
 # GPU Bench (`io.gizlet.gpu-bench`) — Agent Guide
 
-- One Rust + raylib 6.0 binary for Gizlet OS (`gizlet-os` feature, Runtime 1's `libraylib.so.600`, OpenGL ES 3.0), desktop (OpenGL 3.3) and the browser (WebGL 1). Shaders get a header per dialect from `src/gl.rs`; keep bodies on the `ATTR`/`VARY`/`TEX`/`FRAG` macros and GLSL ES 1.00 features.
-- `src/work.rs` holds the six workloads and their verification passes; `src/bench.rs` the timing engine. Timed work never presents: batches of passes between two GPU waits. Do not draw into an off-screen target inside `BeginDrawing`.
-- Any change to a workload's drawing, size or count changes the measure: bump `BENCH_VERSION` in `src/score.rs`. Calibrating the reference values changes `REFERENCE`, not `BENCH_VERSION`.
-- Each verification pass must stay predictable on the CPU (exact texel centers, opaque colors, `Lit` checks for shaded surfaces). Run `GPU_BENCH_DEBUG=1 ./target/release/gpu-bench --run-all --seconds 1` after touching a workload, and `./scripts/dev.sh test-web` for WebGL.
-- Keep `src/score.rs`, `src/result.rs`, `src/device.rs` parsing and the CPU side of `src/work.rs` free of window state so `./scripts/dev.sh test` runs headless.
-- Never record serial numbers, MAC or IP addresses, SSIDs or user names in results.
-- Desktop test runs must not open visible windows: command-line runs and captures use hidden windows.
-- Keep `gizlet.toml` and `Cargo.toml` versions aligned; pushing to `main` publishes a dev release, pushing tag `vX.Y.Z` publishes the stable release via `.github/workflows/store-ci.yml`.
+- Multi-API (`GLES 2.0`, `GLES 3.0`, `Vulkan 1.x`) Rust + raylib 6.0 UI Shell + isolated headless `--worker` subprocess architecture for Gizlet OS (`gizlet-os` feature, Runtime 1 `libraylib.so.600`), Linux, macOS, Windows, and Web (`wasm32-unknown-emscripten`, in-page WebGL 1).
+- **Zero link-time Vulkan dependency**: NEVER link `-lvulkan`. `src/backend/vulkan_ffi.rs` dynamically `dlopen`s `libvulkan.so.1` (fallback `libvulkan.so`) at runtime inside isolated probe/worker processes only. All 34 Vulkan GLSL 450 shaders in `shaders/vk/` compile to SPIR-V 1.3 at build time via pure-Rust `naga` in `build.rs` (zero external `glslc` required).
+- **Hardware-only default**: Reject `VK_PHYSICAL_DEVICE_TYPE_CPU` and software GLES renderers (`llvmpipe`, `softpipe`, `swrast`, `swiftshader`, `lavapipe`) unless `--allow-software` is passed explicitly (except browser WebGL 1).
+- **4-FBO anti-cheat ring**: Both `src/backend/gles_work.rs` and `src/backend/vulkan_work.rs` cycle across 4 off-screen `640×480` color+depth/stencil targets with a same-RenderPass `8×8` feedback chain stamp and batch-end readback fence, verified by `cpu_ref::chain_*` before the clean probe pass.
+- **Process isolation & watchdog**: `src/worker.rs` runs every probe (`--worker-probe`) and every test (`--worker`) in its own process group with timeout watchdog (`SIGKILL` on `-pid`), signal classification (`PASS`/`FAIL`/`CRASH`/`TIMEOUT`/`UNSUPPORTED`), and Unix preview pipe (using dynamically allocated fds—never `dup2` onto low hardcoded fds like 3).
+- Any change to a workload's drawing, size, or anti-cheat chain must bump `BENCH_VERSION` in `src/score.rs`. Calibrating reference values changes `REFERENCE`, not `BENCH_VERSION`.
+- Keep `src/api.rs`, `src/score.rs`, `src/result.rs`, `src/cpu_ref.rs`, `src/device.rs` parsing, and `src/worker.rs` tests free of window state so `./scripts/dev.sh test` runs headless. Keep `src/text.rs` `SEED` covering all CJK characters rendered by the UI (`text::tests::seed_covers_all_score_cjk_glyphs`).
+- Never record serial numbers, MAC or IP addresses, SSIDs, or usernames in result files.
+- Desktop CLI runs (`--run-all`, `--test`, `--stress`, `--probe-apis`) are pure headless (never open visible windows).
+- Keep `gizlet.toml` and `Cargo.toml` versions aligned (`0.2.0`); pushing to `main` publishes a dev release, pushing tag `vX.Y.Z` publishes the stable release via `.github/workflows/store-ci.yml`.

@@ -1,10 +1,10 @@
 id = "io.gizlet.gpu-bench"
-version = "0.1.1"
+version = "0.2.0"
 name = "GPU Bench"
 kind = "app"
 category = "app"
 subcategories = ["utility", "developer"]
-description = "Measure what your handheld's GPU can really do: six repeatable OpenGL ES tests run off-screen past the 60 Hz cap, check their own pixels and score each device on one scale, so you can compare handhelds, drivers and systems side by side."
+description = "Multi-API (GLES 2.0, GLES 3.0, Vulkan) GPU benchmark and instruction-coverage suite: 6 core throughput tests + 20 full conformance & throughput tests in isolated workers with 4-FBO anti-cheat verification, side-by-side cross-API and cross-driver comparisons."
 color = "#121A24"
 license = "MIT"
 runtime = 1
@@ -22,7 +22,7 @@ screenshots = [
 zh-CN = "显卡跑分"
 
 [descriptions]
-zh-CN = "测出掌机显卡的真实性能：六项可重复的 OpenGL ES 测试在离屏画面里跑，不受 60 Hz 锁帧限制，自动校验画面，按同一把尺子给每台设备打分，方便对比不同掌机、驱动和系统。"
+zh-CN = "支持 GLES 2.0 / GLES 3.0 / Vulkan 多接口的掌机显卡跑分与指令覆盖测试套件：包含 Basic 6 项核心吞吐与 Full 9 组 20 项完整覆盖测试，独立子进程隔离防崩溃、4-FBO 环链防作弊校验，支持跨 API 与跨驱动逐项对比。"
 
 [about]
 en = "store/about.en.md"
@@ -55,18 +55,33 @@ entry = "index.html"
 
 [[controls]]
 button = "dpad"
-action = "Move through menus and results"
-actions = { zh-CN = "在菜单和成绩之间移动" }
+action = "Move through menus, tests and comparison rows"
+actions = { zh-CN = "在菜单、测试项和对比行之间移动" }
+
+[[controls]]
+button = "l"
+action = "Switch active graphics API (GLES 2.0 / GLES 3.0 / Vulkan) or filter Compare"
+actions = { zh-CN = "向左切换图形接口（GLES 2.0 / 3.0 / Vulkan）或筛选对比" }
+
+[[controls]]
+button = "r"
+action = "Switch active graphics API (GLES 2.0 / GLES 3.0 / Vulkan) or filter Compare"
+actions = { zh-CN = "向右切换图形接口（GLES 2.0 / 3.0 / Vulkan）或筛选对比" }
 
 [[controls]]
 button = "a"
-action = "Run the selected test; compare a result"
-actions = { zh-CN = "运行所选测试；对比成绩" }
+action = "Run the selected suite/test; compare a result"
+actions = { zh-CN = "运行所选套件或测试；进入成绩对比" }
 
 [[controls]]
 button = "b"
-action = "Back; cancel a run; quit from the menu"
-actions = { zh-CN = "返回；取消跑分；在主菜单退出" }
+action = "Back; cancel and stop worker; quit from the menu"
+actions = { zh-CN = "返回；取消并终止测试子进程；在主菜单退出" }
+
+[[controls]]
+button = "x"
+action = "Toggle Basic/Full in Single Test; expand diagnostics in Result; toggle item diff in Compare"
+actions = { zh-CN = "单项测试切换 Basic/Full；成绩页展开诊断日志；对比页切换逐项详情" }
 
 [[controls]]
 button = "y"
