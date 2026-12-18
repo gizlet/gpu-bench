@@ -126,7 +126,7 @@ pub fn run_test(
                     kind: "unsupported".into(),
                     signal: None,
                     stage: Some("Load".into()),
-                    message: format!("{} is not applicable on {}", test.key(), api.label()),
+                    message: format!("{} is not applicable on {}: {}", test.key(), api.label(), test.na_note(api).1),
                     stderr_tail: Vec::new(),
                 }),
                 ..TestResult::default()

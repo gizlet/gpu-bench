@@ -57,7 +57,7 @@ impl GraphicsApi {
     }
 }
 
-/// Test suite: Basic (6 core throughput tests) or Full (9 groups, 20 coverage + throughput tests).
+/// Test suite: Basic (6 core throughput tests) or Full (9 groups, 21 coverage + throughput tests).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Suite {
