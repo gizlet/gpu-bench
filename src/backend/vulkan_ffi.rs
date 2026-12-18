@@ -1,4 +1,4 @@
-//! Zero-link-time dynamic Vulkan 1.1+ loader (`dlopen("libvulkan.so.1")` /
+//! Zero-link-time dynamic Vulkan 1.0+ loader (`dlopen("libvulkan.so.1")` /
 //! `LoadLibraryA("vulkan-1.dll")`), strict hardware-GPU-only physical device
 //! selection, and headless `VkDevice` context (no WSI / swapchain).
 
@@ -47,7 +47,6 @@ pub const VK_NULL_HANDLE: u64 = 0;
 pub const VK_FALSE: VkBool32 = 0;
 pub const VK_TRUE: VkBool32 = 1;
 pub const VK_SUCCESS: VkResult = 0;
-pub const VK_API_VERSION_1_1: u32 = (1 << 22) | (1 << 12);
 pub const VK_API_VERSION_1_0: u32 = 1 << 22;
 pub const VK_SUBPASS_EXTERNAL: u32 = !0u32;
 pub const VK_QUEUE_FAMILY_IGNORED: u32 = !0u32;
@@ -1354,7 +1353,7 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             applicationVersion: 2,
             pEngineName: c"gizlet-gpu-bench".as_ptr(),
             engineVersion: 2,
-            apiVersion: VK_API_VERSION_1_1,
+            apiVersion: VK_API_VERSION_1_0,
         };
         let inst_ci = VkInstanceCreateInfo {
             sType: VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
@@ -1495,11 +1494,11 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
         let api_maj = props.apiVersion >> 22;
         let api_min = (props.apiVersion >> 12) & 0x3FF;
         let api_patch = props.apiVersion & 0xFFF;
-        if api_maj < 1 || (api_maj == 1 && api_min < 1) {
+        if api_maj < 1 {
             destroy_instance(instance, std::ptr::null());
             return Err((
-                format!("Vulkan {api_maj}.{api_min}.{api_patch} found, but Vulkan 1.1+ is required for SPIR-V 1.3"),
-                format!("设备仅支持 Vulkan {api_maj}.{api_min}.{api_patch}，需要 Vulkan 1.1+"),
+                format!("Vulkan {api_maj}.{api_min}.{api_patch} found, but Vulkan 1.0+ is required"),
+                format!("设备仅支持 Vulkan {api_maj}.{api_min}.{api_patch}，需要 Vulkan 1.0+"),
             ));
         }
 
@@ -1685,11 +1684,11 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
 
         let info = ApiInfo {
             api: GraphicsApi::Vulkan,
-            dialect: "spirv-1.3".into(),
+            dialect: "spirv-1.0".into(),
             driver_vendor: vendor_name(props.vendorID).into(),
             driver_renderer: dev_name,
             driver_version: format!("Vulkan {api_maj}.{api_min}.{api_patch} (drv 0x{:x})", props.driverVersion),
-            shader_version: "SPIR-V 1.3".into(),
+            shader_version: "SPIR-V 1.0".into(),
             software_renderer: software,
         };
 

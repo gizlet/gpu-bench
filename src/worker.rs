@@ -280,13 +280,57 @@ mod native {
         let _ = child.wait();
     }
 
+    /// Extracts the dynamic-loader prefix (e.g. `ld-linux-aarch64.so.1
+    /// --library-path <dir> <binary>`) when the current process was started via
+    /// an explicit ELF interpreter like Gizlet OS's `gizlet-run`.
+    ///
+    /// In that mode `/proc/self/exe` resolves to `ld-linux-*.so.*` rather than
+    /// `gpu-bench`, while `/proc/self/cmdline` preserves the full loader
+    /// command line preceding `std::env::args_os()`.
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn loader_reexec_prefix(
+        cmdline: &[std::ffi::OsString],
+        args: &[std::ffi::OsString],
+    ) -> Option<Vec<std::ffi::OsString>> {
+        if args.is_empty() || cmdline.len() <= args.len() {
+            return None;
+        }
+        let prefix_len = cmdline.len() - args.len() + 1;
+        if cmdline[prefix_len - 1] != args[0] || cmdline[prefix_len..] != args[1..] {
+            return None;
+        }
+        Some(cmdline[..prefix_len].to_vec())
+    }
+
+    fn self_command() -> Result<Command, String> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt;
+            if let Ok(raw) = std::fs::read("/proc/self/cmdline") {
+                let mut cmdline: Vec<OsString> =
+                    raw.split(|&b| b == 0).map(|slice| OsString::from_vec(slice.to_vec())).collect();
+                while cmdline.last().is_some_and(|s| s.is_empty()) {
+                    cmdline.pop();
+                }
+                let args: Vec<OsString> = std::env::args_os().collect();
+                if let Some(prefix) = loader_reexec_prefix(&cmdline, &args) {
+                    let mut cmd = Command::new(&prefix[0]);
+                    cmd.args(&prefix[1..]);
+                    return Ok(cmd);
+                }
+            }
+        }
+        let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+        Ok(Command::new(exe))
+    }
+
     fn spawn_probe_cmd(
         api: Option<GraphicsApi>,
         allow_software: bool,
         timeout: Duration,
     ) -> Result<Vec<ApiAvailability>, String> {
-        let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
-        let mut cmd = Command::new(exe);
+        let mut cmd = self_command()?;
         cmd.arg("--worker-probe");
         if let Some(a) = api {
             cmd.arg("--api").arg(a.key());
@@ -366,7 +410,11 @@ mod native {
                     Err(format!("probe crashed with {sig}"))
                 } else {
                     let code = st.code().unwrap_or(-1);
-                    Err(format!("probe exited with status {code}"))
+                    if err_tail.is_empty() {
+                        Err(format!("probe exited with status {code}"))
+                    } else {
+                        Err(format!("probe exited with status {code}: {}", err_tail.join("; ")))
+                    }
                 }
             }
             Err(e) => Err(e),
@@ -506,7 +554,7 @@ mod native {
             timeout_secs: f64,
             with_preview: bool,
         ) -> Result<Self, String> {
-            let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+            let mut cmd = self_command()?;
             let shared = Arc::new(Mutex::new(WorkerShared::default()));
             let mut readers = Vec::new();
 
@@ -533,7 +581,6 @@ mod native {
             #[cfg(not(unix))]
             let _ = with_preview;
 
-            let mut cmd = Command::new(exe);
             cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
 
             #[cfg(unix)]
@@ -875,6 +922,41 @@ mod tests {
     fn default_timeouts_follow_spec() {
         assert!((default_timeout(BenchTest::Full(crate::score::FullTestId::AluFp32Trans), 2.0) - 15.0).abs() < 1e-6);
         assert!((default_timeout(BenchTest::Basic(crate::score::TestId::Fill), 5.0) - 20.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn loader_reexec_prefix_preserves_ld_linux_args() {
+        use std::ffi::OsString;
+        let cmdline: Vec<OsString> = [
+            "/data/device/runtime/1/lib/ld-linux-aarch64.so.1",
+            "--library-path",
+            "/data/device/runtime/1/lib",
+            "/app/gpu-bench",
+            "--probe-apis",
+            "--json",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        let args: Vec<OsString> =
+            ["/app/gpu-bench", "--probe-apis", "--json"].into_iter().map(OsString::from).collect();
+        let prefix = native::loader_reexec_prefix(&cmdline, &args).expect("should detect loader prefix");
+        assert_eq!(
+            prefix,
+            vec![
+                OsString::from("/data/device/runtime/1/lib/ld-linux-aarch64.so.1"),
+                OsString::from("--library-path"),
+                OsString::from("/data/device/runtime/1/lib"),
+                OsString::from("/app/gpu-bench"),
+            ]
+        );
+    }
+
+    #[test]
+    fn loader_reexec_prefix_none_for_direct_exec() {
+        use std::ffi::OsString;
+        let direct: Vec<OsString> = ["/app/gpu-bench", "--probe-apis"].into_iter().map(OsString::from).collect();
+        assert!(native::loader_reexec_prefix(&direct, &direct).is_none());
     }
 
     #[test]

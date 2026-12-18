@@ -18,8 +18,16 @@ void main() {
     bool c = cy >= 1;
     bool d = cy >= 2;
     float side = 0.20 + 0.02 * fract(u.uParams.x);
-    bool sc_and = a && (((side += 0.30) > -1.0) && b);
-    bool sc_or = c || (((side += 0.25) > -1.0) && d);
+    bool sc_and = false;
+    if (a) {
+        side += 0.30;
+        sc_and = (side > -1.0) && b;
+    }
+    bool sc_or = true;
+    if (!c) {
+        side += 0.25;
+        sc_or = (side > -1.0) && d;
+    }
     vec3 va = vec3(float(cx) * 0.25, float(cy) * 0.35, 0.5);
     vec3 vb = vec3(0.4, 0.4, 0.4);
     bvec3 lt = lessThan(va, vb);
