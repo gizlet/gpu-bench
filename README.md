@@ -1,6 +1,6 @@
 # GPU Bench · 显卡跑分
 
-A deterministic, crash-isolated multi-API (**GLES 2.0**, **GLES 3.0**, **Vulkan 1.x**) GPU benchmark and instruction-coverage suite for Gizlet OS handhelds, Linux, macOS, Windows and the browser. It scores hardware GPUs on one unified scale and surfaces exact pixel mismatches, shader compiler bugs, driver crashes (`SIGSEGV`/`SIGABRT`) and GPU hangs (`TIMEOUT`) so handhelds, APIs and drivers (e.g. Mesa Panfrost/PanVK vs custom drivers) can be compared side by side.
+A deterministic, crash-isolated multi-API (**GLES 2.0**, **GLES 3.0**, **Vulkan 1.0**) GPU benchmark and instruction-coverage suite for Gizlet OS handhelds, Linux, macOS, Windows and the browser. It scores hardware GPUs on one unified scale and surfaces exact pixel mismatches, shader compiler bugs, driver crashes (`SIGSEGV`/`SIGABRT`) and GPU hangs (`TIMEOUT`) so handhelds, APIs and drivers (e.g. Mesa Panfrost/PanVK vs custom drivers) can be compared side by side.
 
 Runs on: Gizlet OS handhelds (`aarch64-unknown-linux-gnu`), macOS (Apple Silicon & Intel), Windows x64, and the gizlet.io player (`wasm32-unknown-emscripten`, **Play online**).
 
@@ -12,7 +12,7 @@ Press **L1 / R1** in the UI (or pass `--api gles2|gles3|vulkan|all`) to switch A
 | --- | --- | --- | --- |
 | **GLES 2.0** | Headless EGL (`EGL_PLATFORM_SURFACELESS_MESA` → GBM render node → default), GLSL ES 1.00 | Hidden OpenGL 3.3 Core emulating ES 2.0 | WebGL 1 in-page |
 | **GLES 3.0** | Headless EGL + `GLES3`, GLSL ES 3.00 | Hidden OpenGL 3.3 Core emulating ES 3.0 | `UNAVAILABLE` |
-| **Vulkan 1.x** | Runtime `dlopen("libvulkan.so.1")` (zero link-time `-lvulkan`), embedded SPIR-V 1.3 | Runtime `dlopen` (`libvulkan.1.dylib` / `vulkan-1.dll`) when loader & hardware GPU exist | `UNAVAILABLE` |
+| **Vulkan 1.0** | Runtime `dlopen("libvulkan.so.1")` (zero link-time `-lvulkan`), target Vulkan 1.0 / embedded SPIR-V 1.0 (requires Vulkan 1.0.0+ driver) | Runtime `dlopen` (`libvulkan.1.dylib` / `vulkan-1.dll`) when loader & hardware GPU exist | `UNAVAILABLE` |
 
 - **Zero link-time Vulkan dependency & crash isolation**: `libvulkan.so.1` is loaded only at runtime inside an isolated probe/worker child process. If the loader is missing, `vkCreateInstance` fails, or an ICD crashes/hangs, Vulkan cleanly reports `UNAVAILABLE` with the exact `VkResult`/signal while GLES 2.0 and GLES 3.0 continue working normally.
 - **Hardware-only by default**: Software rasterizers (`llvmpipe`, `Lavapipe`, `softpipe`, `swrast`, `SwiftShader`, `VK_PHYSICAL_DEVICE_TYPE_CPU`) are rejected by default so CPU fallbacks never masquerade as GPU scores. Pass `--allow-software` explicitly for headless CI smoke tests.
@@ -34,7 +34,7 @@ Every timed test renders into a **4-FBO ring** (`640×480` off-screen) with an i
 
 ### Full Suite (9 groups, 20 coverage + throughput tests)
 
-| Group | Weight | Test Key | ES2 | ES3 | Vulkan | Unit | Coverage Focus |
+| Group | Weight | Test Key | ES2 | ES3 | VK 1.0 | Unit | Coverage Focus |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | G1 FP32 Math | 12% | `alu_fp32_trans` | CORE | CORE | CORE | MPix/s | `sin`/`cos`/`atan`/`exp2`/`log2`/`pow`/`inversesqrt`/`smoothstep` |
 | | | `alu_fp32_special` | CORE | CORE | CORE | MPix/s | FMA chain, `step`/`sign`/`abs`, safe `normalize`, `mat3`/`mat4` |
@@ -67,7 +67,7 @@ Each applicable test runs in its own isolated `--worker` child process with a wa
 | Gizlet button | Default keys | Action |
 | --- | --- | --- |
 | D-pad | Arrows, W A S D | Navigate menus, tests, result diagnostics and comparison slots/rows |
-| L1 / R1 | Q / E | Switch graphics API (`GLES 2.0 / GLES 3.0 / Vulkan`) or filter Compare by API |
+| L1 / R1 | Q / E | Switch graphics API (`GLES 2.0 / GLES 3.0 / Vulkan 1.0`) or filter Compare by API |
 | A | Space, Enter, K | Run selected suite/test; open Compare from Result |
 | B | Backspace, J | Back; cancel and kill active worker; quit from Home (native) |
 | X | I | Single Test: Basic/Full toggle; Result: expand diagnostic log; Compare: item-by-item diff |

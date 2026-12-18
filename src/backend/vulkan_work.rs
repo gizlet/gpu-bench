@@ -1,8 +1,8 @@
-//! Headless Vulkan 1.1+ off-screen benchmark engine:
+//! Headless Vulkan 1.0+ off-screen benchmark engine:
 //! - 4-Image Ring (`VK_FORMAT_R8G8B8A8_UNORM` + Depth/Stencil) with explicit
 //!   `COLOR_ATTACHMENT_WRITE -> FRAGMENT_SHADER_READ` image memory barriers
 //! - Same-RenderPass `8×8` feedback chain stamp + staging readback fence
-//! - Precompiled SPIR-V 1.3 modules embedded via `build.rs` (zero runtime `glslc`)
+//! - Precompiled SPIR-V 1.0 modules embedded via `build.rs` (zero runtime `glslc`)
 //! - All 6 Basic and all 20 Full instruction & pipeline coverage workloads
 
 #![allow(clippy::too_many_arguments, dead_code)]

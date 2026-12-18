@@ -47,6 +47,9 @@ pub const VK_NULL_HANDLE: u64 = 0;
 pub const VK_FALSE: VkBool32 = 0;
 pub const VK_TRUE: VkBool32 = 1;
 pub const VK_SUCCESS: VkResult = 0;
+/// Target application API version for `GraphicsApi::Vulkan` (Vulkan 1.0 core).
+/// A future Vulkan 1.3-only suite should request `(1 << 22) | (3 << 12)` and
+/// enforce a 1.3.0 physical-device probe gate rather than overloading 1.0.
 pub const VK_API_VERSION_1_0: u32 = 1 << 22;
 pub const VK_SUBPASS_EXTERNAL: u32 = !0u32;
 pub const VK_QUEUE_FAMILY_IGNORED: u32 = !0u32;
@@ -1491,14 +1494,16 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             ));
         };
 
-        let api_maj = props.apiVersion >> 22;
+        let api_maj = (props.apiVersion >> 22) & 0x7F;
         let api_min = (props.apiVersion >> 12) & 0x3FF;
         let api_patch = props.apiVersion & 0xFFF;
-        if api_maj < 1 {
+        let min_maj = crate::api::VULKAN_MIN_API_MAJOR;
+        let min_min = crate::api::VULKAN_MIN_API_MINOR;
+        if (api_maj, api_min) < (min_maj, min_min) {
             destroy_instance(instance, std::ptr::null());
             return Err((
-                format!("Vulkan {api_maj}.{api_min}.{api_patch} found, but Vulkan 1.0+ is required"),
-                format!("设备仅支持 Vulkan {api_maj}.{api_min}.{api_patch}，需要 Vulkan 1.0+"),
+                format!("Vulkan {api_maj}.{api_min}.{api_patch} found, but Vulkan {min_maj}.{min_min}+ is required"),
+                format!("设备仅支持 Vulkan {api_maj}.{api_min}.{api_patch}，需要 Vulkan {min_maj}.{min_min}+"),
             ));
         }
 
@@ -1682,13 +1687,15 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             VK_FORMAT_R16G16B16A16_SFLOAT
         };
 
+        let api_version = format!("{api_maj}.{api_min}.{api_patch}");
         let info = ApiInfo {
             api: GraphicsApi::Vulkan,
-            dialect: "spirv-1.0".into(),
+            dialect: crate::api::VULKAN_TARGET_DIALECT.into(),
+            api_version: Some(api_version.clone()),
             driver_vendor: vendor_name(props.vendorID).into(),
             driver_renderer: dev_name,
-            driver_version: format!("Vulkan {api_maj}.{api_min}.{api_patch} (drv 0x{:x})", props.driverVersion),
-            shader_version: "SPIR-V 1.0".into(),
+            driver_version: format!("Vulkan {api_version} (drv 0x{:x})", props.driverVersion),
+            shader_version: crate::api::VULKAN_TARGET_SHADER_VERSION.into(),
             software_renderer: software,
         };
 

@@ -139,27 +139,35 @@ fn header(p: &mut Painter, app: &App, title: &str) {
             draw_compare_filter_tabs(p, app, w - M, 44.0);
         }
         Screen::Run | Screen::Result => {
-            let (api, renderer) = match app.screen {
+            let (api_label, renderer) = match app.screen {
                 Screen::Run => {
-                    let api = app.runner.as_ref().map(|r| r.plan.api).unwrap_or(app.api);
+                    let lbl = app
+                        .runner
+                        .as_ref()
+                        .map(|r| r.result.api_display_label())
+                        .unwrap_or_else(|| app.active_api().display_api_label());
                     let ren = app
                         .runner
                         .as_ref()
                         .map(|r| short_renderer(r.result.driver_renderer()))
                         .unwrap_or_else(|| short_renderer(&app.device.gl_renderer));
-                    (api, ren)
+                    (lbl, ren)
                 }
                 _ => {
-                    let api = app.shown.as_ref().map(|r| r.api).unwrap_or(app.api);
+                    let lbl = app
+                        .shown
+                        .as_ref()
+                        .map(|r| r.api_display_label())
+                        .unwrap_or_else(|| app.active_api().display_api_label());
                     let ren = app
                         .shown
                         .as_ref()
                         .map(|r| short_renderer(r.driver_renderer()))
                         .unwrap_or_else(|| short_renderer(&app.device.gl_renderer));
-                    (api, ren)
+                    (lbl, ren)
                 }
             };
-            let chip = format!("{} · {}", api.label(), if renderer.is_empty() { app.device.short() } else { renderer });
+            let chip = format!("{api_label} · {}", if renderer.is_empty() { app.device.short() } else { renderer });
             let chip = p.fit(&chip, (w * 0.48).min(520.0), 17.0, Weight::Bold);
             let cw = p.measure(&chip, 17.0, Weight::Bold) + 28.0;
             p.rect(w - M - cw, 25.0, cw, 38.0, 19.0, PANEL);
@@ -171,8 +179,7 @@ fn header(p: &mut Painter, app: &App, title: &str) {
 }
 
 fn draw_api_tabs(p: &mut Painter, app: &App, right: f32, cy: f32) {
-    let tab_labels =
-        [(GraphicsApi::Gles2, "GLES 2.0"), (GraphicsApi::Gles3, "GLES 3.0"), (GraphicsApi::Vulkan, "Vulkan")];
+    let tab_labels = GraphicsApi::ALL.map(|api| (api, api.label()));
     let gap = 8.0;
     let cap_w = 34.0;
     let tab_ws: Vec<f32> = tab_labels.iter().map(|(_, s)| p.measure(s, 16.0, Weight::Bold) + 34.0).collect();
@@ -223,9 +230,9 @@ fn draw_api_tabs(p: &mut Painter, app: &App, right: f32, cy: f32) {
 fn draw_compare_filter_tabs(p: &mut Painter, app: &App, right: f32, cy: f32) {
     let tabs: [(Option<GraphicsApi>, &str); 4] = [
         (None, app.lang.pick("全部", "All")),
-        (Some(GraphicsApi::Gles2), "GLES 2.0"),
-        (Some(GraphicsApi::Gles3), "GLES 3.0"),
-        (Some(GraphicsApi::Vulkan), "Vulkan"),
+        (Some(GraphicsApi::Gles2), GraphicsApi::Gles2.label()),
+        (Some(GraphicsApi::Gles3), GraphicsApi::Gles3.label()),
+        (Some(GraphicsApi::Vulkan), GraphicsApi::Vulkan.label()),
     ];
     let gap = 6.0;
     let cap_w = 32.0;
@@ -416,6 +423,7 @@ fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         p.rect(x1, TOP, w1, ch, 14.0, PANEL);
         p.outline(x1, TOP, w1, ch, 14.0, 2.0, CORAL);
         let head = tr(lang, format!("{} 当前不可用", app.api.label()), format!("{} Unavailable", app.api.label()));
+        let head = p.fit(&head, w1 - 44.0, 24.0, Weight::Bold);
         p.text(&head, x1 + 22.0, TOP + 20.0, 24.0, Weight::Bold, CORAL);
         let reason = app.active_api().reason_for(lang == Lang::Zh);
         let lines = p.wrap(reason, w1 - 44.0, 17.0, Weight::Regular);
@@ -427,17 +435,20 @@ fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         p.text(&tip, x1 + 22.0, TOP + ch - 36.0, 16.0, Weight::Bold, AMBER);
     } else {
         card(p, x1, TOP, w1, ch);
-        let hdr = tr(lang, format!("{} 最近成绩", app.api.label()), format!("Latest {} result", app.api.label()));
-        p.text(&hdr, x1 + 22.0, TOP + 18.0, 18.0, Weight::Regular, MUTED);
-
         let latest_basic = app.latest_basic(app.api);
         let latest_full = app.latest_full(app.api);
-        if let Some(full) = latest_full {
+        let full_reserve = if let Some(full) = latest_full {
             let tag = format!("FULL {}", full.coverage.ratio_str());
             let fg = if full.coverage.all_passed() { LIME } else { AMBER };
             let pw = p.measure(&tag, 14.0, Weight::Bold) + 18.0;
             pill(p, x1 + w1 - pw - 20.0, TOP + 28.0, &tag, 14.0, fg, alpha(fg, 0.16));
-        }
+            pw + 10.0
+        } else {
+            0.0
+        };
+        let hdr = tr(lang, format!("{} 最近成绩", app.api.label()), format!("Latest {} result", app.api.label()));
+        let hdr = p.fit(&hdr, (w1 - 44.0 - full_reserve).max(100.0), 18.0, Weight::Regular);
+        p.text(&hdr, x1 + 22.0, TOP + 18.0, 18.0, Weight::Regular, MUTED);
 
         match (latest_basic, latest_full) {
             (Some(r), _) => {
@@ -458,15 +469,17 @@ fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                     Weight::Bold,
                 );
                 p.text(&who, x1 + 22.0, TOP + 128.0, 19.0, Weight::Bold, TEXT);
-                let when = format!(
-                    "{} · {}",
-                    short_time(&r.ran_at),
-                    if r.verified {
-                        lang.pick("校验通过", "verified")
-                    } else {
-                        lang.pick("有失败项", "not verified")
-                    }
-                );
+                let ver_state = if r.verified {
+                    lang.pick("校验通过", "verified")
+                } else {
+                    lang.pick("有失败项", "not verified")
+                };
+                let when = if r.api == GraphicsApi::Vulkan {
+                    format!("{} · {} · {ver_state}", r.api_display_label(), short_time(&r.ran_at))
+                } else {
+                    format!("{} · {ver_state}", short_time(&r.ran_at))
+                };
+                let when = p.fit(&when, w1 - 44.0, 16.0, Weight::Regular);
                 p.text(&when, x1 + 22.0, TOP + 158.0, 16.0, Weight::Regular, if r.verified { MUTED } else { CORAL });
                 if let Some(full) = latest_full {
                     let fl = match (full.composite_now(), full.partial_composite_now()) {
@@ -511,7 +524,13 @@ fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                     _ => lang.pick("无通过项", "No passing tests").into(),
                 };
                 p.text(&sub, x1 + 22.0, TOP + 132.0, 19.0, Weight::Bold, TEXT);
-                p.text(&short_time(&full.ran_at), x1 + 22.0, TOP + 164.0, 16.0, Weight::Regular, MUTED);
+                let meta = if full.api == GraphicsApi::Vulkan {
+                    format!("{} · {}", full.api_display_label(), short_time(&full.ran_at))
+                } else {
+                    short_time(&full.ran_at)
+                };
+                let meta = p.fit(&meta, w1 - 44.0, 16.0, Weight::Regular);
+                p.text(&meta, x1 + 22.0, TOP + 164.0, 16.0, Weight::Regular, MUTED);
             }
             (None, None) => {
                 p.text(lang.pick("还没有成绩", "No results yet"), x1 + 22.0, TOP + 60.0, 26.0, Weight::Bold, TEXT);
@@ -535,10 +554,6 @@ fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         .unwrap_or_else(|| short_renderer(&d.gl_renderer));
     let active_drv =
         api_info.map(|i| i.driver_version.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| d.gl_version.clone());
-    let api_line = match api_info {
-        Some(i) if !i.dialect.is_empty() => format!("{} ({})", app.api.label(), i.dialect),
-        _ => app.api.label().to_string(),
-    };
     let gpu = match d.gpu_max_mhz {
         Some(mhz) => format!("{active_ren} · {mhz} MHz"),
         None => active_ren,
@@ -552,21 +567,26 @@ fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     } else {
         lang.pick("独立子进程隔离 · 4-FBO", "Isolated worker · 4-FBO")
     };
-    let rows = [
-        (lang.pick("接口", "API"), api_line),
-        (lang.pick("显卡", "GPU"), gpu),
-        (lang.pick("驱动", "Driver"), active_drv),
-        (lang.pick("处理器", "CPU"), cpu),
-        (lang.pick("系统", "System"), d.os.clone()),
-        (lang.pick("运行", "Mode"), isolation.to_string()),
-    ];
-    let rh = 34.0;
-    let dh = 54.0 + rows.len() as f32 * rh;
+    let mut rows = Vec::with_capacity(7);
+    if app.api == GraphicsApi::Vulkan {
+        rows.push((lang.pick("接口", "API"), app.active_api().display_api_label()));
+        let target = api_info.map(|i| i.target_dialect_label()).unwrap_or_else(|| app.api.target_spec().to_string());
+        rows.push((lang.pick("目标", "Target"), target));
+    } else {
+        rows.push((lang.pick("接口", "API"), app.active_api().detail_api_label()));
+    }
+    rows.push((lang.pick("显卡", "GPU"), gpu));
+    rows.push((lang.pick("驱动", "Driver"), active_drv));
+    rows.push((lang.pick("处理器", "CPU"), cpu));
+    rows.push((lang.pick("系统", "System"), d.os.clone()));
+    rows.push((lang.pick("运行", "Mode"), isolation.to_string()));
+    let (rh, pad_top, first_y) = if rows.len() > 6 { (30.0, 48.0, 58.0) } else { (34.0, 54.0, 62.0) };
+    let dh = pad_top + rows.len() as f32 * rh;
     card(p, x1, y2, w1, dh);
     p.text(lang.pick("本机与当前 API", "Device & Active API"), x1 + 22.0, y2 + 16.0, 18.0, Weight::Regular, MUTED);
     let label_w = if lang == Lang::Zh { 68.0 } else { 78.0 };
     for (k, (label, value)) in rows.iter().enumerate() {
-        let y = y2 + 62.0 + k as f32 * rh;
+        let y = y2 + first_y + k as f32 * rh;
         p.text_mid(label, x1 + 22.0, y, 16.0, Weight::Regular, FAINT);
         let v = p.fit(if value.is_empty() { "—" } else { value }, w1 - 44.0 - label_w, 17.0, Weight::Regular);
         p.text_mid(&v, x1 + 22.0 + label_w, y, 17.0, Weight::Regular, TEXT);
@@ -609,11 +629,13 @@ fn pick(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         bx += pw + 10.0;
     }
     let applicable = tests.iter().filter(|t| t.mode_for(app.api).is_applicable()).count();
+    let api_lbl = app.active_api().detail_api_label();
     let meta = tr(
         lang,
-        format!("{} · 适用 {applicable}/{total} · 第 {}/{total} 项", app.api.label(), app.pick + 1),
-        format!("{} · {applicable}/{total} applicable · {}/{total}", app.api.label(), app.pick + 1),
+        format!("{api_lbl} · 适用 {applicable}/{total} · 第 {}/{total} 项", app.pick + 1),
+        format!("{api_lbl} · {applicable}/{total} applicable · {}/{total}", app.pick + 1),
     );
+    let meta = p.fit(&meta, (w - M - (bx + 10.0)).max(120.0), 16.0, Weight::Regular);
     p.text_mid(&meta, bx + 10.0, bar_y + 14.0, 16.0, Weight::Regular, MUTED);
 
     let list_top = TOP + 38.0;
@@ -670,7 +692,7 @@ fn pick(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         }
 
         let about = if mode == TestMode::Na {
-            lang.pick("此测试需要 GLES 3.0 或 Vulkan 特性", "Requires GLES 3.0 or Vulkan")
+            lang.pick("此测试需要 GLES 3.0 或 Vulkan 1.0 特性", "Requires GLES 3.0 or Vulkan 1.0")
         } else {
             lang.pick(t.zh_about(), t.en_about())
         };
@@ -741,9 +763,10 @@ fn run(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         }
     }
 
+    let api_lbl = r.result.api_display_label();
     let badge = match r.worker_pid {
-        Some(pid) => format!("Worker #{pid} · {} · 4-FBO · pass {}", r.plan.api.label(), r.passes_drawn()),
-        None => format!("{} · 4-FBO · pass {}", r.plan.api.label(), r.passes_drawn()),
+        Some(pid) => format!("Worker #{pid} · {api_lbl} · 4-FBO · pass {}", r.passes_drawn()),
+        None => format!("{api_lbl} · 4-FBO · pass {}", r.passes_drawn()),
     };
     let badge = p.fit(&badge, pw - 20.0, 14.0, Weight::Bold);
     let lw = p.measure(&badge, 14.0, Weight::Bold) + 18.0;
@@ -947,8 +970,15 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         p.text(lang.pick("保持帧率", "Frame rate kept"), M + 24.0, TOP + 18.0, 18.0, Weight::Regular, MUTED);
         let pct = format!("{:.0}%", stress.retained * 100.0);
         p.text(&pct, M + 20.0, TOP + 44.0, 80.0, Weight::Display, if stress.retained >= 0.9 { LIME } else { AMBER });
-        let lines = [
-            format!("{} · {}", res.api.label(), short_renderer(res.driver_renderer())),
+        let mut lines = vec![format!("{} · {}", res.api_display_label(), short_renderer(res.driver_renderer()))];
+        if res.api == GraphicsApi::Vulkan {
+            lines.push(tr(
+                lang,
+                format!("目标 {}", res.api_target_dialect()),
+                format!("Target {}", res.api_target_dialect()),
+            ));
+        }
+        lines.extend([
             tr(lang, format!("开始 {:.1} FPS", stress.first_fps), format!("Start {:.1} FPS", stress.first_fps)),
             tr(lang, format!("结束 {:.1} FPS", stress.last_fps), format!("End {:.1} FPS", stress.last_fps)),
             tr(lang, format!("最低 {:.1} FPS", stress.min_fps), format!("Lowest {:.1} FPS", stress.min_fps)),
@@ -956,7 +986,7 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                 (Some(a), Some(b)) => tr(lang, format!("温度 {a:.1} → {b:.1} °C"), format!("{a:.1} → {b:.1} °C")),
                 _ => lang.pick("这台设备不报告温度", "No temperature sensor").to_string(),
             },
-        ];
+        ]);
         for (k, line) in lines.iter().enumerate() {
             let l = p.fit(line, lw - 44.0, 18.0, Weight::Regular);
             p.text(&l, M + 24.0, TOP + 156.0 + k as f32 * 32.0, 18.0, Weight::Regular, TEXT);
@@ -971,7 +1001,8 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     hints.insert(1, hint(c, Button::Up, lang.pick("看详情", "Inspect")));
     hints.insert(2, hint(c, Button::X, lang.pick("诊断日志", "Diag")));
 
-    let suite_pill = format!("{} · {}", res.api.label(), res.suite.key().to_uppercase());
+    let suite_pill = format!("{} · {}", res.api_display_label(), res.suite.key().to_uppercase());
+    let suite_pill = p.fit(&suite_pill, lw - 60.0, 14.0, Weight::Bold);
     pill(p, M + 20.0, TOP + 24.0, &suite_pill, 14.0, CYAN, alpha(CYAN, 0.16));
 
     let tests = BenchTest::for_suite(res.suite);
@@ -1047,7 +1078,16 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         p.fit(&format!("{} · {}", res.device.short(), res.device.platform_label()), lw - 44.0, 17.0, Weight::Bold);
     p.text(&who, M + 22.0, y, 17.0, Weight::Bold, TEXT);
     y += 24.0;
-    for line in [short_renderer(res.driver_renderer()), res.driver_version().to_string(), short_time(&res.ran_at)] {
+    let mut meta_lines = vec![short_renderer(res.driver_renderer()), res.driver_version().to_string()];
+    if res.api == GraphicsApi::Vulkan {
+        meta_lines.push(tr(
+            lang,
+            format!("目标：{}", res.api_target_dialect()),
+            format!("Target: {}", res.api_target_dialect()),
+        ));
+    }
+    meta_lines.push(short_time(&res.ran_at));
+    for line in meta_lines {
         if line.is_empty() {
             continue;
         }
@@ -1409,19 +1449,25 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             r.composite_now().map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into())
         };
         let hw = p.measure(&headline, 28.0, Weight::Display);
-        p.text(&headline, x + cw - 26.0 - hw, TOP + 20.0, 28.0, Weight::Display, color);
+        p.text(&headline, x + cw - 26.0 - hw, TOP + 14.0, 28.0, Weight::Display, color);
 
-        let who =
-            p.fit(&format!("{} · {}", r.device.short(), r.api.label()), (cw - 88.0 - hw).max(80.0), 19.0, Weight::Bold);
-        p.text(&who, x + 58.0, TOP + 18.0, 19.0, Weight::Bold, TEXT);
+        let who = p.fit(&r.device.short(), (cw - 88.0 - hw).max(80.0), 19.0, Weight::Bold);
+        p.text(&who, x + 58.0, TOP + 16.0, 19.0, Weight::Bold, TEXT);
+        let api_line = if r.api == GraphicsApi::Vulkan {
+            format!("{} · {}", r.api_display_label(), r.api_target_dialect())
+        } else {
+            r.api_detail_label()
+        };
+        let api_line = p.fit(&api_line, cw - 48.0, 15.0, Weight::Bold);
+        p.text(&api_line, x + 24.0, TOP + 50.0, 15.0, Weight::Bold, color);
         let sub = format!(
             "{} · {} · {}",
             r.suite.key().to_uppercase(),
             short_renderer(r.driver_renderer()),
             short_time(&r.ran_at)
         );
-        let sub = p.fit(&sub, cw - 48.0, 14.0, Weight::Regular);
-        p.text(&sub, x + 22.0, TOP + 64.0, 14.0, Weight::Regular, MUTED);
+        let sub = p.fit(&sub, cw - 48.0, 13.5, Weight::Regular);
+        p.text(&sub, x + 24.0, TOP + 74.0, 13.5, Weight::Regular, MUTED);
     }
 
     let caveats = a.caveats(b);
@@ -1675,19 +1721,30 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     }
 
     if !caveats.is_empty() {
-        let mut notes = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
         for c in &caveats {
             notes.push(match *c {
-                "bench" => lang.pick("测试版本不同", "different bench version"),
-                "suite" => lang.pick("套件不同 (Basic vs Full)", "Basic vs Full"),
-                "api" => lang.pick("跨 API 对比（含接口与驱动开销）", "cross-API diff"),
-                "driver" => lang.pick("驱动版本不同", "different GPU driver"),
-                "platform" => lang.pick("平台不同", "different platform"),
-                "system" => lang.pick("系统/内核不同", "different OS/kernel"),
-                _ => lang.pick("含软件渲染", "includes software renderer"),
+                "bench" => lang.pick("测试版本不同", "different bench version").into(),
+                "suite" => lang.pick("套件不同 (Basic vs Full)", "Basic vs Full").into(),
+                "api" => lang.pick("跨 API 对比（含接口与驱动开销）", "cross-API diff").into(),
+                "api_version" => tr(
+                    lang,
+                    format!("Vulkan 版本不同（{} vs {}）", a.api_display_label(), b.api_display_label()),
+                    format!("Vulkan API version differs ({} vs {})", a.api_display_label(), b.api_display_label()),
+                ),
+                "dialect" => tr(
+                    lang,
+                    format!("目标方言不同（{} vs {}）", a.api_target_dialect(), b.api_target_dialect()),
+                    format!("target dialect differs ({} vs {})", a.api_target_dialect(), b.api_target_dialect()),
+                ),
+                "driver" => lang.pick("驱动版本不同", "different GPU driver").into(),
+                "platform" => lang.pick("平台不同", "different platform").into(),
+                "system" => lang.pick("系统/内核不同", "different OS/kernel").into(),
+                _ => lang.pick("含软件渲染", "includes software renderer").into(),
             });
         }
-        let line = p.fit(&format!("注：{}", notes.join(" · ")), w - 2.0 * M, 15.0, Weight::Regular);
+        let prefix = lang.pick("注：", "Note: ");
+        let line = p.fit(&format!("{prefix}{}", notes.join(" · ")), w - 2.0 * M, 15.0, Weight::Regular);
         p.text_mid(&line, M, h - 80.0 - 10.0, 15.0, Weight::Regular, AMBER);
     }
 
