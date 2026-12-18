@@ -908,8 +908,8 @@ pub fn probe_all_apis(allow_software: bool) -> [ApiAvailability; 3] {
         ),
         ApiAvailability::unavailable(
             GraphicsApi::Vulkan,
-            "Vulkan is unavailable in WebAssembly browsers",
-            "Web 浏览器不支持 Vulkan 接口",
+            "Vulkan 1.0 is unavailable in WebAssembly browsers",
+            "Web 浏览器不支持 Vulkan 1.0 接口",
         ),
     ]
 }

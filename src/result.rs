@@ -1,7 +1,10 @@
 //! Result file Schema v2 (with full v1 backward-compatible loading), coverage
 //! summaries, pixel/crash diagnostics, and side-by-side comparison tables.
 
-use crate::api::{ApiInfo, GraphicsApi, Suite, TestMode, TestStatus};
+use crate::api::{
+    format_detail_api_label, format_target_dialect, parse_vulkan_version, ApiInfo, GraphicsApi, Suite, TestMode,
+    TestStatus,
+};
 use crate::score::{self, BenchTest, FullTestId, TestId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -302,6 +305,7 @@ impl BenchResult {
                     } else {
                         "gl33".into()
                     },
+                    api_version: None,
                     driver_vendor: self.device.gl_vendor.clone(),
                     driver_renderer: self.device.gl_renderer.clone(),
                     driver_version: self.device.gl_version.clone(),
@@ -318,13 +322,22 @@ impl BenchResult {
             }
             self.recompute_coverage();
         } else {
+            self.api_info.api = self.api;
             if self.api_info.driver_renderer.is_empty() && !self.device.gl_renderer.is_empty() {
-                self.api_info.api = self.api;
                 self.api_info.driver_vendor = self.device.gl_vendor.clone();
                 self.api_info.driver_renderer = self.device.gl_renderer.clone();
                 self.api_info.driver_version = self.device.gl_version.clone();
                 self.api_info.shader_version = self.device.glsl_version.clone();
                 self.api_info.software_renderer = self.device.software_renderer;
+            }
+            if self.api_info.driver_version.is_empty() && !self.device.gl_version.is_empty() {
+                self.api_info.driver_version = self.device.gl_version.clone();
+            }
+            if self.api_info.shader_version.is_empty() && !self.device.glsl_version.is_empty() {
+                self.api_info.shader_version = self.device.glsl_version.clone();
+            }
+            if self.api == GraphicsApi::Vulkan && self.api_info.api_version.is_none() {
+                self.api_info.api_version = parse_vulkan_version(&self.api_info.driver_version);
             }
             if self.coverage.total == 0 && !self.tests.is_empty() {
                 self.recompute_coverage();
@@ -346,6 +359,58 @@ impl BenchResult {
         } else {
             &self.device.gl_version
         }
+    }
+
+    pub fn shader_version(&self) -> &str {
+        if !self.api_info.shader_version.is_empty() {
+            &self.api_info.shader_version
+        } else {
+            &self.device.glsl_version
+        }
+    }
+
+    /// Driver-exposed API version (e.g. `"1.0.0"`, `"1.0.354"`, `"1.3.290"` for
+    /// Vulkan), falling back to `device.gl_version` when `api_info` was omitted.
+    pub fn exposed_api_version(&self) -> Option<String> {
+        if self.api == GraphicsApi::Vulkan {
+            if self.api_info.api == GraphicsApi::Vulkan {
+                if let Some(v) = self.api_info.exposed_api_version() {
+                    return Some(v);
+                }
+            }
+            parse_vulkan_version(&self.api_info.driver_version)
+                .or_else(|| parse_vulkan_version(&self.device.gl_version))
+        } else {
+            self.api_info.api_version.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+        }
+    }
+
+    /// Concise API label with the exposed Vulkan version when known (e.g.
+    /// `"Vulkan 1.0.0"`, `"Vulkan 1.0.354"`, `"Vulkan 1.3.290"`), or the static
+    /// target profile label (`"Vulkan 1.0"`, `"GLES 2.0"`, `"GLES 3.0"`).
+    pub fn api_display_label(&self) -> String {
+        if self.api == GraphicsApi::Vulkan {
+            if let Some(ver) = self.exposed_api_version() {
+                return format!("Vulkan {ver}");
+            }
+        }
+        self.api.label().to_string()
+    }
+
+    /// Human-readable target API / shader dialect (e.g. `"Vulkan 1.0 / SPIR-V 1.0"`).
+    pub fn api_target_dialect(&self) -> String {
+        format_target_dialect(self.api, &self.api_info.dialect, self.shader_version())
+    }
+
+    /// Detailed API label including exposed driver version and target dialect
+    /// (e.g. `"Vulkan 1.0.0 (target Vulkan 1.0 / SPIR-V 1.0)"`, `"GLES 3.0 (es3)"`).
+    pub fn api_detail_label(&self) -> String {
+        format_detail_api_label(
+            self.api,
+            self.exposed_api_version().as_deref(),
+            &self.api_info.dialect,
+            self.shader_version(),
+        )
     }
 
     pub fn is_software(&self) -> bool {
@@ -513,6 +578,17 @@ impl BenchResult {
         }
         if self.api != other.api {
             out.push("api");
+        } else {
+            if self.api == GraphicsApi::Vulkan {
+                let va = self.exposed_api_version();
+                let vb = other.exposed_api_version();
+                if va.is_some() && vb.is_some() && va != vb {
+                    out.push("api_version");
+                }
+            }
+            if !self.api_target_dialect().eq_ignore_ascii_case(&other.api_target_dialect()) {
+                out.push("dialect");
+            }
         }
         if self.device.platform != other.device.platform {
             out.push("platform");
@@ -584,7 +660,7 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
             "{tag}  {} · {}  [{} · {}]  {}  {}",
             r.device.short(),
             r.device.platform_label(),
-            r.api.label(),
+            r.api_detail_label(),
             r.suite.key().to_uppercase(),
             short_renderer(r.driver_renderer()),
             r.ran_at
@@ -598,6 +674,10 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
     let fmt_opt = |v: Option<f64>| v.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into());
 
     let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", "summary", "A", "B", "A vs B");
+    let api_a = a.api_display_label();
+    let api_b = b.api_display_label();
+    let api_diff = if a.api == b.api && api_a == api_b { "same" } else { "different" };
+    let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", "api", api_a, api_b, api_diff);
     let cov_diff = if a.coverage.applicable > 0 && b.coverage.applicable > 0 {
         let d = a.coverage.passed as i64 - b.coverage.passed as i64;
         if d > 0 {
@@ -692,19 +772,26 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
     }
 
     for caveat in a.caveats(b) {
-        let _ = writeln!(
-            out,
-            "note: {}",
-            match caveat {
-                "bench" => "different benchmark versions; scores are not comparable",
-                "suite" => "different test suites (Basic vs Full)",
-                "api" => "different graphics APIs; gap includes API & driver pipeline overhead",
-                "driver" => "different GPU drivers or versions; gap includes driver differences",
-                "platform" => "different platforms; gap includes the OS and graphics stack",
-                "system" => "different OS or kernel versions",
-                _ => "a software renderer ran on the CPU",
-            }
-        );
+        let msg = match caveat {
+            "bench" => "different benchmark versions; scores are not comparable".into(),
+            "suite" => "different test suites (Basic vs Full)".into(),
+            "api" => "different graphics APIs; gap includes API & driver pipeline overhead".into(),
+            "api_version" => format!(
+                "different exposed Vulkan API versions (A: {}, B: {})",
+                a.api_display_label(),
+                b.api_display_label()
+            ),
+            "dialect" => format!(
+                "different target/shader dialects (A: {}, B: {})",
+                a.api_target_dialect(),
+                b.api_target_dialect()
+            ),
+            "driver" => "different GPU drivers or versions; gap includes driver differences".into(),
+            "platform" => "different platforms; gap includes the OS and graphics stack".into(),
+            "system" => "different OS or kernel versions".into(),
+            _ => "a software renderer ran on the CPU".into(),
+        };
+        let _ = writeln!(out, "note: {msg}");
     }
     if a.coverage.failed + a.coverage.crashed + a.coverage.timed_out > 0 {
         let _ = writeln!(
@@ -741,14 +828,28 @@ mod tests {
             native_resolution: [640, 480],
             ..DeviceInfo::default()
         };
-        let info = ApiInfo {
-            api,
-            dialect: if api == GraphicsApi::Vulkan { "spirv-1.3".into() } else { "es3".into() },
-            driver_vendor: "Mesa".into(),
-            driver_renderer: "Mali-G31 (Panfrost)".into(),
-            driver_version: "OpenGL ES 3.2 Mesa 26.3.2".into(),
-            shader_version: "OpenGL ES GLSL ES 3.00".into(),
-            software_renderer: false,
+        let info = if api == GraphicsApi::Vulkan {
+            ApiInfo {
+                api,
+                dialect: "spirv-1.0".into(),
+                api_version: Some("1.0.0".into()),
+                driver_vendor: "ARM".into(),
+                driver_renderer: "Mali-G31 (Gizlet G31)".into(),
+                driver_version: "Vulkan 1.0.0 (drv 0x0)".into(),
+                shader_version: "SPIR-V 1.0".into(),
+                software_renderer: false,
+            }
+        } else {
+            ApiInfo {
+                api,
+                dialect: api.default_dialect().into(),
+                api_version: None,
+                driver_vendor: "Mesa".into(),
+                driver_renderer: "Mali-G31 (Panfrost)".into(),
+                driver_version: "OpenGL ES 3.2 Mesa 26.3.2".into(),
+                shader_version: "OpenGL ES GLSL ES 3.00".into(),
+                software_renderer: false,
+            }
         };
         let mut r = BenchResult::new(dev, api, Suite::Basic, info);
         r.ran_at = "2026-12-18T09:30:12Z".into();
@@ -780,11 +881,16 @@ mod tests {
         };
         let info = ApiInfo {
             api,
-            dialect: "es3".into(),
+            dialect: api.default_dialect().into(),
+            api_version: (api == GraphicsApi::Vulkan).then(|| parse_vulkan_version(driver)).flatten(),
             driver_vendor: "Gizlet".into(),
             driver_renderer: driver.into(),
             driver_version: driver.into(),
-            shader_version: "OpenGL ES GLSL ES 3.00".into(),
+            shader_version: if api == GraphicsApi::Vulkan {
+                "SPIR-V 1.0".into()
+            } else {
+                "OpenGL ES GLSL ES 3.00".into()
+            },
             software_renderer: false,
         };
         let mut r = BenchResult::new(dev, api, Suite::Full, info);
@@ -919,6 +1025,119 @@ mod tests {
         assert!(table.contains("px(120,96)"), "{table}");
         assert!(table.contains("REGRESSED"), "{table}");
         assert!(table.contains("different GPU drivers"), "{table}");
+    }
+
+    #[test]
+    fn legacy_v0_2_0_vulkan_json_parses_and_normalizes() {
+        let json = r#"{
+            "schema": 2,
+            "app": "io.gizlet.gpu-bench",
+            "app_version": "0.2.0",
+            "bench_version": 2,
+            "reference": "r36s-v30-v2",
+            "ran_at": "2026-12-18T16:11:34Z",
+            "api": "vulkan",
+            "suite": "full",
+            "device": {
+                "platform": "gizlet-os",
+                "model": "R36MAX2 (1024x768)",
+                "os": "Gizlet OS vfactory",
+                "cpu": "4× Cortex-A35",
+                "gl_vendor": "ARM",
+                "gl_renderer": "Mali-G31 MC1",
+                "gl_version": "Vulkan 1.0.354 (drv 0x6802008)",
+                "glsl_version": "SPIR-V 1.0"
+            },
+            "api_info": {
+                "api": "vulkan",
+                "dialect": "spirv-1.0",
+                "driver_vendor": "ARM",
+                "driver_renderer": "Mali-G31 MC1",
+                "driver_version": "Vulkan 1.0.354 (drv 0x6802008)",
+                "shader_version": "SPIR-V 1.0",
+                "software_renderer": false
+            },
+            "composite": 912.0,
+            "verified": true,
+            "tests": {}
+        }"#;
+        let mut r: BenchResult = serde_json::from_str(json).unwrap();
+        assert_eq!(r.api_info.api_version, None);
+        assert_eq!(r.api_display_label(), "Vulkan 1.0.354");
+        assert_eq!(r.api_detail_label(), "Vulkan 1.0.354 (target Vulkan 1.0 / SPIR-V 1.0)");
+        r.normalize_legacy();
+        assert_eq!(r.api_info.api_version.as_deref(), Some("1.0.354"));
+        assert_eq!(r.composite, Some(912.0));
+        assert_eq!(r.api_info.driver_version, "Vulkan 1.0.354 (drv 0x6802008)");
+
+        let no_api_info = r#"{
+            "schema": 2,
+            "app": "io.gizlet.gpu-bench",
+            "app_version": "0.2.0",
+            "bench_version": 2,
+            "ran_at": "2026-12-18T17:39:17Z",
+            "api": "vulkan",
+            "suite": "basic",
+            "device": {
+                "platform": "gizlet-os",
+                "model": "R36MAX2 (1024x768)",
+                "os": "Gizlet OS vfactory",
+                "cpu": "4× Cortex-A35",
+                "gl_renderer": "Mali-G31 (Gizlet G31)",
+                "gl_version": "Vulkan 1.0.0 (drv 0x0)",
+                "glsl_version": "SPIR-V 1.0"
+            },
+            "verified": true,
+            "tests": {}
+        }"#;
+        let r2: BenchResult = serde_json::from_str(no_api_info).unwrap();
+        assert_eq!(r2.api_display_label(), "Vulkan 1.0.0");
+        assert_eq!(r2.api_detail_label(), "Vulkan 1.0.0 (target Vulkan 1.0 / SPIR-V 1.0)");
+    }
+
+    #[test]
+    fn compare_vulkan_versions_and_dialects() {
+        let mut g31 = sample_basic(1.0, GraphicsApi::Vulkan);
+        let mut panvk = sample_basic(1.0, GraphicsApi::Vulkan);
+        panvk.api_info.api_version = None; // simulate legacy v0.2.0 JSON
+        panvk.api_info.driver_renderer = "Mali-G31 MC1".into();
+        panvk.api_info.driver_version = "Vulkan 1.0.354 (drv 0x6802008)".into();
+        panvk.device.gl_version = panvk.api_info.driver_version.clone();
+
+        let table = compare_table(&g31, &panvk);
+        assert!(table.contains("[Vulkan 1.0.0 (target Vulkan 1.0 / SPIR-V 1.0) · BASIC]"), "{table}");
+        assert!(table.contains("[Vulkan 1.0.354 (target Vulkan 1.0 / SPIR-V 1.0) · BASIC]"), "{table}");
+        assert!(
+            table.contains("note: different exposed Vulkan API versions (A: Vulkan 1.0.0, B: Vulkan 1.0.354)"),
+            "{table}"
+        );
+        assert!(!table.contains("different target/shader dialects"), "{table}");
+
+        let mut vk13 = sample_basic(1.0, GraphicsApi::Vulkan);
+        vk13.api_info.api_version = Some("1.3.290".into());
+        vk13.api_info.driver_version = "Vulkan 1.3.290 (drv 0x100)".into();
+        vk13.api_info.dialect = "spirv-1.3".into();
+        vk13.api_info.shader_version = "SPIR-V 1.3".into();
+        vk13.device.platform = "linux".into();
+
+        let table13 = compare_table(&g31, &vk13);
+        assert!(
+            table13.contains("note: different exposed Vulkan API versions (A: Vulkan 1.0.0, B: Vulkan 1.3.290)"),
+            "{table13}"
+        );
+        assert!(
+            table13.contains(
+                "note: different target/shader dialects (A: Vulkan 1.0 / SPIR-V 1.0, B: Vulkan 1.0 / SPIR-V 1.3)"
+            ),
+            "{table13}"
+        );
+
+        g31.ran_at = "2026-12-18T10:00:00Z".into();
+        let same = sample_basic(1.0, GraphicsApi::Vulkan);
+        let same_table = compare_table(&g31, &same);
+        assert!(!same_table.contains("different exposed Vulkan API versions"), "{same_table}");
+        assert!(!same_table.contains("different target/shader dialects"), "{same_table}");
+        assert!(same_table.contains("same"), "{same_table}");
     }
 
     #[test]

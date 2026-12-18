@@ -1,4 +1,4 @@
-//! Isolated off-screen graphics backends (GLES 2.0, GLES 3.0, Vulkan 1.x) and
+//! Isolated off-screen graphics backends (GLES 2.0, GLES 3.0, Vulkan 1.0) and
 //! shared 4-FBO anti-cheat execution loop.
 
 pub mod gles_ffi;
@@ -91,8 +91,8 @@ pub fn probe_api(api: GraphicsApi, allow_software: bool) -> ApiAvailability {
                 let _ = allow_software;
                 ApiAvailability::unavailable(
                     GraphicsApi::Vulkan,
-                    "Vulkan is not supported in WebAssembly browsers",
-                    "Web 浏览器不支持 Vulkan 接口",
+                    "Vulkan 1.0 is not supported in WebAssembly browsers",
+                    "Web 浏览器不支持 Vulkan 1.0 接口",
                 )
             }
             #[cfg(not(target_os = "emscripten"))]
@@ -142,7 +142,17 @@ pub fn run_test(
             #[cfg(target_os = "emscripten")]
             {
                 let _ = (seconds, warmup, allow_software, cb);
-                (None, fail_result(test, mode, "unsupported", "Load", "Vulkan is unavailable in browsers".into(), None))
+                (
+                    None,
+                    fail_result(
+                        test,
+                        mode,
+                        "unsupported",
+                        "Load",
+                        "Vulkan 1.0 is unavailable in browsers".into(),
+                        None,
+                    ),
+                )
             }
             #[cfg(not(target_os = "emscripten"))]
             {
@@ -168,7 +178,7 @@ pub fn run_stress(
             #[cfg(target_os = "emscripten")]
             {
                 let _ = (seconds, allow_software, on_sample, on_preview);
-                Err("Vulkan is unavailable in browsers".into())
+                Err("Vulkan 1.0 is unavailable in browsers".into())
             }
             #[cfg(not(target_os = "emscripten"))]
             {

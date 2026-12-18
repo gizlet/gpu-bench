@@ -906,6 +906,7 @@ mod platform {
                 info: ApiInfo {
                     api,
                     dialect: dialect.label().into(),
+                    api_version: None,
                     driver_vendor: vendor,
                     driver_renderer: renderer,
                     driver_version: version,
@@ -1067,6 +1068,7 @@ mod platform {
                 info: ApiInfo {
                     api,
                     dialect: dialect.label().into(),
+                    api_version: None,
                     driver_vendor: vendor,
                     driver_renderer: renderer,
                     driver_version: version,
@@ -1124,6 +1126,7 @@ mod platform {
             info: ApiInfo {
                 api: GraphicsApi::Gles2,
                 dialect: "es2".into(),
+                api_version: None,
                 driver_vendor: vendor,
                 driver_renderer: renderer,
                 driver_version: version,
