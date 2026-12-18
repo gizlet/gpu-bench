@@ -889,10 +889,18 @@ mod tests {
         assert!(!f.verified);
         assert!(f.composite.is_none());
         assert!((f.partial_composite.unwrap() - 900.0).abs() < 1e-6);
-        assert_eq!(f.coverage.passed, 18);
+        assert_eq!(f.coverage.passed, 19);
         assert_eq!(f.coverage.failed, 1);
         assert_eq!(f.coverage.crashed, 1);
         assert_eq!(f.exit_code(), 4);
+
+        let vk = sample_full(1.0, GraphicsApi::Vulkan, "Mali-G31 (PanVK)");
+        assert!(vk.verified);
+        assert_eq!(vk.coverage.total, 21);
+        assert_eq!(vk.coverage.applicable, 20);
+        assert_eq!(vk.coverage.passed, 20);
+        assert_eq!(vk.coverage.unsupported, 1);
+        assert_eq!(vk.tests["cf_preprocessor"].status, TestStatus::Unsupported);
     }
 
     #[test]
@@ -913,8 +921,8 @@ mod tests {
         a.finish();
 
         let table = compare_table(&a, &b);
-        assert!(table.contains("19/20"), "{table}");
-        assert!(table.contains("20/20"), "{table}");
+        assert!(table.contains("20/21"), "{table}");
+        assert!(table.contains("21/21"), "{table}");
         assert!(table.contains("FAIL Δ=184>3"), "{table}");
         assert!(table.contains("px(120,96)"), "{table}");
         assert!(table.contains("REGRESSED"), "{table}");

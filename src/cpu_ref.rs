@@ -1,6 +1,6 @@
 //! Pure CPU analytical reference evaluators, deterministic procedural textures,
 //! geometry generators and 4-FBO anti-cheat chain verification for all 6 Basic
-//! and 20 Full tests. Zero GPU or window dependencies so `cargo test` verifies
+//! and 21 Full tests. Zero GPU or window dependencies so `cargo test` verifies
 //! every formula headlessly.
 
 use crate::api::GraphicsApi;
@@ -757,7 +757,7 @@ pub fn scene_probes(instances: &[RockInstance]) -> Vec<Probe> {
 }
 
 // ============================================================================
-// Full 20 Tests — CPU Analytical References (G1 – G9)
+// Full 21 Tests — CPU Analytical References (G1 – G9)
 // ============================================================================
 
 /// 4×4 grid cell centers `(cx, cy)` in 640×480 (16 probes).
@@ -1085,6 +1085,53 @@ pub fn g3_ternary_select_probes() -> Vec<Probe> {
             let u = (x as f32 + 0.5) / W as f32;
             let v = (y as f32 + 0.5) / H as f32;
             Probe::color(x, y, g3_ternary_select_color(u, v, 0.0), tol)
+        })
+        .collect()
+}
+
+/// Expected RGB values for the 16 cells (4×4 grid, row-major `cy * 4 + cx`) of `cf_preprocessor`.
+/// Each cell encodes 3 independent GLSL preprocessor sub-checks (tolerance ±2).
+pub const G3_PREPROCESSOR_CELLS: [[u8; 3]; 16] = [
+    [80, 160, 192],  // 0: empty macros, 0-arg fn macro, null/indented directive, inline/trailing comments
+    [160, 110, 204], // 1: multi-token object-like macros & precedence
+    [144, 195, 64],  // 2: function-like macros (1/2/3 args & unparenthesized textual substitution)
+    [96, 196, 140],  // 3: nested macro expansion & indirect object->fn expansion
+    [186, 205, 72],  // 4: parenthesized & comma-nested arguments
+    [180, 150, 166], // 5: #define F (x) vs #define F(x) object-vs-function distinction
+    [150, 108, 210], // 6: non-recursive (blue-paint) expansion & multi-line invocation
+    [200, 120, 84],  // 7: #if defined(...) and defined X (incl. 0-valued and empty macros)
+    [68, 176, 224],  // 8: #if integer constant expressions (arithmetic, unary, precedence, logic)
+    [228, 92, 136],  // 9: #if integer constant expressions (bitwise, shifts, hex, ~)
+    [56, 212, 104],  // 10: #if / #elif / #else / #endif chains (first, middle, else, skipped #error)
+    [192, 148, 220], // 11: #ifdef / #ifndef & 3-level nested conditionals with skipped #error
+    [124, 184, 76],  // 12: #undef (flag clear, unknown no-op, local var reuse, obj<->fn redefine)
+    [206, 164, 198], // 13: backslash line splicing in fn macro, object macro, and #if
+    [88, 120, 156],  // 14: backslash line splicing across identifier, nested macro, and statement
+    [172, 216, 60],  // 15: tolerant unknown #extension :warn/:disable & __VERSION__/GL_ES/__LINE__
+];
+
+/// G3.3 `cf_preprocessor`: expected RGB at normalized `(u, v)` and `phase` (exact at `phase == 0.0`).
+#[allow(dead_code)]
+pub fn g3_preprocessor_color(u: f32, v: f32, phase: f32) -> [u8; 3] {
+    let cx = (u * 4.0).floor().clamp(0.0, 3.0) as usize;
+    let cy = (v * 4.0).floor().clamp(0.0, 3.0) as usize;
+    let base = G3_PREPROCESSOR_CELLS[cy * 4 + cx];
+    let p = (fract(phase) * 16.0).floor();
+    [
+        (base[0] as f32 + p).clamp(0.0, 255.0).round() as u8,
+        (base[1] as f32 - p * 0.5).clamp(0.0, 255.0).round() as u8,
+        (base[2] as f32 + p * 0.5).clamp(0.0, 255.0).round() as u8,
+    ]
+}
+
+pub fn g3_preprocessor_probes() -> Vec<Probe> {
+    let tol = FullTestId::CfPreprocessor.spec().tolerance;
+    grid_4x4_centers()
+        .into_iter()
+        .map(|(x, y)| {
+            let u = (x as f32 + 0.5) / W as f32;
+            let v = (y as f32 + 0.5) / H as f32;
+            Probe::color(x, y, g3_preprocessor_color(u, v, 0.0), tol)
         })
         .collect()
 }
@@ -1928,7 +1975,7 @@ mod tests {
     }
 
     #[test]
-    fn all_26_probe_sets_are_in_bounds_and_match_spec_counts() {
+    fn all_27_probe_sets_are_in_bounds_and_match_spec_counts() {
         let check_bounds = |probes: &[Probe], expected_min: usize, name: &str| {
             assert!(probes.len() >= expected_min, "{name}: {} < {expected_min}", probes.len());
             for p in probes {
@@ -1948,6 +1995,7 @@ mod tests {
         check_bounds(&g2_loop_dynamic_probes(), 16, "g2_loop");
         check_bounds(&g3_func_inout_probes(), 12, "g3_func");
         check_bounds(&g3_ternary_select_probes(), 12, "g3_ternary");
+        check_bounds(&g3_preprocessor_probes(), 16, "g3_preprocessor");
         check_bounds(&g4_int_arith_probes(), 16, "g4_int");
         check_bounds(&g4_bitwise_pack_probes(), 16, "g4_bitwise");
         check_bounds(&g5_ubo_probes(GraphicsApi::Gles3), 16, "g5_ubo");
@@ -1970,6 +2018,20 @@ mod tests {
         assert_eq!(m.indices.len() / 3, 8000);
         assert_eq!(m.pos.len() / 3, m.nrm.len() / 3);
         assert_eq!(m.bone_idx.len() / 4, m.pos.len() / 3);
+    }
+
+    #[test]
+    fn g3_preprocessor_cells_are_distinct_and_avoid_clear_bg() {
+        let bg = [CLEAR_BG[0], CLEAR_BG[1], CLEAR_BG[2]];
+        for (i, &c) in G3_PREPROCESSOR_CELLS.iter().enumerate() {
+            assert_ne!(c, bg, "cell {i} matches CLEAR_BG");
+            for ch in c {
+                assert!((24..=236).contains(&ch), "cell {i} channel {ch} leaves no phase headroom");
+            }
+            for (j, &other) in G3_PREPROCESSOR_CELLS.iter().enumerate().skip(i + 1) {
+                assert_ne!(c, other, "cells {i} and {j} have identical RGB {c:?}");
+            }
+        }
     }
 
     #[test]

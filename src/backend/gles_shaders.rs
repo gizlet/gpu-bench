@@ -229,7 +229,7 @@ void main() {
 }
 ";
 
-// ---- Full 20 Shaders ----
+// ---- Full 21 Shaders ----
 
 pub const G1_TRANS_FS: &str = "
 VARY vec2 vUv;
@@ -496,6 +496,316 @@ void main() {
     FRAG = vec4(r, g, bv, 1.0);
 }
 ";
+
+const G3_PREPROCESSOR_BODY: &str = r#"
+#
+#define GB_EMPTY
+#define GB_EMPTY_FN(a, b)
+#define GB_ZERO() 40.0
+  #  define GB_INDENTED 160.0
+#define GB_CMT /* inline */ 64.0 // trailing comment
+
+#define GB_MT_EXPR 30.0 + 25.0 * 4.0
+#define GB_MT_PAREN (30.0 + 25.0)
+#define GB_MT_DECL float gb_mt_v = 18.0 * 3.0;
+
+#define GB_SQ(v) ((v) * (v))
+#define GB_MIX3(a, b, c) ((a) + (b) * 2.0 - (c))
+#define GB_UNPAREN(a, b) a * b
+
+#define GB_BASE 12.0
+#define GB_DBL(x) ((x) + (x))
+#define GB_QUAD(x) GB_DBL(GB_DBL(x))
+#define GB_OCT_BASE GB_DBL(GB_QUAD(GB_BASE))
+#define GB_CHAIN(x, y) GB_DBL(GB_MIX3(x, GB_DBL(y), GB_BASE))
+#define GB_APPLY GB_DBL
+
+#define GB_SECOND(a, b) (b)
+#define GB_PAIR_DOT(u, v) dot(u, v)
+#define GB_TRIPLE_PICK(a, b, c) ((a).x + (b).y + (c).z)
+
+#define GB_OBJ_SP (x)
+#define GB_OBJ_SP_ADD (x) +
+#define GB_FN_NOSP(x) ((x) * 3.0 + 14.0)
+#define GB_FN_VAR(x) ((x) * 5.0)
+
+#define GB_DEF_ZERO 0
+#define GB_DEF_ONE 1
+#define GB_DEF_EMPTY
+
+#define GB_N3 3
+#define GB_N4 4
+#define GB_SUM(a, b) ((a) + (b))
+
+#define GB_SEL 2
+
+#define GB_SPLICE_FN(a, b, c) \
+    ((a) + \
+     (b) * 2.0 + \
+     (c) * 3.0)
+#define GB_SPLICE_OBJ \
+    (90.0 + \
+     74.0)
+#if (11 + \
+     13) == \
+    24
+#define GB_SPLICE_COND 198.0
+#else
+#define GB_SPLICE_COND 32.0
+#endif
+
+#define GB_TOK_PART 88.0
+#define GB_LINE_JOIN(x) \
+    GB_DBL(x) + 46.0
+
+#if defined(GB_DEF_ZERO) && defined GB_DEF_ZERO && !GB_DEF_ZERO
+#define GB_C7_R 200.0
+#else
+#define GB_C7_R 40.0
+#endif
+#if defined(GB_DEF_EMPTY) && defined GB_DEF_EMPTY && !defined(GB_NOT_DEF) && !defined GB_NOT_DEF
+#define GB_C7_G 120.0
+#else
+#define GB_C7_G 40.0
+#endif
+#if (defined(GB_DEF_ONE) + defined GB_DEF_ZERO + defined(GB_NOT_DEF)) == 2
+#define GB_C7_B 84.0
+#else
+#define GB_C7_B 220.0
+#endif
+
+#if (2 + GB_N3 * GB_N4 == 14) && ((2 + GB_N3) * GB_N4 == 20) && (19 - 7 - 5 == 7) && (29 / 6 == 4)
+#define GB_C8_R 68.0
+#else
+#define GB_C8_R 220.0
+#endif
+#if (-GB_N3 * -GB_N4 == 12) && (+7 == 7) && (GB_SUM(10, 15) == 25) && (17 % 5 == 2)
+#define GB_C8_G 176.0
+#else
+#define GB_C8_G 40.0
+#endif
+#if (3 < 5) && (5 <= 5) && (7 > 4) && (7 >= 7) && (6 != 9) && !(1 == 2) && (0 || (1 && 1))
+#define GB_C8_B 224.0
+#else
+#define GB_C8_B 40.0
+#endif
+
+#if ((1 << 4) | 0x05) == 21 && (0xF0 >> 4) == 15
+#define GB_C9_R 228.0
+#else
+#define GB_C9_R 40.0
+#endif
+#if (0x3C & 0x0F) == 12 && (12 ^ 5) == 9 && ((~5) & 15) == 10
+#define GB_C9_G 92.0
+#else
+#define GB_C9_G 220.0
+#endif
+#if ((0x1A + 0x06) == 32) && ((1 << (1 + 2)) == 8) && ((0xFF & ~0x0F) == 0xF0)
+#define GB_C9_B 136.0
+#else
+#define GB_C9_B 40.0
+#endif
+
+#if 1
+#define GB_C10_R 56.0
+#elif 1
+#error must not trigger after true #if
+#define GB_C10_R 240.0
+#else
+#define GB_C10_R 240.0
+#endif
+#if GB_SEL == 1
+#define GB_C10_G 40.0
+#elif GB_SEL == 2
+#define GB_C10_G 212.0
+#elif GB_SEL == 2
+#define GB_C10_G 40.0
+#else
+#define GB_C10_G 40.0
+#endif
+#if GB_SEL == 0
+#define GB_C10_B 240.0
+#elif GB_SEL == 1
+#define GB_C10_B 240.0
+#else
+#define GB_C10_B 104.0
+#endif
+
+#ifdef GB_DEF_ZERO
+#ifndef GB_NOT_DEF
+#if 0
+#ifdef GB_DEF_ONE
+#error skipped nested error
+#elif 1
+#error skipped nested elif error
+#else
+#error skipped nested else error
+#endif
+#define GB_C11_R 240.0
+#else
+#define GB_C11_R 192.0
+#endif
+#else
+#define GB_C11_R 40.0
+#endif
+#else
+#define GB_C11_R 40.0
+#endif
+#ifndef GB_DEF_EMPTY
+#define GB_C11_G 40.0
+#else
+#define GB_C11_G 148.0
+#endif
+#ifdef GB_NOT_DEF
+#define GB_C11_B 40.0
+#else
+#define GB_C11_B 220.0
+#endif
+
+#if !defined(GL_EXT_nonexistent_gpubench_probe) && !defined(GL_EXT_nonexistent_gpubench_probe_dis)
+#define GB_EXT_OK 172.0
+#else
+#define GB_EXT_OK 32.0
+#endif
+#if __LINE__ > 0
+#define GB_LINE_OK 60.0
+#else
+#define GB_LINE_OK 220.0
+#endif
+
+float gb_self_fn(float v) {
+    return v + 32.0;
+}
+#define gb_self_fn(v) (gb_self_fn((v) * 2.0) + 18.0)
+
+VARY vec2 vUv;
+uniform vec4 uParams;
+
+void main() {
+    float cx = clamp(floor(vUv.x * 4.0), 0.0, 3.0);
+    float cy = clamp(floor(vUv.y * 4.0), 0.0, 3.0);
+    float cell = cy * 4.0 + cx;
+    vec3 rgb = vec3(32.0);
+    if (cell < 0.5) {
+        GB_EMPTY_FN(1.0, 2.0)
+        float c0_r = GB_EMPTY 40.0 GB_EMPTY + GB_ZERO();
+        float c0_g = GB_INDENTED;
+        float c0_b = GB_CMT + 128.0;
+        rgb = vec3(c0_r, c0_g, c0_b);
+    } else if (cell < 1.5) {
+        GB_MT_DECL
+        float c1_r = 2.0 * GB_MT_EXPR;
+        float c1_g = 2.0 * GB_MT_PAREN;
+        float c1_b = gb_mt_v + 150.0;
+        rgb = vec3(c1_r, c1_g, c1_b);
+    } else if (cell < 2.5) {
+        float c2_r = GB_SQ(12.0);
+        float c2_g = GB_MIX3(100.0, 60.0, 25.0);
+        float c2_b = GB_UNPAREN(10.0 + 5.0, 2.0 + 4.0) + 40.0;
+        rgb = vec3(c2_r, c2_g, c2_b);
+    } else if (cell < 3.5) {
+        float c3_r = GB_OCT_BASE;
+        float c3_g = GB_CHAIN(30.0, 20.0);
+        float c3_b = GB_APPLY(70.0);
+        rgb = vec3(c3_r, c3_g, c3_b);
+    } else if (cell < 4.5) {
+        float c4_r = GB_PAIR_DOT(vec2(max(1.0, 6.0), min(8.0, 20.0)), vec2(15.0, 12.0));
+        float c4_g = GB_TRIPLE_PICK(vec3(20.0, 1.0, 2.0), vec3(3.0, 75.0, 4.0), vec3(5.0, 6.0, 110.0));
+        float c4_b = GB_SECOND(vec4(1.0, 2.0, (3.0 + 4.0), max(5.0, min(6.0, 7.0))), (clamp(max(48.0, 12.0), 0.0, 255.0) + 24.0));
+        rgb = vec3(c4_r, c4_g, c4_b);
+    } else if (cell < 5.5) {
+        float x = 110.0;
+        float GB_FN_VAR = 52.0;
+        float c5_r = GB_OBJ_SP + 70.0;
+        float c5_g = GB_OBJ_SP_ADD(40.0);
+        float c5_b = GB_FN_NOSP(20.0) + GB_FN_VAR + GB_FN_VAR(8.0);
+        rgb = vec3(c5_r, c5_g, c5_b);
+    } else if (cell < 6.5) {
+        float c6_r = gb_self_fn(50.0);
+        float gb_self_obj = 60.0;
+        #define gb_self_obj (gb_self_obj + 48.0)
+        float c6_g = gb_self_obj;
+        #undef gb_self_obj
+        float c6_b = GB_MIX3(
+            140.0,
+            45.0,
+            20.0
+        );
+        rgb = vec3(c6_r, c6_g, c6_b);
+    } else if (cell < 7.5) {
+        rgb = vec3(GB_C7_R, GB_C7_G, GB_C7_B);
+    } else if (cell < 8.5) {
+        rgb = vec3(GB_C8_R, GB_C8_G, GB_C8_B);
+    } else if (cell < 9.5) {
+        rgb = vec3(GB_C9_R, GB_C9_G, GB_C9_B);
+    } else if (cell < 10.5) {
+        rgb = vec3(GB_C10_R, GB_C10_G, GB_C10_B);
+    } else if (cell < 11.5) {
+        rgb = vec3(GB_C11_R, GB_C11_G, GB_C11_B);
+    } else if (cell < 12.5) {
+        #define GB_TMP 40.0
+        #undef GB_TMP
+        #undef GB_NEVER_DEFINED_NAME
+        #ifdef GB_TMP
+        float c12_r0 = 240.0;
+        #else
+        float c12_r0 = 112.0;
+        #endif
+        float GB_TMP = 12.0;
+        #define GB_MORPH 20.0
+        #undef GB_MORPH
+        #define GB_MORPH(x) ((x) + 160.0)
+        float c12_g = GB_MORPH(24.0);
+        #undef GB_MORPH
+        #define GB_MORPH 76.0
+        float c12_b = GB_MORPH;
+        #undef GB_MORPH
+        rgb = vec3(c12_r0 + GB_TMP, c12_g, c12_b);
+    } else if (cell < 13.5) {
+        rgb = vec3(GB_SPLICE_FN(20.0, 30.0, 42.0), GB_SPLICE_OBJ, GB_SPLICE_COND);
+    } else if (cell < 14.5) {
+        float c14_r = GB_TOK_\
+PART;
+        float c14_g = GB_LINE_JOIN(37.0);
+        float c14_b = 100.0 + \
+            56.0;
+        rgb = vec3(c14_r, c14_g, c14_b);
+    } else {
+        rgb = vec3(GB_EXT_OK, GB_VER_OK, GB_LINE_OK);
+    }
+    float p = floor(fract(uParams.x) * 16.0);
+    FRAG = vec4(clamp(rgb + vec3(p, -p * 0.5, p * 0.5), 0.0, 255.0) / 255.0, 1.0);
+}
+"#;
+
+/// Builds the GLSL preprocessor conformance shader for `d`.
+/// Places `#version` on line 1 (no preceding line splice) and unknown `#extension`
+/// `: warn` / `: disable` probes immediately after `#version`, before any
+/// non-preprocessor tokens (`precision`, `out`, etc.) as required by the spec.
+pub fn g3_preprocessor_fs(d: GlDialect) -> String {
+    let base_hdr = fs_header(d);
+    let mut lines = base_hdr.lines();
+    let ver = lines.next().unwrap_or("");
+    let rest: Vec<&str> = lines.collect();
+    let ver_check = match d {
+        GlDialect::Es2 => "__VERSION__ == 100 && defined(GL_ES) && GL_ES == 1",
+        GlDialect::Es3 => "__VERSION__ == 300 && defined(GL_ES) && GL_ES == 1",
+        GlDialect::Gl33CompatEs2 | GlDialect::Gl33CompatEs3 => "__VERSION__ == 330 && !defined(GL_ES)",
+    };
+    let rest = rest.join("\n");
+    let mut out = String::with_capacity(G3_PREPROCESSOR_BODY.len() + 512);
+    out.push_str(ver);
+    out.push('\n');
+    out.push_str("#extension GL_EXT_nonexistent_gpubench_probe : warn\n");
+    out.push_str("#extension GL_EXT_nonexistent_gpubench_probe_dis : disable\n");
+    out.push_str(&rest);
+    out.push('\n');
+    out.push_str("#if ");
+    out.push_str(ver_check);
+    out.push_str("\n#define GB_VER_OK 216.0\n#else\n#define GB_VER_OK 32.0\n#endif\n");
+    out.push_str(G3_PREPROCESSOR_BODY);
+    out
+}
 
 pub const G4_INT_VS: &str = "
 in vec2 aPos;
@@ -987,3 +1297,60 @@ void main() {
     fragOut = vec4(vColor, 1.0);
 }
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g3_preprocessor_shader_follows_glsl_directive_rules() {
+        for d in [GlDialect::Es2, GlDialect::Es3, GlDialect::Gl33CompatEs2, GlDialect::Gl33CompatEs3] {
+            let src = g3_preprocessor_fs(d);
+            let mut lines = src.lines();
+            let first = lines.next().expect("non-empty shader");
+            assert!(first.starts_with("#version "), "{d:?}: first line must be #version, got {first:?}");
+            assert!(!first.ends_with('\\'), "{d:?}: #version line must not end with backslash");
+
+            let mut seen_non_pp = false;
+            let mut ext_count = 0;
+            for line in lines {
+                let trimmed = line.trim_start();
+                if let Some(after_hash) = trimmed.strip_prefix('#') {
+                    let directive = after_hash.trim_start();
+                    if directive.starts_with("extension") {
+                        assert!(!seen_non_pp, "{d:?}: #extension appeared after non-preprocessor token: {line}");
+                        assert!(
+                            directive.contains(": warn") || directive.contains(": disable"),
+                            "{d:?}: probe #extension must use warn or disable: {line}"
+                        );
+                        assert!(!directive.contains(": require"), "{d:?}: #extension must not use require: {line}");
+                        ext_count += 1;
+                    }
+                    if let Some(rest) = directive
+                        .strip_prefix("define")
+                        .and_then(|r| r.starts_with(char::is_whitespace).then(|| r.trim_start()))
+                    {
+                        let name: String =
+                            rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                        assert!(!name.starts_with("gl_"), "{d:?}: must not define reserved macro {name}");
+                        assert!(!name.starts_with("GL_"), "{d:?}: must not define reserved macro {name}");
+                        assert!(!name.contains("__"), "{d:?}: must not define macro containing __: {name}");
+                    }
+                } else if !trimmed.is_empty() && !trimmed.starts_with("//") {
+                    seen_non_pp = true;
+                }
+                if trimmed.contains('\\') {
+                    assert!(
+                        line.ends_with('\\'),
+                        "{d:?}: line splice backslash must be immediately before newline: {line:?}"
+                    );
+                }
+            }
+            assert_eq!(ext_count, 2, "{d:?}: expected both :warn and :disable #extension probes");
+            assert!(!src.contains("##"), "{d:?}: GLSL does not support token-pasting ##");
+            assert!(src.contains("GB_OBJ_SP (x)"), "{d:?}: missing #define F (x) object-like probe");
+            assert!(src.contains("GB_FN_NOSP(x)"), "{d:?}: missing #define F(x) function-like probe");
+            assert!(src.contains("GB_TOK_\\\nPART"), "{d:?}: missing token-splitting line splice");
+        }
+    }
+}

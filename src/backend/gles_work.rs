@@ -1,6 +1,6 @@
 //! Complete GLES 2.0 / GLES 3.0 / Desktop GL 3.3 off-screen benchmark engine:
 //! 4-FBO anti-cheat ring + same-RenderPass 8×8 feedback chain + all 6 Basic
-//! and 20 Full instruction/pipeline coverage workloads.
+//! and 21 Full instruction/pipeline coverage workloads.
 
 #![allow(clippy::too_many_arguments)]
 
@@ -656,6 +656,18 @@ fn create_workload(ctx: &GlContext, test: BenchTest) -> Result<Box<dyn GlesWorkl
             cpu_ref::g3_ternary_select_probes(),
             TestMode::Core,
         )?)),
+        BenchTest::Full(FullTestId::CfPreprocessor) => {
+            let fs = sh::g3_preprocessor_fs(ctx.dialect);
+            Ok(Box::new(SimpleQuadWork::new_full_fs(
+                ctx,
+                &fs,
+                (W * H) as f64 / 1e6,
+                |seq| [(seq % 256) as f32 * 0.023, 0.0, 0.0, 0.0],
+                [0.0; 4],
+                cpu_ref::g3_preprocessor_probes(),
+                TestMode::Core,
+            )?))
+        }
         BenchTest::Full(FullTestId::AluIntArith) => Ok(Box::new(G4IntArith::new(ctx)?)),
         BenchTest::Full(FullTestId::AluBitwisePack) => {
             let fs = sh::g4_bitwise_fs(ctx.dialect);

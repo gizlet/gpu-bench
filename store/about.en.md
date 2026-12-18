@@ -2,10 +2,10 @@
 
 Most handhelds cap on-screen rendering at 60 FPS whether their GPU can push 61 frames or 300. GPU Bench renders off-screen into a **4-FBO anti-cheat ring**, switches seamlessly across **GLES 2.0**, **GLES 3.0**, and **Vulkan 1.x** with **L1 / R1**, and isolates every test in its own worker process so a driver crash or GPU hang never takes down the app.
 
-## Two Suites: Basic (6) & Full (20)
+## Two Suites: Basic (6) & Full (21)
 
 - **Basic Benchmark (6 tests)**: Fill rate, Shader ALU, 3D geometry, 2D batching, Texture bandwidth, and Combined scene (plus native-resolution FPS & 1% lows).
-- **Full Coverage & Perf (9 groups, 20 tests)**: Exercises FP32 transcendentals, divergent 2×2 branching, dynamic loops, nested `inout`/struct functions, ternary & short-circuit logic, 32-bit integer/bitwise ALU, 4 KiB `std140` UBOs, 64-bone skinning, 8-unit NPOT textures, R8/RG8/SRGB8/RGBA16F formats + swizzle, explicit mipmaps/arrays/cubemaps, blend equations, two-sided stencil + scissors, discard Early-Z + screen derivatives, 4-MRT + Blit, TBDR Keep-Load, hardware instancing, and 32-bit indexed primitive restart.
+- **Full Coverage & Perf (9 groups, 21 tests)**: Exercises FP32 transcendentals, divergent 2×2 branching, dynamic loops, nested `inout`/struct functions, ternary & short-circuit logic, GLSL preprocessor & macro expansion, 32-bit integer/bitwise ALU, 4 KiB `std140` UBOs, 64-bone skinning, 8-unit NPOT textures, R8/RG8/SRGB8/RGBA16F formats + swizzle, explicit mipmaps/arrays/cubemaps, blend equations, two-sided stencil + scissors, discard Early-Z + screen derivatives, 4-MRT + Blit, TBDR Keep-Load, hardware instancing, and 32-bit indexed primitive restart.
 
 Every test verifies its rendered pixels against exact CPU references and checks the 4-FBO feedback chain. Failures report exact pixel coordinates (`x, y`), crash signals (`SIGSEGV`/`SIGABRT`), or watchdog timeouts (`TIMEOUT`).
 

@@ -161,7 +161,7 @@ pub fn unsupported_result(api: GraphicsApi, test: BenchTest) -> TestResult {
             kind: "unsupported".into(),
             signal: None,
             stage: Some("Load".into()),
-            message: format!("{} is not applicable on {}", test.key(), api.label()),
+            message: format!("{} is not applicable on {}: {}", test.key(), api.label(), test.na_note(api).1),
             stderr_tail: Vec::new(),
         }),
         ..TestResult::default()
@@ -840,11 +840,14 @@ mod tests {
         assert!((40.0..70.0).contains(&basic.estimate()), "{}", basic.estimate());
 
         let full_es3 = Plan::full(GraphicsApi::Gles3, 2.0, false);
-        assert_eq!(full_es3.tests.len(), 20);
+        assert_eq!(full_es3.tests.len(), 21);
         assert!((45.0..75.0).contains(&full_es3.estimate()), "{}", full_es3.estimate());
 
         let full_es2 = Plan::full(GraphicsApi::Gles2, 2.0, false);
         assert!(full_es2.estimate() < full_es3.estimate());
+
+        let full_vk = Plan::full(GraphicsApi::Vulkan, 2.0, false);
+        assert!(full_vk.estimate() < full_es3.estimate());
 
         assert!(Plan::stress(GraphicsApi::Gles3, 180.0, false).stress);
         assert_eq!(
