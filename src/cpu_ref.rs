@@ -1954,23 +1954,24 @@ pub fn quantize_u8(v: f32) -> f32 {
     (v.clamp(0.0, 1.0) * 255.0).round() / 255.0
 }
 
+/// Continuous `[0, 1]` algebraic triangle wave (zero trig, matching GLSL `1.0 - abs(fract(t) * 2.0 - 1.0)`).
+#[inline]
+fn tri_wave(t: f32) -> f32 {
+    let f = t - t.floor();
+    1.0 - (f * 2.0 - 1.0).abs()
+}
+
 /// G10.1 `ext_fbfetch_blend`: base analytic gradient at `(u, v, phase)`.
 pub fn g10_fbfetch_base(u: f32, v: f32, phase: f32) -> [f32; 3] {
-    let pi = std::f32::consts::PI;
-    [0.16 + 0.68 * u, 0.18 + 0.64 * v, 0.20 + 0.56 * (0.5 + 0.5 * ((u * 2.5 + v * 1.9 + phase) * pi).sin())]
+    [0.16 + 0.68 * u, 0.18 + 0.64 * v, 0.20 + 0.56 * tri_wave(u * 1.25 + v * 0.95 + phase * 0.5)]
 }
 
 /// G10.1 `ext_fbfetch_blend`: source color for layer `k in 0..4`.
 pub fn g10_fbfetch_src(u: f32, v: f32, phase: f32, layer: u32) -> [f32; 3] {
     let fk = layer as f32;
-    let pi = std::f32::consts::PI;
-    let a = (u * (1.8 + 0.6 * fk) + v * (1.1 + 0.4 * fk) + phase + fk * 0.37) * pi;
-    let b = (u * (0.9 + 0.5 * fk) - v * (1.7 + 0.3 * fk) + phase * 0.7 + fk * 0.53) * pi;
-    [
-        0.22 + 0.46 * (0.5 + 0.5 * a.sin()),
-        0.20 + 0.48 * (0.5 + 0.5 * b.cos()),
-        0.24 + 0.44 * (0.5 + 0.5 * (a + b * 0.6 + 1.1).sin()),
-    ]
+    let a = u * (0.9 + 0.3 * fk) + v * (0.55 + 0.2 * fk) + phase * 0.5 + fk * 0.185;
+    let b = u * (0.45 + 0.25 * fk) - v * (0.85 + 0.15 * fk) + phase * 0.35 + fk * 0.265;
+    [0.22 + 0.46 * tri_wave(a), 0.20 + 0.48 * tri_wave(b + 0.25), 0.24 + 0.44 * tri_wave(a + b * 0.6 + 0.35)]
 }
 
 /// G10.1 `ext_fbfetch_blend`: 4 sequential 8-bit quantized nonlinear framebuffer-dependent layers.
@@ -2092,21 +2093,24 @@ pub fn g10_copy_subrect_probes() -> Vec<Probe> {
 /// G10.3 `rop_blend_extended`: 6 stacked layers across 4 quadrants testing constant-color,
 /// constant-alpha, and dual-source per-channel blending (with exact 2-draw fallback).
 pub const BLEND_EXT_BG: [u8; 4] = [51, 77, 102, 204];
-pub const BLEND_EXT_CONST: [f32; 4] = [0.35, 0.55, 0.75, 0.45];
+/// Scalar RGB constant for Q0/Q1 (matches real bloom/main-pass fixed-function scalar constant blend).
+pub const BLEND_EXT_CONST_SCALAR: [f32; 4] = [0.55, 0.55, 0.55, 0.45];
+/// Per-channel RGB constant for Q2 (exercises distinct per-channel constant blend).
+pub const BLEND_EXT_CONST_RGB: [f32; 4] = [0.35, 0.55, 0.75, 0.45];
 pub const BLEND_EXT_LAYERS: u32 = 6;
 
 pub fn g10_blend_ext_src(u: f32, v: f32, phase: f32, layer: u32) -> ([f32; 4], [f32; 4]) {
     let fk = layer as f32;
     let s0 = [
-        0.14 + 0.18 * (0.5 + 0.5 * (u * 5.0 + fk * 0.9 + phase).sin()),
-        0.12 + 0.16 * (0.5 + 0.5 * (v * 4.5 + fk * 1.1 + phase * 0.7).cos()),
-        0.10 + 0.14 * (0.5 + 0.5 * ((u + v) * 3.8 + fk * 0.7).sin()),
-        0.35 + 0.30 * (0.5 + 0.5 * ((u - v) * 4.0 + fk * 0.8).cos()),
+        0.14 + 0.18 * tri_wave(u * 0.8 + fk * 0.14 + phase * 0.16),
+        0.12 + 0.16 * tri_wave(v * 0.72 + fk * 0.17 + phase * 0.11 + 0.25),
+        0.10 + 0.14 * tri_wave((u + v) * 0.6 + fk * 0.11),
+        0.35 + 0.30 * tri_wave((u - v) * 0.64 + fk * 0.13 + 0.25),
     ];
     let s1 = [
-        0.25 + 0.40 * (0.5 + 0.5 * (u * 4.2 - fk * 0.7 + phase).cos()),
-        0.25 + 0.40 * (0.5 + 0.5 * (v * 4.8 + fk * 0.6).sin()),
-        0.25 + 0.40 * (0.5 + 0.5 * ((u + v) * 3.2 - fk * 0.5).cos()),
+        0.25 + 0.40 * tri_wave(u * 0.67 - fk * 0.11 + phase * 0.16 + 0.25),
+        0.25 + 0.40 * tri_wave(v * 0.76 + fk * 0.10),
+        0.25 + 0.40 * tri_wave((u + v) * 0.51 - fk * 0.08 + 0.25),
         1.0,
     ];
     (s0, s1)
@@ -2120,32 +2124,33 @@ pub fn g10_blend_ext_color(x: i32, y: i32, two_draw_q3: bool) -> [u8; 3] {
     let right = x >= W / 2;
     let top = y >= H / 2;
     let quad = match (right, top) {
-        (false, true) => 0,  // Q0 (TL): RGB ONE + CONST_COLOR, A ZERO + ONE
+        (false, true) => 0,  // Q0 (TL): RGB ONE + CONST_COLOR (scalar), A ZERO + ONE
         (true, true) => 1,   // Q1 (TR): RGB SRC_A + 1-SRC_A, A CONST_A + ZERO
-        (false, false) => 2, // Q2 (BL): RGB CONST_COLOR + 1-CONST_COLOR, A 1-CONST_A + ONE
+        (false, false) => 2, // Q2 (BL): RGB CONST_COLOR + 1-CONST_COLOR (per-channel), A 1-CONST_A + ONE
         (true, false) => 3,  // Q3 (BR): Dual-source src0 + dst * (1 - src1)
     };
     let mut dst = BLEND_EXT_BG.map(|c| c as f32 / 255.0);
-    let cc = BLEND_EXT_CONST;
+    let ccs = BLEND_EXT_CONST_SCALAR;
+    let ccr = BLEND_EXT_CONST_RGB;
     for k in 0..BLEND_EXT_LAYERS {
         let (s0, s1) = g10_blend_ext_src(u, v, 0.0, k);
         match quad {
             0 => {
                 for c in 0..3 {
-                    dst[c] = quantize_u8(s0[c] + dst[c] * cc[c]);
+                    dst[c] = quantize_u8(s0[c] + dst[c] * ccs[c]);
                 }
             }
             1 => {
                 for c in 0..3 {
                     dst[c] = quantize_u8(s0[c] * s0[3] + dst[c] * (1.0 - s0[3]));
                 }
-                dst[3] = quantize_u8(s0[3] * cc[3]);
+                dst[3] = quantize_u8(s0[3] * ccs[3]);
             }
             2 => {
                 for c in 0..3 {
-                    dst[c] = quantize_u8(s0[c] * cc[c] + dst[c] * (1.0 - cc[c]));
+                    dst[c] = quantize_u8(s0[c] * ccr[c] + dst[c] * (1.0 - ccr[c]));
                 }
-                dst[3] = quantize_u8(s0[3] * (1.0 - cc[3]) + dst[3]);
+                dst[3] = quantize_u8(s0[3] * (1.0 - ccr[3]) + dst[3]);
             }
             _ => {
                 if two_draw_q3 {

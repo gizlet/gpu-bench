@@ -5048,7 +5048,7 @@ struct VkG10Fbfetch {
 
 impl VkG10Fbfetch {
     fn new(ctx: &VkContext, eng: &mut VkEngine) -> Result<Self, String> {
-        if eng.ring_supports_input_attachment {
+        if ctx.vk.cmd_next_subpass.is_some() && eng.ring_supports_input_attachment {
             if let Ok(sp) = Self::try_build_subpass(ctx, eng) {
                 return Ok(Self { inner: VkFbfetchImpl::Subpass(Box::new(sp)) });
             }
@@ -5587,7 +5587,7 @@ impl VkWorkload for VkG10Fbfetch {
                 for (k, &pipe) in sp.sub_pipes.iter().enumerate() {
                     let ds = if k % 2 == 0 { sp.ds_att0[slot % RING_LEN] } else { sp.ds_att1 };
                     unsafe {
-                        (ctx.vk.cmd_next_subpass)(eng.cmd, VK_SUBPASS_CONTENTS_INLINE);
+                        (ctx.vk.cmd_next_subpass.unwrap())(eng.cmd, VK_SUBPASS_CONTENTS_INLINE);
                         (ctx.vk.cmd_bind_pipeline)(eng.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
                         (ctx.vk.cmd_bind_descriptor_sets)(
                             eng.cmd,
@@ -6181,9 +6181,9 @@ impl VkG10BlendExtended {
         let ds = VkEngine::alloc_ds(ctx, eng.desc_pool, dsl)?;
         VkEngine::write_ds(ctx, ds, eng.ubo_ring.buf, 256, &[], &[]);
 
-        let mk = |fs: &'static [u32], sc: u32, dc: u32, sa: u32, da: u32| -> Result<VkPipeline, String> {
+        let mk = |fs: &'static [u32], cc: [f32; 4], sc: u32, dc: u32, sa: u32, da: u32| -> Result<VkPipeline, String> {
             let mut d = PipelineDesc::quad(spv::QUAD_VERT, fs);
-            d.blend_constants = cpu_ref::BLEND_EXT_CONST;
+            d.blend_constants = cc;
             d.blends[0] = VkPipelineColorBlendAttachmentState {
                 blendEnable: VK_TRUE,
                 srcColorBlendFactor: sc,
@@ -6199,6 +6199,7 @@ impl VkG10BlendExtended {
 
         let q0_pipe = mk(
             spv::G10_BLEND_EXT_FRAG,
+            cpu_ref::BLEND_EXT_CONST_SCALAR,
             VK_BLEND_FACTOR_ONE,
             VK_BLEND_FACTOR_CONSTANT_COLOR,
             VK_BLEND_FACTOR_ZERO,
@@ -6206,6 +6207,7 @@ impl VkG10BlendExtended {
         )?;
         let q1_pipe = mk(
             spv::G10_BLEND_EXT_FRAG,
+            cpu_ref::BLEND_EXT_CONST_SCALAR,
             VK_BLEND_FACTOR_SRC_ALPHA,
             VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
             VK_BLEND_FACTOR_CONSTANT_ALPHA,
@@ -6213,6 +6215,7 @@ impl VkG10BlendExtended {
         )?;
         let q2_pipe = mk(
             spv::G10_BLEND_EXT_FRAG,
+            cpu_ref::BLEND_EXT_CONST_RGB,
             VK_BLEND_FACTOR_CONSTANT_COLOR,
             VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR,
             VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA,
@@ -6221,6 +6224,7 @@ impl VkG10BlendExtended {
         let q3_dual_pipe = if ctx.has_dual_src_blend {
             mk(
                 spv::G10_BLEND_EXT_DUAL_FRAG,
+                cpu_ref::BLEND_EXT_CONST_SCALAR,
                 VK_BLEND_FACTOR_ONE,
                 VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR,
                 VK_BLEND_FACTOR_ONE,
@@ -6232,6 +6236,7 @@ impl VkG10BlendExtended {
         };
         let q3_fb_a_pipe = mk(
             spv::G10_BLEND_EXT_FRAG,
+            cpu_ref::BLEND_EXT_CONST_SCALAR,
             VK_BLEND_FACTOR_ZERO,
             VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
             VK_BLEND_FACTOR_ZERO,
@@ -6239,6 +6244,7 @@ impl VkG10BlendExtended {
         )?;
         let q3_fb_b_pipe = mk(
             spv::G10_BLEND_EXT_FRAG,
+            cpu_ref::BLEND_EXT_CONST_SCALAR,
             VK_BLEND_FACTOR_ONE,
             VK_BLEND_FACTOR_ONE,
             VK_BLEND_FACTOR_ONE,

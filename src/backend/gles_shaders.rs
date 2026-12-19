@@ -1303,12 +1303,13 @@ void main() {
 pub const G10_FBFETCH_BASE_FS: &str = "
 VARY vec2 vUv;
 uniform vec4 uParams;
+float tri(float t) { return 1.0 - abs(fract(t) * 2.0 - 1.0); }
 void main() {
     float ph = uParams.x;
     vec3 c = vec3(
         0.16 + 0.68 * vUv.x,
         0.18 + 0.64 * vUv.y,
-        0.20 + 0.56 * (0.5 + 0.5 * sin((vUv.x * 2.5 + vUv.y * 1.9 + ph) * 3.14159265))
+        0.20 + 0.56 * tri(vUv.x * 1.25 + vUv.y * 0.95 + ph * 0.5)
     );
     FRAG = vec4(clamp(c, 0.0, 1.0), 1.0);
 }
@@ -1318,16 +1319,17 @@ pub const G10_FBFETCH_SAMPLE_FS: &str = "
 VARY vec2 vUv;
 uniform sampler2D uPrev;
 uniform vec4 uParams;
+float tri(float t) { return 1.0 - abs(fract(t) * 2.0 - 1.0); }
 void main() {
     vec3 dst = TEX(uPrev, vUv).rgb;
     float ph = uParams.x;
     float fk = uParams.y;
-    float a = (vUv.x * (1.8 + 0.6 * fk) + vUv.y * (1.1 + 0.4 * fk) + ph + fk * 0.37) * 3.14159265;
-    float b = (vUv.x * (0.9 + 0.5 * fk) - vUv.y * (1.7 + 0.3 * fk) + ph * 0.7 + fk * 0.53) * 3.14159265;
+    float a = vUv.x * (0.9 + 0.3 * fk) + vUv.y * (0.55 + 0.2 * fk) + ph * 0.5 + fk * 0.185;
+    float b = vUv.x * (0.45 + 0.25 * fk) - vUv.y * (0.85 + 0.15 * fk) + ph * 0.35 + fk * 0.265;
     vec3 src = vec3(
-        0.22 + 0.46 * (0.5 + 0.5 * sin(a)),
-        0.20 + 0.48 * (0.5 + 0.5 * cos(b)),
-        0.24 + 0.44 * (0.5 + 0.5 * sin(a + b * 0.6 + 1.1))
+        0.22 + 0.46 * tri(a),
+        0.20 + 0.48 * tri(b + 0.25),
+        0.24 + 0.44 * tri(a + b * 0.6 + 0.35)
     );
     vec3 res = clamp(dst * dst * 0.65 + src * (1.0 - dst * 0.5), 0.0, 1.0);
     FRAG = vec4(res, 1.0);
@@ -1340,12 +1342,12 @@ pub fn g10_fbfetch_ext_fs(d: GlDialect, non_coherent: bool) -> String {
     let body = "
     float ph = uParams.x;
     float fk = uParams.y;
-    float a = (vUv.x * (1.8 + 0.6 * fk) + vUv.y * (1.1 + 0.4 * fk) + ph + fk * 0.37) * 3.14159265;
-    float b = (vUv.x * (0.9 + 0.5 * fk) - vUv.y * (1.7 + 0.3 * fk) + ph * 0.7 + fk * 0.53) * 3.14159265;
+    float a = vUv.x * (0.9 + 0.3 * fk) + vUv.y * (0.55 + 0.2 * fk) + ph * 0.5 + fk * 0.185;
+    float b = vUv.x * (0.45 + 0.25 * fk) - vUv.y * (0.85 + 0.15 * fk) + ph * 0.35 + fk * 0.265;
     vec3 src = vec3(
-        0.22 + 0.46 * (0.5 + 0.5 * sin(a)),
-        0.20 + 0.48 * (0.5 + 0.5 * cos(b)),
-        0.24 + 0.44 * (0.5 + 0.5 * sin(a + b * 0.6 + 1.1))
+        0.22 + 0.46 * (1.0 - abs(fract(a) * 2.0 - 1.0)),
+        0.20 + 0.48 * (1.0 - abs(fract(b + 0.25) * 2.0 - 1.0)),
+        0.24 + 0.44 * (1.0 - abs(fract(a + b * 0.6 + 0.35) * 2.0 - 1.0))
     );
     vec3 res = clamp(dst * dst * 0.65 + src * (1.0 - dst * 0.5), 0.0, 1.0);
 ";
@@ -1389,22 +1391,23 @@ void main() {
 pub const G10_BLEND_EXT_FS: &str = "
 VARY vec2 vUv;
 uniform vec4 uParams;
+float tri(float t) { return 1.0 - abs(fract(t) * 2.0 - 1.0); }
 void main() {
     float ph = uParams.x;
     float fk = uParams.y;
     if (uParams.z > 0.5) {
         vec3 s1 = vec3(
-            0.25 + 0.40 * (0.5 + 0.5 * cos(vUv.x * 4.2 - fk * 0.7 + ph)),
-            0.25 + 0.40 * (0.5 + 0.5 * sin(vUv.y * 4.8 + fk * 0.6)),
-            0.25 + 0.40 * (0.5 + 0.5 * cos((vUv.x + vUv.y) * 3.2 - fk * 0.5))
+            0.25 + 0.40 * tri(vUv.x * 0.67 - fk * 0.11 + ph * 0.16 + 0.25),
+            0.25 + 0.40 * tri(vUv.y * 0.76 + fk * 0.10),
+            0.25 + 0.40 * tri((vUv.x + vUv.y) * 0.51 - fk * 0.08 + 0.25)
         );
         FRAG = vec4(s1, 1.0);
     } else {
         FRAG = vec4(
-            0.14 + 0.18 * (0.5 + 0.5 * sin(vUv.x * 5.0 + fk * 0.9 + ph)),
-            0.12 + 0.16 * (0.5 + 0.5 * cos(vUv.y * 4.5 + fk * 1.1 + ph * 0.7)),
-            0.10 + 0.14 * (0.5 + 0.5 * sin((vUv.x + vUv.y) * 3.8 + fk * 0.7)),
-            0.35 + 0.30 * (0.5 + 0.5 * cos((vUv.x - vUv.y) * 4.0 + fk * 0.8))
+            0.14 + 0.18 * tri(vUv.x * 0.8 + fk * 0.14 + ph * 0.16),
+            0.12 + 0.16 * tri(vUv.y * 0.72 + fk * 0.17 + ph * 0.11 + 0.25),
+            0.10 + 0.14 * tri((vUv.x + vUv.y) * 0.6 + fk * 0.11),
+            0.35 + 0.30 * tri((vUv.x - vUv.y) * 0.64 + fk * 0.13 + 0.25)
         );
     }
 }
@@ -1415,15 +1418,15 @@ pub fn g10_blend_ext_dual_fs(d: GlDialect) -> String {
     float ph = uParams.x;
     float fk = uParams.y;
     vec4 s0 = vec4(
-        0.14 + 0.18 * (0.5 + 0.5 * sin(vUv.x * 5.0 + fk * 0.9 + ph)),
-        0.12 + 0.16 * (0.5 + 0.5 * cos(vUv.y * 4.5 + fk * 1.1 + ph * 0.7)),
-        0.10 + 0.14 * (0.5 + 0.5 * sin((vUv.x + vUv.y) * 3.8 + fk * 0.7)),
-        0.35 + 0.30 * (0.5 + 0.5 * cos((vUv.x - vUv.y) * 4.0 + fk * 0.8))
+        0.14 + 0.18 * (1.0 - abs(fract(vUv.x * 0.8 + fk * 0.14 + ph * 0.16) * 2.0 - 1.0)),
+        0.12 + 0.16 * (1.0 - abs(fract(vUv.y * 0.72 + fk * 0.17 + ph * 0.11 + 0.25) * 2.0 - 1.0)),
+        0.10 + 0.14 * (1.0 - abs(fract((vUv.x + vUv.y) * 0.6 + fk * 0.11) * 2.0 - 1.0)),
+        0.35 + 0.30 * (1.0 - abs(fract((vUv.x - vUv.y) * 0.64 + fk * 0.13 + 0.25) * 2.0 - 1.0))
     );
     vec4 s1 = vec4(
-        0.25 + 0.40 * (0.5 + 0.5 * cos(vUv.x * 4.2 - fk * 0.7 + ph)),
-        0.25 + 0.40 * (0.5 + 0.5 * sin(vUv.y * 4.8 + fk * 0.6)),
-        0.25 + 0.40 * (0.5 + 0.5 * cos((vUv.x + vUv.y) * 3.2 - fk * 0.5)),
+        0.25 + 0.40 * (1.0 - abs(fract(vUv.x * 0.67 - fk * 0.11 + ph * 0.16 + 0.25) * 2.0 - 1.0)),
+        0.25 + 0.40 * (1.0 - abs(fract(vUv.y * 0.76 + fk * 0.10) * 2.0 - 1.0)),
+        0.25 + 0.40 * (1.0 - abs(fract((vUv.x + vUv.y) * 0.51 - fk * 0.08 + 0.25) * 2.0 - 1.0)),
         1.0
     );
 ";

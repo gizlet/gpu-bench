@@ -11,16 +11,17 @@ layout(set = 0, binding = 0) uniform FbSampUbo {
 layout(set = 0, binding = 1) uniform texture2D tPrev;
 layout(set = 0, binding = 9) uniform sampler sPrev;
 layout(location = 0) out vec4 fragOut;
+float tri(float t) { return 1.0 - abs(fract(t) * 2.0 - 1.0); }
 void main() {
     vec3 dst = texture(sampler2D(tPrev, sPrev), vUv).rgb;
     float ph = u.uParams.x;
     float fk = u.uParams.y;
-    float a = (vUv.x * (1.8 + 0.6 * fk) + vUv.y * (1.1 + 0.4 * fk) + ph + fk * 0.37) * 3.14159265;
-    float b = (vUv.x * (0.9 + 0.5 * fk) - vUv.y * (1.7 + 0.3 * fk) + ph * 0.7 + fk * 0.53) * 3.14159265;
+    float a = vUv.x * (0.9 + 0.3 * fk) + vUv.y * (0.55 + 0.2 * fk) + ph * 0.5 + fk * 0.185;
+    float b = vUv.x * (0.45 + 0.25 * fk) - vUv.y * (0.85 + 0.15 * fk) + ph * 0.35 + fk * 0.265;
     vec3 src = vec3(
-        0.22 + 0.46 * (0.5 + 0.5 * sin(a)),
-        0.20 + 0.48 * (0.5 + 0.5 * cos(b)),
-        0.24 + 0.44 * (0.5 + 0.5 * sin(a + b * 0.6 + 1.1))
+        0.22 + 0.46 * tri(a),
+        0.20 + 0.48 * tri(b + 0.25),
+        0.24 + 0.44 * tri(a + b * 0.6 + 0.35)
     );
     vec3 res = clamp(dst * dst * 0.65 + src * (1.0 - dst * 0.5), 0.0, 1.0);
     fragOut = vec4(res, 1.0);

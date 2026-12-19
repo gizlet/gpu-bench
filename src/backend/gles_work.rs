@@ -3930,7 +3930,7 @@ impl G10CopySubrect {
         let fb_a = OffscreenFbo::new(ctx, W, H, false, GL_NEAREST)?;
         let fb_b = OffscreenFbo::new(ctx, W, H, false, GL_NEAREST)?;
         let (vbo, ebo) = make_unit_quad(gl);
-        let mut use_copy_image = !ctx.dialect.is_es2() && ctx.has_ext_copy_image && gl.copy_image_sub_data.is_some();
+        let mut use_copy_image = ctx.has_ext_copy_image && gl.copy_image_sub_data.is_some();
         if use_copy_image {
             unsafe {
                 while (gl.get_error)() != 0 {}
@@ -4170,11 +4170,11 @@ impl G10BlendExtended {
 
     fn draw(&self, gl: &GlFns, phase: f32) {
         clear_rgba(gl, cpu_ref::BLEND_EXT_BG, GL_COLOR_BUFFER_BIT);
-        let cc = cpu_ref::BLEND_EXT_CONST;
+        let ccs = cpu_ref::BLEND_EXT_CONST_SCALAR;
+        let ccr = cpu_ref::BLEND_EXT_CONST_RGB;
         unsafe {
             (gl.enable)(GL_BLEND);
             (gl.enable)(GL_SCISSOR_TEST);
-            (gl.blend_color)(cc[0], cc[1], cc[2], cc[3]);
             (gl.blend_equation_separate)(GL_FUNC_ADD, GL_FUNC_ADD);
 
             for k in 0..cpu_ref::BLEND_EXT_LAYERS {
@@ -4187,7 +4187,8 @@ impl G10BlendExtended {
                 }
                 (gl.uniform4fv)(self.u_s_params, 1, [phase, fk, 0.0, 0.0].as_ptr());
 
-                // Q0 (TL): RGB ONE + CONSTANT_COLOR, Alpha ZERO + ONE
+                // Q0 (TL): RGB ONE + CONSTANT_COLOR (scalar bloom constant), Alpha ZERO + ONE
+                (gl.blend_color)(ccs[0], ccs[1], ccs[2], ccs[3]);
                 (gl.scissor)(0, H / 2, W / 2, H / 2);
                 (gl.blend_func_separate)(GL_ONE, GL_CONSTANT_COLOR, GL_ZERO, GL_ONE);
                 draw_unit_quad(gl, self.vbo, self.ebo);
@@ -4197,7 +4198,8 @@ impl G10BlendExtended {
                 (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_CONSTANT_ALPHA, GL_ZERO);
                 draw_unit_quad(gl, self.vbo, self.ebo);
 
-                // Q2 (BL): RGB CONSTANT_COLOR + ONE_MINUS_CONSTANT_COLOR, Alpha ONE_MINUS_CONSTANT_ALPHA + ONE
+                // Q2 (BL): RGB CONSTANT_COLOR + ONE_MINUS_CONSTANT_COLOR (per-channel), Alpha ONE_MINUS_CONSTANT_ALPHA + ONE
+                (gl.blend_color)(ccr[0], ccr[1], ccr[2], ccr[3]);
                 (gl.scissor)(0, 0, W / 2, H / 2);
                 (gl.blend_func_separate)(
                     GL_CONSTANT_COLOR,

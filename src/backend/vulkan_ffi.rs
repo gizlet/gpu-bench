@@ -1170,7 +1170,7 @@ pub struct VkFns {
     pub reset_fences: unsafe extern "system" fn(VkDevice, u32, *const VkFence) -> VkResult,
 
     pub cmd_begin_render_pass: unsafe extern "system" fn(VkCommandBuffer, *const VkRenderPassBeginInfo, u32),
-    pub cmd_next_subpass: unsafe extern "system" fn(VkCommandBuffer, u32),
+    pub cmd_next_subpass: Option<unsafe extern "system" fn(VkCommandBuffer, u32)>,
     pub cmd_end_render_pass: unsafe extern "system" fn(VkCommandBuffer),
     pub cmd_bind_pipeline: unsafe extern "system" fn(VkCommandBuffer, u32, VkPipeline),
     pub cmd_set_viewport: unsafe extern "system" fn(VkCommandBuffer, u32, u32, *const VkViewport),
@@ -1622,6 +1622,17 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             }};
         }
 
+        macro_rules! opt_dev_fn {
+            ($name:literal) => {{
+                let p = get_dev_proc(device, concat!($name, "\0").as_ptr().cast());
+                if p.is_null() {
+                    None
+                } else {
+                    Some(std::mem::transmute(p))
+                }
+            }};
+        }
+
         let vk = VkFns {
             destroy_instance,
             destroy_device: dev_fn!("vkDestroyDevice"),
@@ -1680,7 +1691,7 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             reset_fences: dev_fn!("vkResetFences"),
 
             cmd_begin_render_pass: dev_fn!("vkCmdBeginRenderPass"),
-            cmd_next_subpass: dev_fn!("vkCmdNextSubpass"),
+            cmd_next_subpass: opt_dev_fn!("vkCmdNextSubpass"),
             cmd_end_render_pass: dev_fn!("vkCmdEndRenderPass"),
             cmd_bind_pipeline: dev_fn!("vkCmdBindPipeline"),
             cmd_set_viewport: dev_fn!("vkCmdSetViewport"),
