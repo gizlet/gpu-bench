@@ -335,6 +335,7 @@ fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     let (th, gap) = (92.0, 11.0);
     let basic_est = app.plan_basic().estimate().round() as i32;
     let full_est = app.plan_full().estimate().round() as i32;
+    let full_total = FullTestId::ALL.len();
     let full_app = FullTestId::applicable_count(app.api);
     let minutes = (app.stress_seconds / 60.0).round() as i32;
     let n = app.results.len();
@@ -353,14 +354,18 @@ fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             lang.pick("Full 覆盖与吞吐测试", "Full Coverage & Perf"),
             tr(
                 lang,
-                format!("9 组 {full_app}/20 项指令覆盖 + 吞吐 · 约 {full_est} 秒"),
-                format!("9 groups, {full_app}/20 coverage + perf · ~{full_est} s"),
+                format!("9 组 {full_app}/{full_total} 项指令覆盖 + 吞吐 · 约 {full_est} 秒"),
+                format!("9 groups, {full_app}/{full_total} coverage + perf · ~{full_est} s"),
             ),
             avail,
         ),
         (
             lang.pick("单项测试", "Single Test"),
-            lang.pick("Basic 6 + Full 20 任选一项单独跑", "Pick any Basic (6) or Full (20) test").into(),
+            tr(
+                lang,
+                format!("Basic 6 + Full {full_total} 任选一项单独跑"),
+                format!("Pick any Basic (6) or Full ({full_total}) test"),
+            ),
             avail,
         ),
         (
@@ -534,11 +539,12 @@ fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             }
             (None, None) => {
                 p.text(lang.pick("还没有成绩", "No results yet"), x1 + 22.0, TOP + 60.0, 26.0, Weight::Bold, TEXT);
-                let tip = lang.pick(
-                    "选 Basic 跑 6 项核心吞吐，或选 Full 跑 20 项完整指令覆盖。",
-                    "Run Basic (6 core tests) or Full (20 instruction coverage + perf tests).",
+                let tip = tr(
+                    lang,
+                    format!("选 Basic 跑 6 项核心吞吐，或选 Full 跑 {full_total} 项完整指令覆盖。"),
+                    format!("Run Basic (6 core tests) or Full ({full_total} instruction coverage + perf tests)."),
                 );
-                for (k, line) in p.wrap(tip, w1 - 44.0, 17.0, Weight::Regular).iter().enumerate() {
+                for (k, line) in p.wrap(&tip, w1 - 44.0, 17.0, Weight::Regular).iter().enumerate() {
                     p.text(line, x1 + 22.0, TOP + 104.0 + k as f32 * 26.0, 17.0, Weight::Regular, MUTED);
                 }
             }
@@ -613,9 +619,9 @@ fn pick(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     // Suite toggle bar
     let bar_y = TOP - 4.0;
     let mut bx = M;
-    for (suite, lbl) in
-        [(Suite::Basic, lang.pick("Basic (6 项)", "Basic (6)")), (Suite::Full, lang.pick("Full (20 项)", "Full (20)"))]
-    {
+    let full_lbl =
+        tr(lang, format!("Full ({} 项)", FullTestId::ALL.len()), format!("Full ({})", FullTestId::ALL.len()));
+    for (suite, lbl) in [(Suite::Basic, lang.pick("Basic (6 项)", "Basic (6)")), (Suite::Full, full_lbl.as_str())] {
         let active = app.pick_suite == suite;
         let pw = pill(
             p,
@@ -692,7 +698,8 @@ fn pick(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         }
 
         let about = if mode == TestMode::Na {
-            lang.pick("此测试需要 GLES 3.0 或 Vulkan 1.0 特性", "Requires GLES 3.0 or Vulkan 1.0")
+            let (zh, en) = t.na_note(app.api);
+            lang.pick(zh, en)
         } else {
             lang.pick(t.zh_about(), t.en_about())
         };
@@ -1149,7 +1156,7 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     }
     saved_line(app, p, M + 22.0, TOP + ch - 30.0, lw - 44.0);
 
-    // Right list: Basic 6 or scrollable Full 20
+    // Right list: Basic 6 or scrollable Full
     let x1 = M + lw + 26.0;
     let w1 = w - x1 - M;
     if res.suite == Suite::Basic {

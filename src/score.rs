@@ -1,4 +1,4 @@
-//! Basic (6) and Full (9 groups, 20 tests) test definitions, per-API
+//! Basic (6) and Full (9 groups, 21 tests) test definitions, per-API
 //! applicability matrices, reference values and weighted geometric scoring.
 
 use crate::api::{GraphicsApi, Suite, TestMode};
@@ -47,7 +47,7 @@ const GROUP_SPECS: [GroupSpec; 9] = [
     GroupSpec { id: "G1_fp32_math", code: "G1", weight: 0.12, zh: "FP32 数学与超越函数", en: "FP32 Math" },
     GroupSpec { id: "G2_branch_loop", code: "G2", weight: 0.12, zh: "动态分支与循环", en: "Branch & Loop" },
     GroupSpec {
-        id: "G3_func_ternary", code: "G3", weight: 0.08, zh: "函数调用与三目选择", en: "Funcs & Ternary"
+        id: "G3_func_ternary", code: "G3", weight: 0.08, zh: "函数、三目与预处理", en: "Funcs, Ternary & PP"
     },
     GroupSpec { id: "G4_int_bitwise", code: "G4", weight: 0.10, zh: "整数与位运算 ALU", en: "Int & Bitwise" },
     GroupSpec {
@@ -93,7 +93,7 @@ impl FullGroup {
     }
 }
 
-/// Full suite: all 20 deterministic coverage + throughput tests.
+/// Full suite: all 21 deterministic coverage + throughput tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FullTestId {
     AluFp32Trans,
@@ -102,6 +102,7 @@ pub enum FullTestId {
     CfLoopDynamic,
     CfFuncInout,
     CfTernarySelect,
+    CfPreprocessor,
     AluIntArith,
     AluBitwisePack,
     MemUboStd140,
@@ -118,7 +119,7 @@ pub enum FullTestId {
     GeomIndexedRestart,
 }
 
-/// Any benchmark test across Basic (6) and Full (20).
+/// Any benchmark test across Basic (6) and Full (21).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BenchTest {
     Basic(TestId),
@@ -226,7 +227,7 @@ const SPECS: [Spec; 6] = [
     },
 ];
 
-const FULL_SPECS: [FullSpec; 20] = [
+const FULL_SPECS: [FullSpec; 21] = [
     FullSpec {
         key: "alu_fp32_trans",
         group: FullGroup::G1Fp32Math,
@@ -328,6 +329,24 @@ const FULL_SPECS: [FullSpec; 20] = [
         en: "Ternary & Bool Select",
         zh_about: "多层 ?: 选择链、lessThan/any/all 向量比较、&&/|| 短路副作用隔离",
         en_about: "Nested ?: chains, lessThan/any/all vector compares, &&/|| short-circuit isolation",
+    },
+    FullSpec {
+        key: "cf_preprocessor",
+        group: FullGroup::G3FuncTernary,
+        unit: "MPix/s",
+        reference: 45.0,
+        tolerance: 2,
+        es2_tolerance: 2,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Na,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "GLSL 预处理与宏展开",
+        en: "GLSL Preprocessor",
+        zh_about: "空宏/对象宏/函数宏、嵌套与逗号参数、F (x) 区分、#if/#elif/#ifdef/#undef、\\ 续行与未知 #extension",
+        en_about:
+            "Empty/object/fn macros, nested/comma args, F (x) vs F(x), #if/#elif/#ifdef/#undef, \\ splice & #extension",
     },
     FullSpec {
         key: "alu_int_arith",
@@ -586,13 +605,14 @@ impl TestId {
 }
 
 impl FullTestId {
-    pub const ALL: [FullTestId; 20] = [
+    pub const ALL: [FullTestId; 21] = [
         FullTestId::AluFp32Trans,
         FullTestId::AluFp32Special,
         FullTestId::CfBranchDiv,
         FullTestId::CfLoopDynamic,
         FullTestId::CfFuncInout,
         FullTestId::CfTernarySelect,
+        FullTestId::CfPreprocessor,
         FullTestId::AluIntArith,
         FullTestId::AluBitwisePack,
         FullTestId::MemUboStd140,
@@ -734,6 +754,20 @@ impl BenchTest {
             BenchTest::Full(id) => id.spec().en_about,
         }
     }
+
+    /// Short `(zh, en)` explanation shown when this test is `TestMode::Na` on `api`.
+    pub fn na_note(self, api: GraphicsApi) -> (&'static str, &'static str) {
+        match (self, api) {
+            (BenchTest::Full(id), GraphicsApi::Gles2) if !id.spec().es2_note_zh.is_empty() => {
+                (id.spec().es2_note_zh, id.spec().es2_note_en)
+            }
+            (BenchTest::Full(FullTestId::CfPreprocessor), GraphicsApi::Vulkan) => (
+                "Vulkan 使用预编译 SPIR-V，无运行时 GLSL 预处理",
+                "Vulkan uses precompiled SPIR-V (no runtime GLSL preprocessor)",
+            ),
+            _ => ("此测试在当前 API 下不适用", "Not applicable on this API"),
+        }
+    }
 }
 
 /// `1000 × value / reference` for Basic tests.
@@ -806,7 +840,7 @@ pub fn full_weights(api: GraphicsApi) -> Vec<(FullTestId, f64)> {
 ///
 /// - `official_composite` is `Some(...)` only when EVERY applicable test has a positive score.
 /// - `partial_composite` is the weighted geometric mean of all passing applicable tests
-///   (useful during driver Bring-Up like `gizlet/g31` when 18/20 pass).
+///   (useful during driver Bring-Up like `gizlet/g31` when 19/21 pass).
 pub fn full_composites(api: GraphicsApi, scores: &[(FullTestId, f64)]) -> (Option<f64>, Option<f64>) {
     let weights = full_weights(api);
     if weights.is_empty() {
@@ -875,14 +909,17 @@ mod tests {
 
     #[test]
     fn full_applicability_matches_spec() {
-        assert_eq!(FullTestId::ALL.len(), 20);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 20);
+        assert_eq!(FullTestId::ALL.len(), 21);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 21);
         assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 20);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 15);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 16);
         let es2_core = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Core).count();
         let es2_red = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Reduced).count();
         let es2_na = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Na).count();
-        assert_eq!((es2_core, es2_red, es2_na), (8, 7, 5));
+        assert_eq!((es2_core, es2_red, es2_na), (9, 7, 5));
+        assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Gles2), TestMode::Core);
+        assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Gles3), TestMode::Core);
+        assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Vulkan), TestMode::Na);
     }
 
     #[test]
@@ -908,7 +945,7 @@ mod tests {
     #[test]
     fn full_partial_composite_preserved_on_failure() {
         let mut scores: Vec<_> = FullTestId::ALL.iter().map(|&id| (id, 900.0)).collect();
-        scores[17].1 = 0.0; // fbo_keep_load failed
+        scores.iter_mut().find(|(id, _)| *id == FullTestId::FboKeepLoad).unwrap().1 = 0.0;
         let (official, partial) = full_composites(GraphicsApi::Gles3, &scores);
         assert!(official.is_none());
         assert!((partial.unwrap() - 900.0).abs() < 1e-6);

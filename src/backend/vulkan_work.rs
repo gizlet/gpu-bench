@@ -1807,6 +1807,9 @@ fn create_vk_workload(ctx: &VkContext, eng: &mut VkEngine, test: BenchTest) -> R
             [0.0; 4],
             cpu_ref::g3_ternary_select_probes(),
         )?)),
+        BenchTest::Full(FullTestId::CfPreprocessor) => {
+            Err("cf_preprocessor is not applicable on Vulkan (shaders are precompiled to SPIR-V at build time)".into())
+        }
         BenchTest::Full(FullTestId::AluIntArith) => Ok(Box::new(VkG4Int::new(ctx, eng)?)),
         BenchTest::Full(FullTestId::AluBitwisePack) => Ok(Box::new(VkSimpleQuad::new(
             ctx,
