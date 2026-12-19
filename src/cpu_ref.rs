@@ -1,6 +1,6 @@
 //! Pure CPU analytical reference evaluators, deterministic procedural textures,
 //! geometry generators and 4-FBO anti-cheat chain verification for all 6 Basic
-//! and 21 Full tests. Zero GPU or window dependencies so `cargo test` verifies
+//! and 27 Full tests. Zero GPU or window dependencies so `cargo test` verifies
 //! every formula headlessly.
 
 use crate::api::GraphicsApi;
@@ -1944,6 +1944,810 @@ pub fn g9_indexed_restart_probes() -> Vec<Probe> {
     ]
 }
 
+// ============================================================================
+// G10: Extension-Accelerated Paths & Real Game Fallbacks
+// ============================================================================
+
+/// Quantizes a normalized float in `[0, 1]` to 8-bit UNORM just like an RGBA8 framebuffer.
+#[inline]
+pub fn quantize_u8(v: f32) -> f32 {
+    (v.clamp(0.0, 1.0) * 255.0).round() / 255.0
+}
+
+/// G10.1 `ext_fbfetch_blend`: base analytic gradient at `(u, v, phase)`.
+pub fn g10_fbfetch_base(u: f32, v: f32, phase: f32) -> [f32; 3] {
+    let pi = std::f32::consts::PI;
+    [0.16 + 0.68 * u, 0.18 + 0.64 * v, 0.20 + 0.56 * (0.5 + 0.5 * ((u * 2.5 + v * 1.9 + phase) * pi).sin())]
+}
+
+/// G10.1 `ext_fbfetch_blend`: source color for layer `k in 0..4`.
+pub fn g10_fbfetch_src(u: f32, v: f32, phase: f32, layer: u32) -> [f32; 3] {
+    let fk = layer as f32;
+    let pi = std::f32::consts::PI;
+    let a = (u * (1.8 + 0.6 * fk) + v * (1.1 + 0.4 * fk) + phase + fk * 0.37) * pi;
+    let b = (u * (0.9 + 0.5 * fk) - v * (1.7 + 0.3 * fk) + phase * 0.7 + fk * 0.53) * pi;
+    [
+        0.22 + 0.46 * (0.5 + 0.5 * a.sin()),
+        0.20 + 0.48 * (0.5 + 0.5 * b.cos()),
+        0.24 + 0.44 * (0.5 + 0.5 * (a + b * 0.6 + 1.1).sin()),
+    ]
+}
+
+/// G10.1 `ext_fbfetch_blend`: 4 sequential 8-bit quantized nonlinear framebuffer-dependent layers.
+pub fn g10_fbfetch_color(u: f32, v: f32, phase: f32) -> [u8; 3] {
+    let mut dst = g10_fbfetch_base(u, v, phase).map(quantize_u8);
+    for k in 0..4u32 {
+        let src = g10_fbfetch_src(u, v, phase, k);
+        for c in 0..3 {
+            dst[c] = quantize_u8(dst[c] * dst[c] * 0.65 + src[c] * (1.0 - dst[c] * 0.5));
+        }
+    }
+    to_u8_rgb(dst)
+}
+
+pub fn g10_fbfetch_probes() -> Vec<Probe> {
+    let tol = FullTestId::ExtFbfetchBlend.spec().tolerance;
+    grid_4x4_centers()
+        .into_iter()
+        .map(|(x, y)| {
+            let u = (x as f32 + 0.5) / W as f32;
+            let v = (y as f32 + 0.5) / H as f32;
+            Probe::color(x, y, g10_fbfetch_color(u, v, 0.0), tol)
+        })
+        .collect()
+}
+
+/// G10.2 `ext_copy_subrect`: 12 chained sub-rectangle copies between `tex_a` and `tex_b`.
+pub const COPY_BG: [u8; 4] = [24, 32, 48, 255];
+
+#[derive(Clone, Copy, Debug)]
+pub struct CopyOp {
+    pub a_to_b: bool,
+    pub sx: i32,
+    pub sy: i32,
+    pub dx: i32,
+    pub dy: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+pub const COPY_OPS: [CopyOp; 12] = [
+    CopyOp { a_to_b: true, sx: 16, sy: 24, dx: 0, dy: 0, w: 320, h: 240 },
+    CopyOp { a_to_b: true, sx: 300, sy: 180, dx: 320, dy: 0, w: 256, h: 192 },
+    CopyOp { a_to_b: true, sx: 400, sy: 60, dx: 24, dy: 240, w: 192, h: 144 },
+    CopyOp { a_to_b: true, sx: 120, sy: 96, dx: 180, dy: 120, w: 384, h: 288 },
+    CopyOp { a_to_b: false, sx: 180, sy: 120, dx: 64, dy: 48, w: 256, h: 192 },
+    CopyOp { a_to_b: false, sx: 0, sy: 0, dx: 360, dy: 240, w: 192, h: 144 },
+    CopyOp { a_to_b: true, sx: 48, sy: 32, dx: 20, dy: 210, w: 320, h: 240 },
+    CopyOp { a_to_b: true, sx: 350, sy: 220, dx: 370, dy: 260, w: 173, h: 131 },
+    CopyOp { a_to_b: false, sx: 20, sy: 210, dx: 200, dy: 140, w: 224, h: 168 },
+    CopyOp { a_to_b: true, sx: 190, sy: 130, dx: 270, dy: 30, w: 288, h: 180 },
+    CopyOp { a_to_b: true, sx: 440, sy: 310, dx: 40, dy: 40, w: 160, h: 120 },
+    CopyOp { a_to_b: true, sx: 210, sy: 150, dx: 300, dy: 220, w: 240, h: 160 },
+];
+
+pub fn g10_copy_total_pixels() -> f64 {
+    let sub: i64 = COPY_OPS.iter().map(|op| op.w as i64 * op.h as i64).sum();
+    (sub + (W as i64 * H as i64)) as f64
+}
+
+/// Deterministic 8×6 color-tile pattern (80×80 px tiles) with intra-tile gradient.
+pub fn g10_copy_tile_color(px: i32, py: i32, phase: f32) -> [u8; 3] {
+    let tx = (px / 80).clamp(0, 7) as f32;
+    let ty = (py / 80).clamp(0, 5) as f32;
+    let lx = ((px - tx as i32 * 80) as f32 + 0.5) / 80.0;
+    let ly = ((py - ty as i32 * 80) as f32 + 0.5) / 80.0;
+    let tid = ty * 8.0 + tx;
+    let r = 0.18 + 0.52 * (0.5 + 0.5 * (tid * 1.73 + 0.40 + phase).sin()) + 0.18 * lx;
+    let g = 0.18 + 0.52 * (0.5 + 0.5 * (tid * 2.41 + 1.90 + phase * 0.7).sin()) + 0.18 * ly;
+    let b = 0.18 + 0.52 * (0.5 + 0.5 * (tid * 3.17 + 3.50).sin()) + 0.16 * (0.5 * lx + 0.5 * ly);
+    to_u8_rgb([r, g, b])
+}
+
+/// Exact backward trace through all 12 chained sub-rect copies for output pixel `(x, y)` in `tex_b`.
+pub fn g10_copy_subrect_pixel(x: i32, y: i32) -> [u8; 3] {
+    let mut in_b = true;
+    let mut px = x;
+    let mut py = y;
+    for op in COPY_OPS.iter().rev() {
+        if op.a_to_b == in_b && px >= op.dx && px < op.dx + op.w && py >= op.dy && py < op.dy + op.h {
+            px = op.sx + (px - op.dx);
+            py = op.sy + (py - op.dy);
+            in_b = !in_b;
+        }
+    }
+    if in_b {
+        [COPY_BG[0], COPY_BG[1], COPY_BG[2]]
+    } else {
+        g10_copy_tile_color(px, py, 0.0)
+    }
+}
+
+pub fn g10_copy_subrect_probes() -> Vec<Probe> {
+    let tol = FullTestId::ExtCopySubrect.spec().tolerance;
+    // 18 well-interior points covering every sub-rect, chained multi-hop regions, odd-sized op 7, and untouched background
+    let pts: [(i32, i32); 18] = [
+        (16, 16),   // op 0 only
+        (120, 100), // op 10 (overlaps op 0)
+        (240, 20),  // op 0
+        (360, 12),  // op 1
+        (566, 120), // op 1
+        (320, 90),  // op 9 (chained through op 8 -> op 6 -> op 4 -> op 3!)
+        (480, 150), // op 9
+        (50, 290),  // op 6 (chained through op 4 -> op 3!)
+        (180, 340), // op 6
+        (280, 420), // op 6
+        (360, 280), // op 11 (chained through op 8 -> op 6 -> op 4!)
+        (460, 320), // op 11
+        (530, 370), // op 11
+        (410, 386), // op 7 (odd 173x131, outside op 11!)
+        (548, 300), // op 3 (outside op 7 & op 11)
+        (220, 180), // op 3 (outside op 9 & op 10)
+        (605, 445), // untouched COPY_BG
+        (610, 40),  // untouched COPY_BG
+    ];
+    pts.into_iter().map(|(x, y)| Probe::color(x, y, g10_copy_subrect_pixel(x, y), tol)).collect()
+}
+
+/// G10.3 `rop_blend_extended`: 6 stacked layers across 4 quadrants testing constant-color,
+/// constant-alpha, and dual-source per-channel blending (with exact 2-draw fallback).
+pub const BLEND_EXT_BG: [u8; 4] = [51, 77, 102, 204];
+pub const BLEND_EXT_CONST: [f32; 4] = [0.35, 0.55, 0.75, 0.45];
+pub const BLEND_EXT_LAYERS: u32 = 6;
+
+pub fn g10_blend_ext_src(u: f32, v: f32, phase: f32, layer: u32) -> ([f32; 4], [f32; 4]) {
+    let fk = layer as f32;
+    let s0 = [
+        0.14 + 0.18 * (0.5 + 0.5 * (u * 5.0 + fk * 0.9 + phase).sin()),
+        0.12 + 0.16 * (0.5 + 0.5 * (v * 4.5 + fk * 1.1 + phase * 0.7).cos()),
+        0.10 + 0.14 * (0.5 + 0.5 * ((u + v) * 3.8 + fk * 0.7).sin()),
+        0.35 + 0.30 * (0.5 + 0.5 * ((u - v) * 4.0 + fk * 0.8).cos()),
+    ];
+    let s1 = [
+        0.25 + 0.40 * (0.5 + 0.5 * (u * 4.2 - fk * 0.7 + phase).cos()),
+        0.25 + 0.40 * (0.5 + 0.5 * (v * 4.8 + fk * 0.6).sin()),
+        0.25 + 0.40 * (0.5 + 0.5 * ((u + v) * 3.2 - fk * 0.5).cos()),
+        1.0,
+    ];
+    (s0, s1)
+}
+
+/// Simulates exact 8-bit quantized 6-layer blending for pixel `(x, y)` at `phase = 0.0`.
+/// If `two_draw_q3` is true, simulates the 2-draw fallback quantization on Q3.
+pub fn g10_blend_ext_color(x: i32, y: i32, two_draw_q3: bool) -> [u8; 3] {
+    let u = (x as f32 + 0.5) / W as f32;
+    let v = (y as f32 + 0.5) / H as f32;
+    let right = x >= W / 2;
+    let top = y >= H / 2;
+    let quad = match (right, top) {
+        (false, true) => 0,  // Q0 (TL): RGB ONE + CONST_COLOR, A ZERO + ONE
+        (true, true) => 1,   // Q1 (TR): RGB SRC_A + 1-SRC_A, A CONST_A + ZERO
+        (false, false) => 2, // Q2 (BL): RGB CONST_COLOR + 1-CONST_COLOR, A 1-CONST_A + ONE
+        (true, false) => 3,  // Q3 (BR): Dual-source src0 + dst * (1 - src1)
+    };
+    let mut dst = BLEND_EXT_BG.map(|c| c as f32 / 255.0);
+    let cc = BLEND_EXT_CONST;
+    for k in 0..BLEND_EXT_LAYERS {
+        let (s0, s1) = g10_blend_ext_src(u, v, 0.0, k);
+        match quad {
+            0 => {
+                for c in 0..3 {
+                    dst[c] = quantize_u8(s0[c] + dst[c] * cc[c]);
+                }
+            }
+            1 => {
+                for c in 0..3 {
+                    dst[c] = quantize_u8(s0[c] * s0[3] + dst[c] * (1.0 - s0[3]));
+                }
+                dst[3] = quantize_u8(s0[3] * cc[3]);
+            }
+            2 => {
+                for c in 0..3 {
+                    dst[c] = quantize_u8(s0[c] * cc[c] + dst[c] * (1.0 - cc[c]));
+                }
+                dst[3] = quantize_u8(s0[3] * (1.0 - cc[3]) + dst[3]);
+            }
+            _ => {
+                if two_draw_q3 {
+                    for c in 0..3 {
+                        let mid = quantize_u8(dst[c] * (1.0 - s1[c]));
+                        dst[c] = quantize_u8(s0[c] + mid);
+                    }
+                } else {
+                    for c in 0..3 {
+                        dst[c] = quantize_u8(s0[c] + dst[c] * (1.0 - s1[c]));
+                    }
+                }
+                dst[3] = quantize_u8(s0[3]);
+            }
+        }
+    }
+    to_u8_rgb([dst[0], dst[1], dst[2]])
+}
+
+pub fn g10_blend_ext_probes() -> Vec<Probe> {
+    let tol = FullTestId::RopBlendExtended.spec().tolerance;
+    let q_origins = [(0, 240), (320, 240), (0, 0), (320, 0)];
+    let offsets = [(60, 50), (240, 50), (60, 180), (240, 180)];
+    let mut probes = Vec::with_capacity(16);
+    for &(ox, oy) in &q_origins {
+        for &(dx, dy) in &offsets {
+            let (x, y) = (ox + dx, oy + dy);
+            probes.push(Probe::color(x, y, g10_blend_ext_color(x, y, false), tol));
+        }
+    }
+    probes
+}
+
+// ============================================================================
+// G11: Real Engine Frame-Graph, Streaming Dynamic Draws & Heavy Ubershader
+// ============================================================================
+
+/// G11.1 `fbo_multipass_chain`: 12-pass chained offscreen frame-graph (`480×272` -> `240×136` -> `120×68` -> `640×480`).
+pub const FG_MAIN_W: i32 = 480;
+pub const FG_MAIN_H: i32 = 272;
+pub const FG_HALF_W: i32 = 240;
+pub const FG_HALF_H: i32 = 136;
+pub const FG_Q_W: i32 = 120;
+pub const FG_Q_H: i32 = 68;
+
+pub const FG_SKY: [u8; 4] = [32, 48, 76, 255];
+pub const FG_BRIGHT: [f32; 3] = [0.96, 0.88, 0.78];
+pub const FG_NEAR_SLAB: [f32; 3] = [0.20, 0.48, 0.52];
+pub const FG_FAR_SLAB: [f32; 3] = [0.48, 0.30, 0.52];
+pub const FG_OVERLAY: [f32; 4] = [0.95, 0.42, 0.18, 0.65];
+pub const FG_GRADE: [f32; 4] = [0.18, 0.78, 0.88, 0.35];
+
+/// Builds Pass 1 3D lit geometry for `fbo_multipass_chain`: interleaved `[x, y, z, nx, ny, nz, r, g, b]` (9 f32s).
+/// `vk_z` selects Vulkan depth `[0, 1]` vs OpenGL NDC depth `[-1, 1]`.
+pub fn g11_framegraph_scene(vk_z: bool) -> (Vec<f32>, Vec<u16>) {
+    let mut verts = Vec::new();
+    let mut idx = Vec::new();
+    let nx = |x: f32| x / FG_MAIN_W as f32 * 2.0 - 1.0;
+    let ny = |y: f32| y / FG_MAIN_H as f32 * 2.0 - 1.0;
+    let nz = |depth01: f32| if vk_z { depth01 } else { depth01 * 2.0 - 1.0 };
+
+    let mut add_slab = |x0: f32, y0: f32, x1: f32, y1: f32, depth01: f32, col: [f32; 3]| {
+        let base = (verts.len() / 9) as u16;
+        let z = nz(depth01);
+        for (px, py) in [(nx(x0), ny(y0)), (nx(x1), ny(y0)), (nx(x1), ny(y1)), (nx(x0), ny(y1))] {
+            verts.extend_from_slice(&[px, py, z, 0.0, 0.0, 1.0, col[0], col[1], col[2]]);
+        }
+        idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    };
+
+    // Bright bloom beacon (upper-left, exact 4x-aligned rect [24..192, 152..248], depth 0.30)
+    add_slab(24.0, 152.0, 192.0, 248.0, 0.30, FG_BRIGHT);
+    // Near foreground slab (lower-left [24..216, 24..120], depth 0.25 -> occludes Pass 9 depth=0.50)
+    add_slab(24.0, 24.0, 216.0, 120.0, 0.25, FG_NEAR_SLAB);
+    // Far background slab (lower-right [264..456, 24..120], depth 0.75 -> passes Pass 9 depth=0.50)
+    add_slab(264.0, 24.0, 456.0, 120.0, 0.75, FG_FAR_SLAB);
+
+    // 4 faceted 3D lit pyramids in upper-right [284..444, 156..248] (albedo <= 0.48 < bright threshold 0.55)
+    let pyrs: [(f32, f32, f32, f32, [f32; 3]); 4] = [
+        (320.0, 180.0, 30.0, 20.0, [0.46, 0.38, 0.32]),
+        (404.0, 180.0, 30.0, 20.0, [0.34, 0.46, 0.38]),
+        (320.0, 226.0, 30.0, 20.0, [0.32, 0.40, 0.48]),
+        (404.0, 226.0, 30.0, 20.0, [0.48, 0.44, 0.30]),
+    ];
+    for &(cx, cy, rx, ry, col) in &pyrs {
+        let corners = [
+            (nx(cx - rx), ny(cy - ry), nz(0.62)),
+            (nx(cx + rx), ny(cy - ry), nz(0.62)),
+            (nx(cx + rx), ny(cy + ry), nz(0.62)),
+            (nx(cx - rx), ny(cy + ry), nz(0.62)),
+        ];
+        let apex = (nx(cx), ny(cy), nz(0.32));
+        let face_norms: [[f32; 3]; 4] = [
+            normalize3([0.0, -0.65, 0.76]),
+            normalize3([0.65, 0.0, 0.76]),
+            normalize3([0.0, 0.65, 0.76]),
+            normalize3([-0.65, 0.0, 0.76]),
+        ];
+        for f in 0..4 {
+            let a = corners[f];
+            let b = corners[(f + 1) % 4];
+            let n = face_norms[f];
+            let base = (verts.len() / 9) as u16;
+            for p in [a, b, apex] {
+                verts.extend_from_slice(&[p.0, p.1, p.2, n[0], n[1], n[2], col[0], col[1], col[2]]);
+            }
+            idx.extend_from_slice(&[base, base + 1, base + 2]);
+        }
+    }
+    (verts, idx)
+}
+
+/// Simulates exact 120×68 bright-pass + 4-pass separable 5-tap Gaussian blur (`Q0 -> Q1 -> Q0 -> Q1 -> Q0`).
+fn g11_simulate_bloom_q0() -> Vec<[f32; 3]> {
+    let w = FG_Q_W as usize;
+    let h = FG_Q_H as usize;
+    let mut a = vec![[0.0f32; 3]; w * h];
+    let mut b = vec![[0.0f32; 3]; w * h];
+    // Bright beacon occupies exact 120x68 rect x in [6..48), y in [38..62)
+    let br = FG_BRIGHT.map(|c| quantize_u8(((c - 0.55).max(0.0) * 1.8).clamp(0.0, 1.0)));
+    for y in 38..62 {
+        for x in 6..48 {
+            a[y * w + x] = br;
+        }
+    }
+    // 4-pass separable 5-tap Gaussian blur (weights: 0.25, 0.21, 0.165)
+    let blur_pass = |src: &[[f32; 3]], dst: &mut [[f32; 3]], dx: i32, dy: i32| {
+        let sample = |x: i32, y: i32| src[y.clamp(0, FG_Q_H - 1) as usize * w + x.clamp(0, FG_Q_W - 1) as usize];
+        for y in 0..FG_Q_H {
+            for x in 0..FG_Q_W {
+                let c0 = sample(x, y);
+                let p1 = sample(x + dx, y + dy);
+                let m1 = sample(x - dx, y - dy);
+                let p2 = sample(x + 2 * dx, y + 2 * dy);
+                let m2 = sample(x - 2 * dx, y - 2 * dy);
+                let out =
+                    [0, 1, 2].map(|c| quantize_u8(c0[c] * 0.25 + (p1[c] + m1[c]) * 0.21 + (p2[c] + m2[c]) * 0.165));
+                dst[y as usize * w + x as usize] = out;
+            }
+        }
+    };
+    blur_pass(&a, &mut b, 1, 0);
+    blur_pass(&b, &mut a, 0, 1);
+    blur_pass(&a, &mut b, 2, 0);
+    blur_pass(&b, &mut a, 0, 2);
+    a
+}
+
+fn sample_bilinear_q(buf: &[[f32; 3]], u: f32, v: f32) -> [f32; 3] {
+    let fx = (u * FG_Q_W as f32 - 0.5).clamp(0.0, (FG_Q_W - 1) as f32);
+    let fy = (v * FG_Q_H as f32 - 0.5).clamp(0.0, (FG_Q_H - 1) as f32);
+    let x0 = fx.floor() as usize;
+    let y0 = fy.floor() as usize;
+    let x1 = (x0 + 1).min(FG_Q_W as usize - 1);
+    let y1 = (y0 + 1).min(FG_Q_H as usize - 1);
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+    let w = FG_Q_W as usize;
+    let c00 = buf[y0 * w + x0];
+    let c10 = buf[y0 * w + x1];
+    let c01 = buf[y1 * w + x0];
+    let c11 = buf[y1 * w + x1];
+    [0, 1, 2].map(|c| mix(mix(c00[c], c10[c], tx), mix(c01[c], c11[c], tx), ty))
+}
+
+pub fn g11_multipass_probes() -> Vec<Probe> {
+    let tol = FullTestId::FboMultipassChain.spec().tolerance;
+    let q0 = g11_simulate_bloom_q0();
+    let sky = [FG_SKY[0] as f32 / 255.0, FG_SKY[1] as f32 / 255.0, FG_SKY[2] as f32 / 255.0];
+    // 16 probe coordinates specified in 480×272 space (well inside flat regions), mapped to 640×480
+    let main_pts: [(f32, f32); 16] = [
+        (60.0, 224.0),  // bright beacon, ungraded
+        (100.0, 224.0), // bright beacon, ungraded
+        (156.0, 178.0), // bright beacon, graded
+        (216.0, 224.0), // bloom halo right of beacon, ungraded
+        (216.0, 178.0), // bloom halo right of beacon, graded
+        (80.0, 136.0),  // bloom halo below beacon, ungraded
+        (70.0, 50.0),   // near slab (occludes overlay), ungraded
+        (70.0, 96.0),   // near slab (occludes overlay), ungraded
+        (168.0, 96.0),  // near slab (occludes overlay), graded
+        (400.0, 50.0),  // far slab (passes overlay), ungraded
+        (400.0, 96.0),  // far slab (passes overlay), ungraded
+        (312.0, 96.0),  // far slab (passes overlay), graded
+        (240.0, 48.0),  // center sky + overlay, ungraded
+        (240.0, 96.0),  // center sky + overlay, graded
+        (240.0, 152.0), // center sky + faint bloom, graded
+        (440.0, 12.0),  // pure ungraded sky
+    ];
+    main_pts
+        .into_iter()
+        .map(|(mx, my)| {
+            let px = ((mx / FG_MAIN_W as f32) * W as f32).floor() as i32;
+            let py = ((my / FG_MAIN_H as f32) * H as f32).floor() as i32;
+            let u = (px as f32 + 0.5) / W as f32;
+            let v = (py as f32 + 0.5) / H as f32;
+            let fx = u * FG_MAIN_W as f32;
+            let fy = v * FG_MAIN_H as f32;
+
+            let in_bright = (24.0..192.0).contains(&fx) && (152.0..248.0).contains(&fy);
+            let in_near = (24.0..216.0).contains(&fx) && (24.0..120.0).contains(&fy);
+            let in_far = (264.0..456.0).contains(&fx) && (24.0..120.0).contains(&fy);
+            let main_p1 = if in_bright {
+                FG_BRIGHT.map(quantize_u8)
+            } else if in_near {
+                FG_NEAR_SLAB.map(quantize_u8)
+            } else if in_far {
+                FG_FAR_SLAB.map(quantize_u8)
+            } else {
+                sky
+            };
+            // Pass 2 + Pass 8 (Keep-Load additive bloom upsample)
+            let bloom = sample_bilinear_q(&q0, u, v);
+            let half_p8 = [0, 1, 2].map(|c| quantize_u8(main_p1[c] + bloom[c] * 0.45));
+            // Pass 9 (Keep-Load depth-tested overlay at depth 0.50 on y in [24..120])
+            let overlay_hits = (24.0..120.0).contains(&fy) && !in_near;
+            let main_p9 = if overlay_hits {
+                [0, 1, 2].map(|c| quantize_u8(FG_OVERLAY[c] * FG_OVERLAY[3] + main_p1[c] * (1.0 - FG_OVERLAY[3])))
+            } else {
+                main_p1
+            };
+            // Pass 10 (Composite main + half -> post)
+            let post_p10 = [0, 1, 2].map(|c| quantize_u8(main_p9[c] * 0.72 + half_p8[c] * 0.38));
+            // Pass 11 (Scissored partial sub-rect grade on [120..360, 68..204])
+            let in_grade = (120.0..360.0).contains(&fx) && (68.0..204.0).contains(&fy);
+            let post_p11 = if in_grade {
+                [0, 1, 2].map(|c| quantize_u8(FG_GRADE[c] * FG_GRADE[3] + post_p10[c] * (1.0 - FG_GRADE[3])))
+            } else {
+                post_p10
+            };
+            Probe::color(px, py, to_u8_rgb(post_p11), tol)
+        })
+        .collect()
+}
+
+/// G11.2 `stream_dynamic_draw`: 28-byte compact interleaved vertex (SNORM8 normal + UNORM8 color).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct CompactVert {
+    pub pos: [f32; 3],
+    pub norm: [i8; 4],
+    pub uv: [f32; 2],
+    pub color: [u8; 4],
+}
+
+pub const STREAM_COLS: usize = 8;
+pub const STREAM_ROWS: usize = 4;
+pub const STREAM_DRAWS: usize = STREAM_COLS * STREAM_ROWS; // 32 draws
+pub const STREAM_GRID_X: usize = 8;
+pub const STREAM_GRID_Y: usize = 4;
+pub const STREAM_VERTS_PER_DRAW: usize = (STREAM_GRID_X + 1) * (STREAM_GRID_Y + 1); // 45
+pub const STREAM_TRIS_PER_DRAW: usize = STREAM_GRID_X * STREAM_GRID_Y * 2; // 64
+pub const STREAM_IDX_PER_DRAW: usize = STREAM_TRIS_PER_DRAW * 3; // 192
+pub const STREAM_TOTAL_VERTS: usize = STREAM_DRAWS * STREAM_VERTS_PER_DRAW; // 1440
+pub const STREAM_TOTAL_TRIS: usize = STREAM_DRAWS * STREAM_TRIS_PER_DRAW; // 2048
+
+pub fn g11_stream_texel(tex_id: u32, x: u32, y: u32) -> [u8; 4] {
+    let u = (x as f32 + 0.5) / 64.0;
+    let v = (y as f32 + 0.5) / 64.0;
+    let ring = 0.78 + 0.22 * ((u * std::f32::consts::TAU + tex_id as f32).cos() * (v * std::f32::consts::TAU).cos());
+    let base = match tex_id % 4 {
+        0 => [0.92, 0.42, 0.34],
+        1 => [0.36, 0.88, 0.46],
+        2 => [0.34, 0.58, 0.94],
+        _ => [0.90, 0.78, 0.32],
+    };
+    [
+        (base[0] * ring * 255.0).round().clamp(0.0, 255.0) as u8,
+        (base[1] * ring * 255.0).round().clamp(0.0, 255.0) as u8,
+        (base[2] * ring * 255.0).round().clamp(0.0, 255.0) as u8,
+        255,
+    ]
+}
+
+pub fn g11_stream_indices() -> Vec<u16> {
+    let mut idx = Vec::with_capacity(STREAM_DRAWS * STREAM_IDX_PER_DRAW);
+    let stride = (STREAM_GRID_X + 1) as u16;
+    for d in 0..STREAM_DRAWS {
+        let base = (d * STREAM_VERTS_PER_DRAW) as u16;
+        for gy in 0..STREAM_GRID_Y as u16 {
+            for gx in 0..STREAM_GRID_X as u16 {
+                let v0 = base + gy * stride + gx;
+                let v1 = v0 + 1;
+                let v2 = v0 + stride;
+                let v3 = v2 + 1;
+                idx.extend_from_slice(&[v0, v1, v3, v0, v3, v2]);
+            }
+        }
+    }
+    idx
+}
+
+pub fn g11_stream_draw_norm(d: usize) -> [i8; 4] {
+    let col = d % STREAM_COLS;
+    let row = d / STREAM_COLS;
+    let nx = -0.35 + 0.10 * col as f32;
+    let ny = -0.24 + 0.16 * row as f32;
+    let nz = (1.0 - nx * nx - ny * ny).max(0.25).sqrt();
+    let enc = |v: f32| (v * 127.0).round().clamp(-127.0, 127.0) as i8;
+    [enc(nx), enc(ny), enc(nz), 0]
+}
+
+pub fn g11_stream_draw_vcol(d: usize) -> [u8; 4] {
+    let di = d as u32;
+    [
+        (155.0 + 90.0 * hash(di * 17 + 1)) as u8,
+        (155.0 + 90.0 * hash(di * 29 + 2)) as u8,
+        (155.0 + 90.0 * hash(di * 43 + 3)) as u8,
+        255,
+    ]
+}
+
+/// Regenerates all 1,440 compact vertices for a pass with deterministic `phase` perturbation.
+pub fn g11_stream_fill_verts(phase: f32, out: &mut Vec<CompactVert>) {
+    out.clear();
+    out.reserve(STREAM_TOTAL_VERTS);
+    for d in 0..STREAM_DRAWS {
+        let norm = g11_stream_draw_norm(d);
+        let color = g11_stream_draw_vcol(d);
+        let df = d as f32;
+        for gy in 0..=STREAM_GRID_Y {
+            let v = gy as f32 / STREAM_GRID_Y as f32;
+            let ly = (v * 2.0 - 1.0) * 0.90;
+            for gx in 0..=STREAM_GRID_X {
+                let u = gx as f32 / STREAM_GRID_X as f32;
+                let lx = (u * 2.0 - 1.0) * 0.90;
+                let wave = if phase == 0.0 { 0.0 } else { 0.05 * (phase + df * 0.37 + u * 4.0 + v * 2.0).sin() };
+                out.push(CompactVert {
+                    pos: [lx + wave, ly + wave * 0.7, 0.1 * ((u - 0.5).abs() + (v - 0.5).abs())],
+                    norm,
+                    uv: [u, v],
+                    color,
+                });
+            }
+        }
+    }
+}
+
+/// Per-draw `(transform, light_skin[4])` uniform payload for draw `d in 0..32`.
+pub fn g11_stream_draw_uniforms(d: usize, phase: f32) -> ([f32; 4], [[f32; 4]; 4]) {
+    let col = d % STREAM_COLS;
+    let row = d / STREAM_COLS;
+    let df = d as f32;
+    let cx = -1.0 + (col as f32 + 0.5) * (2.0 / STREAM_COLS as f32);
+    let cy = -1.0 + (row as f32 + 0.5) * (2.0 / STREAM_ROWS as f32);
+    let transform = [1.0 / STREAM_COLS as f32, 1.0 / STREAM_ROWS as f32, cx, cy];
+    let l0 = [0.35 * (df * 0.5).sin(), 0.35 * (df * 0.3).cos(), 0.90, 0.32];
+    let l1 = [
+        0.74 + 0.24 * hash(d as u32 * 53 + 7),
+        0.74 + 0.24 * hash(d as u32 * 67 + 11),
+        0.74 + 0.24 * hash(d as u32 * 79 + 13),
+        phase,
+    ];
+    let l2 = [0.02 * (phase + df * 0.2).sin(), 0.02 * (phase + df * 0.2).cos(), 0.0, 1.0];
+    let l3 = [0.16, 0.20, 0.26, 1.0];
+    (transform, [l0, l1, l2, l3])
+}
+
+pub fn g11_stream_draw_probes() -> Vec<Probe> {
+    let tol = FullTestId::StreamDynamicDraw.spec().tolerance;
+    let sample_draws = [0, 2, 5, 7, 8, 10, 13, 15, 16, 18, 21, 23, 24, 26, 29, 31];
+    sample_draws
+        .into_iter()
+        .map(|d| {
+            let col = d % STREAM_COLS;
+            let row = d / STREAM_COLS;
+            let px = (col * 80 + 40) as i32;
+            let py = (row * 120 + 60) as i32;
+            let norm_i8 = g11_stream_draw_norm(d);
+            let n = normalize3([norm_i8[0] as f32 / 127.0, norm_i8[1] as f32 / 127.0, norm_i8[2] as f32 / 127.0]);
+            let (_, ls) = g11_stream_draw_uniforms(d, 0.0);
+            let l = normalize3([ls[0][0], ls[0][1], ls[0][2]]);
+            let diff = dot3(n, l).max(0.0);
+            let lit = ls[0][3] + (1.0 - ls[0][3]) * diff;
+            let tex = g11_stream_texel((d % 4) as u32, 32, 32);
+            let vcol = g11_stream_draw_vcol(d);
+            let spec = diff.powf(8.0);
+            let rgb = [0, 1, 2].map(|c| {
+                clamp01((tex[c] as f32 / 255.0) * (vcol[c] as f32 / 255.0) * ls[1][c] * lit + ls[3][c] * spec)
+            });
+            Probe::color(px, py, to_u8_rgb(rgb), tol)
+        })
+        .collect()
+}
+
+/// G11.3 `shader_ubershader`: 16 tiles × 384 triangles (6,144 tris/pass), 4 runtime feature bitmasks.
+pub const UBER_TILES: usize = 16;
+pub const UBER_GRID_X: usize = 16;
+pub const UBER_GRID_Y: usize = 12;
+pub const UBER_TRIS_PER_TILE: usize = UBER_GRID_X * UBER_GRID_Y * 2; // 384
+pub const UBER_FLAGS: [i32; 4] = [0x1F, 0x17, 0x0F, 0x1B];
+
+pub const UBER_LIGHT_POS: [[f32; 4]; 3] = [[1.4, 1.2, 2.2, 0.0], [-1.5, 0.8, 1.8, 0.0], [0.2, -1.6, 2.0, 0.0]];
+pub const UBER_LIGHT_COL: [[f32; 4]; 3] = [[0.95, 0.82, 0.68, 0.0], [0.45, 0.72, 0.96, 0.0], [0.78, 0.46, 0.84, 0.0]];
+
+pub struct UberMesh {
+    pub pos: Vec<f32>,
+    pub nrm: Vec<f32>,
+    pub uv: Vec<f32>,
+    pub bone_idx: Vec<f32>,
+    pub bone_w: Vec<f32>,
+    pub indices: Vec<u16>,
+}
+
+/// Builds one 16×12 subdivided 3D dome mesh (221 verts, 384 tris, 1,152 indices) shared by all 16 tiles.
+pub fn g11_uber_mesh() -> UberMesh {
+    let vx = UBER_GRID_X + 1;
+    let vy = UBER_GRID_Y + 1;
+    let nverts = vx * vy;
+    let mut pos = Vec::with_capacity(nverts * 3);
+    let mut nrm = Vec::with_capacity(nverts * 3);
+    let mut uv = Vec::with_capacity(nverts * 2);
+    let mut bone_idx = Vec::with_capacity(nverts * 4);
+    let mut bone_w = Vec::with_capacity(nverts * 4);
+
+    for iy in 0..vy {
+        let v = iy as f32 / UBER_GRID_Y as f32;
+        let ly = (v * 2.0 - 1.0) * 0.92;
+        for ix in 0..vx {
+            let u = ix as f32 / UBER_GRID_X as f32;
+            let lx = (u * 2.0 - 1.0) * 0.92;
+            let z = 0.14 * (lx * lx + ly * ly);
+            pos.extend_from_slice(&[lx, ly, z]);
+            // Exact normal at center (lx=0, ly=0) is (0, 0, 1)
+            let n = normalize3([-0.28 * lx, -0.28 * ly, 1.0]);
+            nrm.extend_from_slice(&n);
+            uv.extend_from_slice(&[u, v]);
+            // 4 bones chosen smoothly from (ix, iy); center (8, 6) uses bones [8, 9, 7, 4]
+            let b0 = ((ix / 2 + iy / 2) % 16) as f32;
+            let b1 = ((b0 as usize + 1) % 16) as f32;
+            let b2 = ((b0 as usize + 15) % 16) as f32;
+            let b3 = ((b0 as usize + 4) % 16) as f32;
+            bone_idx.extend_from_slice(&[b0, b1, b2, b3]);
+            bone_w.extend_from_slice(&[0.50, 0.25, 0.15, 0.10]);
+        }
+    }
+
+    let mut indices = Vec::with_capacity(UBER_TRIS_PER_TILE * 3);
+    for iy in 0..UBER_GRID_Y as u16 {
+        for ix in 0..UBER_GRID_X as u16 {
+            let v0 = iy * vx as u16 + ix;
+            let v1 = v0 + 1;
+            let v2 = v0 + vx as u16;
+            let v3 = v2 + 1;
+            indices.extend_from_slice(&[v0, v1, v3, v0, v3, v2]);
+        }
+    }
+    UberMesh { pos, nrm, uv, bone_idx, bone_w, indices }
+}
+
+/// 16 deterministic bone matrices (3D rotations + Z translation; XY translation is 0 at `phase == 0.0`).
+pub fn g11_uber_bones(phase: f32) -> [Mat4; 16] {
+    let mut out = [mat4_identity(); 16];
+    for (b, slot) in out.iter_mut().enumerate() {
+        let bf = b as f32;
+        let ry = (bf - 7.5) * 0.045 + phase * 0.25;
+        let rx = ((b % 4) as f32 - 1.5) * 0.040 + phase * 0.15;
+        let (sy, cy) = (ry.sin(), ry.cos());
+        let (sx, cx) = (rx.sin(), rx.cos());
+        let tx = if phase == 0.0 { 0.0 } else { 0.025 * (phase + bf * 0.4).sin() };
+        let ty = if phase == 0.0 { 0.0 } else { 0.025 * (phase + bf * 0.7).cos() };
+        let tz = -0.30 + bf * 0.035;
+        // R = Ry * Rx (column-major)
+        *slot = [cy, 0.0, -sy, 0.0, sy * sx, cx, cy * sx, 0.0, sy * cx, -sx, cy * cx, 0.0, tx, ty, tz, 1.0];
+    }
+    out
+}
+
+pub fn g11_uber_albedo_texel(x: u32, y: u32) -> [u8; 4] {
+    let u = (x as f32 + 0.5) / 64.0;
+    let v = (y as f32 + 0.5) / 64.0;
+    let r = 0.56 + 0.28 * (u * std::f32::consts::TAU).cos();
+    let g = 0.52 + 0.26 * (v * std::f32::consts::TAU).cos();
+    let b = 0.58 + 0.24 * ((u + v) * std::f32::consts::TAU).sin();
+    let rgb = to_u8_rgb([r, g, b]);
+    [rgb[0], rgb[1], rgb[2], 255]
+}
+
+pub fn g11_uber_detail_texel(x: u32, y: u32) -> [u8; 4] {
+    let u = (x as f32 + 0.5) / 64.0;
+    let v = (y as f32 + 0.5) / 64.0;
+    let wave = 0.5 + 0.5 * (u * 12.566371).cos() * (v * 12.566371).cos();
+    let rgb = to_u8_rgb([0.55 + 0.35 * wave, 0.62 + 0.28 * (1.0 - wave), 0.50 + 0.38 * wave]);
+    [rgb[0], rgb[1], rgb[2], 255]
+}
+
+/// Evaluates the exact ubershader VS + FS math at tile center (`ix=8, iy=6`, `phase=0.0`).
+pub fn g11_ubershader_tile_color(tile: usize) -> [u8; 3] {
+    let col = tile % 4;
+    let row = tile / 4;
+    let flags = UBER_FLAGS[(col + row) % 4];
+    let bones = g11_uber_bones(0.0);
+
+    // Center vertex (ix=8, iy=6): pos=(0,0,0), nrm=(0,0,1), uv=(0.5,0.5), b0=(4+3)%16=7 -> [7, 8, 6, 11]
+    let b0 = (UBER_GRID_X / 4 + UBER_GRID_Y / 4) % 16; // 7
+    let bs = [b0, (b0 + 1) % 16, (b0 + 15) % 16, (b0 + 4) % 16];
+    let ws = [0.50f32, 0.25, 0.15, 0.10];
+
+    let mut skin = [0.0f32; 16];
+    for k in 0..4 {
+        for i in 0..16 {
+            skin[i] += bones[bs[k]][i] * ws[k];
+        }
+    }
+    let sp = if (flags & 1) != 0 { mat4_mul_vec4(&skin, [0.0, 0.0, 0.0, 1.0]) } else { [0.0, 0.0, 0.0, 1.0] };
+    let sn = if (flags & 1) != 0 {
+        // mat3(skin) * (0, 0, 1) = column 2 of skin
+        normalize3([skin[8], skin[9], skin[10]])
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+
+    // World pos & eye distance
+    let wpos = [sp[0] + (col as f32 - 1.5) * 0.25, sp[1] + (row as f32 - 1.5) * 0.25, sp[2]];
+    let eye = [0.0f32, 0.2, 2.5];
+    let to_eye = [eye[0] - wpos[0], eye[1] - wpos[1], eye[2] - wpos[2]];
+    let view_dist = (to_eye[0] * to_eye[0] + to_eye[1] * to_eye[1] + to_eye[2] * to_eye[2]).sqrt();
+    let fog_f = (-view_dist * 0.28).exp().clamp(0.0, 1.0);
+    let view_dir = normalize3(to_eye);
+
+    // Per-vertex diffuse hint from lights 0 & 1
+    let l0_v =
+        normalize3([UBER_LIGHT_POS[0][0] - wpos[0], UBER_LIGHT_POS[0][1] - wpos[1], UBER_LIGHT_POS[0][2] - wpos[2]]);
+    let l1_v =
+        normalize3([UBER_LIGHT_POS[1][0] - wpos[0], UBER_LIGHT_POS[1][1] - wpos[1], UBER_LIGHT_POS[1][2] - wpos[2]]);
+    let l2_v =
+        normalize3([UBER_LIGHT_POS[2][0] - wpos[0], UBER_LIGHT_POS[2][1] - wpos[1], UBER_LIGHT_POS[2][2] - wpos[2]]);
+    let vtx_d0 = dot3(sn, l0_v).max(0.0);
+    let vtx_d1 = dot3(sn, l1_v).max(0.0);
+    let tile_tint = 0.85 + 0.02 * (tile as f32);
+
+    // Fragment shader
+    let a_px = g11_uber_albedo_texel(32, 32);
+    let d_px = g11_uber_detail_texel(32, 32);
+    let albedo = [0, 1, 2].map(|c| (a_px[c] as f32 / 255.0) * (0.72 + 0.28 * (d_px[c] as f32 / 255.0)));
+
+    let mut diff_acc = [0.14 * albedo[0], 0.14 * albedo[1], 0.14 * albedo[2]];
+    let mut spec_acc = [0.0f32; 3];
+    if (flags & 2) != 0 {
+        let ldirs = [l0_v, l1_v, l2_v];
+        for li in 0..3 {
+            let ndl = dot3(sn, ldirs[li]).max(0.0);
+            let lc = UBER_LIGHT_COL[li];
+            for c in 0..3 {
+                diff_acc[c] += albedo[c] * lc[c] * ndl * 0.42;
+            }
+            if (flags & 4) != 0 {
+                let hv =
+                    normalize3([ldirs[li][0] + view_dir[0], ldirs[li][1] + view_dir[1], ldirs[li][2] + view_dir[2]]);
+                let ndh = dot3(sn, hv).max(0.0);
+                let lobe = ndh.powf(16.0) * 0.38 + ndh.powf(64.0) * 0.28;
+                for c in 0..3 {
+                    spec_acc[c] += lc[c] * lobe;
+                }
+            }
+        }
+    }
+    let rim_v = if (flags & 4) != 0 {
+        let f = (1.0 - dot3(sn, view_dir).max(0.0)).powf(3.0);
+        [f * 0.35, f * 0.55, f * 0.85]
+    } else {
+        [0.0; 3]
+    };
+
+    let mut col_rgb =
+        [0, 1, 2].map(|c| (diff_acc[c] * (0.85 + 0.10 * vtx_d0 + 0.05 * vtx_d1) + spec_acc[c] + rim_v[c]) * tile_tint);
+
+    if (flags & 8) != 0 {
+        let fog_col = [0.22f32, 0.34, 0.48];
+        for c in 0..3 {
+            col_rgb[c] = mix(fog_col[c], col_rgb[c], fog_f);
+        }
+    }
+
+    if (flags & 16) != 0 {
+        // 3×3 color grading matrix + Filmic tone curve
+        let g = [
+            1.08 * col_rgb[0] + 0.04 * col_rgb[1] - 0.04 * col_rgb[2],
+            -0.03 * col_rgb[0] + 1.05 * col_rgb[1] + 0.02 * col_rgb[2],
+            0.02 * col_rgb[0] - 0.03 * col_rgb[1] + 1.06 * col_rgb[2],
+        ];
+        for c in 0..3 {
+            let x = g[c].max(0.0);
+            col_rgb[c] = ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0);
+        }
+    } else {
+        for v in &mut col_rgb {
+            *v = v.clamp(0.0, 1.0);
+        }
+    }
+
+    to_u8_rgb(col_rgb)
+}
+
+pub fn g11_ubershader_probes() -> Vec<Probe> {
+    let tol = FullTestId::ShaderUbershader.spec().tolerance;
+    grid_4x4_centers()
+        .into_iter()
+        .enumerate()
+        .map(|(tile, (x, y))| Probe::color(x, y, g11_ubershader_tile_color(tile), tol))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1975,7 +2779,7 @@ mod tests {
     }
 
     #[test]
-    fn all_27_probe_sets_are_in_bounds_and_match_spec_counts() {
+    fn all_33_probe_sets_are_in_bounds_and_match_spec_counts() {
         let check_bounds = |probes: &[Probe], expected_min: usize, name: &str| {
             assert!(probes.len() >= expected_min, "{name}: {} < {expected_min}", probes.len());
             for p in probes {
@@ -2010,6 +2814,59 @@ mod tests {
         check_bounds(&g8_keep_load_probes(), 16, "g8_keep");
         check_bounds(&g9_instancing_probes(), 12, "g9_inst");
         check_bounds(&g9_indexed_restart_probes(), 12, "g9_restart");
+        check_bounds(&g10_fbfetch_probes(), 16, "g10_fbfetch");
+        check_bounds(&g10_copy_subrect_probes(), 18, "g10_copy");
+        check_bounds(&g10_blend_ext_probes(), 16, "g10_blend_ext");
+        check_bounds(&g11_multipass_probes(), 16, "g11_multipass");
+        check_bounds(&g11_stream_draw_probes(), 16, "g11_stream");
+        check_bounds(&g11_ubershader_probes(), 16, "g11_uber");
+    }
+
+    #[test]
+    fn g10_and_g11_geometry_and_fallback_invariants() {
+        // CompactVert must be exact 28 bytes
+        assert_eq!(std::mem::size_of::<CompactVert>(), 28);
+        assert_eq!(g11_stream_indices().len() / 3, STREAM_TOTAL_TRIS);
+        let mut verts = Vec::new();
+        g11_stream_fill_verts(0.0, &mut verts);
+        assert_eq!(verts.len(), STREAM_TOTAL_VERTS);
+
+        // Ubershader mesh has 384 tris/tile (6,144 tris across 16 tiles)
+        let um = g11_uber_mesh();
+        assert_eq!(um.indices.len() / 3, 384);
+        assert_eq!(um.indices.len() / 3 * UBER_TILES, 6144);
+
+        // All 12 COPY_OPS stay strictly within 640x480 bounds
+        for (i, op) in COPY_OPS.iter().enumerate() {
+            assert!(op.sx >= 0 && op.sy >= 0 && op.dx >= 0 && op.dy >= 0, "op {i} negative");
+            assert!(op.sx + op.w <= W && op.sy + op.h <= H, "op {i} src out of bounds");
+            assert!(op.dx + op.w <= W && op.dy + op.h <= H, "op {i} dst out of bounds");
+        }
+        // Backward trace must hit untouched COPY_BG at (605, 445)
+        assert_eq!(g10_copy_subrect_pixel(605, 445), [COPY_BG[0], COPY_BG[1], COPY_BG[2]]);
+
+        // Dual-source 1-draw fast path and 2-draw fallback must match within <= 2 LSB (tol = 5)
+        for p in g10_blend_ext_probes() {
+            let fast = g10_blend_ext_color(p.x, p.y, false);
+            let slow = g10_blend_ext_color(p.x, p.y, true);
+            for c in 0..3 {
+                assert!(
+                    (fast[c] as i32 - slow[c] as i32).abs() <= 2,
+                    "blend_ext ({},{}) fast={fast:?} slow={slow:?}",
+                    p.x,
+                    p.y
+                );
+            }
+        }
+        // Ubershader's 4 feature bitmask modes must produce distinct colors
+        let c0 = g11_ubershader_tile_color(0); // 0x1F
+        let c1 = g11_ubershader_tile_color(1); // 0x17
+        let c2 = g11_ubershader_tile_color(2); // 0x0F
+        let c3 = g11_ubershader_tile_color(3); // 0x1B
+        assert_ne!(c0, c1);
+        assert_ne!(c0, c2);
+        assert_ne!(c0, c3);
+        assert_ne!(c1, c2);
     }
 
     #[test]

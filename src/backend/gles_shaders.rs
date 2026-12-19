@@ -229,7 +229,7 @@ void main() {
 }
 ";
 
-// ---- Full 21 Shaders ----
+// ---- Full 27 Shaders ----
 
 pub const G1_TRANS_FS: &str = "
 VARY vec2 vUv;
@@ -1297,6 +1297,511 @@ void main() {
     fragOut = vec4(vColor, 1.0);
 }
 ";
+
+// ---- G10: Extension-Accelerated Paths & Real Fallbacks ----
+
+pub const G10_FBFETCH_BASE_FS: &str = "
+VARY vec2 vUv;
+uniform vec4 uParams;
+void main() {
+    float ph = uParams.x;
+    vec3 c = vec3(
+        0.16 + 0.68 * vUv.x,
+        0.18 + 0.64 * vUv.y,
+        0.20 + 0.56 * (0.5 + 0.5 * sin((vUv.x * 2.5 + vUv.y * 1.9 + ph) * 3.14159265))
+    );
+    FRAG = vec4(clamp(c, 0.0, 1.0), 1.0);
+}
+";
+
+pub const G10_FBFETCH_SAMPLE_FS: &str = "
+VARY vec2 vUv;
+uniform sampler2D uPrev;
+uniform vec4 uParams;
+void main() {
+    vec3 dst = TEX(uPrev, vUv).rgb;
+    float ph = uParams.x;
+    float fk = uParams.y;
+    float a = (vUv.x * (1.8 + 0.6 * fk) + vUv.y * (1.1 + 0.4 * fk) + ph + fk * 0.37) * 3.14159265;
+    float b = (vUv.x * (0.9 + 0.5 * fk) - vUv.y * (1.7 + 0.3 * fk) + ph * 0.7 + fk * 0.53) * 3.14159265;
+    vec3 src = vec3(
+        0.22 + 0.46 * (0.5 + 0.5 * sin(a)),
+        0.20 + 0.48 * (0.5 + 0.5 * cos(b)),
+        0.24 + 0.44 * (0.5 + 0.5 * sin(a + b * 0.6 + 1.1))
+    );
+    vec3 res = clamp(dst * dst * 0.65 + src * (1.0 - dst * 0.5), 0.0, 1.0);
+    FRAG = vec4(res, 1.0);
+}
+";
+
+pub fn g10_fbfetch_ext_fs(d: GlDialect, non_coherent: bool) -> String {
+    let ext =
+        if non_coherent { "GL_EXT_shader_framebuffer_fetch_non_coherent" } else { "GL_EXT_shader_framebuffer_fetch" };
+    let body = "
+    float ph = uParams.x;
+    float fk = uParams.y;
+    float a = (vUv.x * (1.8 + 0.6 * fk) + vUv.y * (1.1 + 0.4 * fk) + ph + fk * 0.37) * 3.14159265;
+    float b = (vUv.x * (0.9 + 0.5 * fk) - vUv.y * (1.7 + 0.3 * fk) + ph * 0.7 + fk * 0.53) * 3.14159265;
+    vec3 src = vec3(
+        0.22 + 0.46 * (0.5 + 0.5 * sin(a)),
+        0.20 + 0.48 * (0.5 + 0.5 * cos(b)),
+        0.24 + 0.44 * (0.5 + 0.5 * sin(a + b * 0.6 + 1.1))
+    );
+    vec3 res = clamp(dst * dst * 0.65 + src * (1.0 - dst * 0.5), 0.0, 1.0);
+";
+    match d {
+        GlDialect::Es2 => format!(
+            "#version 100\n#extension {ext} : require\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nvarying vec2 vUv;\nuniform vec4 uParams;\nvoid main() {{\n    vec3 dst = gl_LastFragData[0].rgb;{body}    gl_FragColor = vec4(res, 1.0);\n}}\n"
+        ),
+        _ => {
+            let qual = if non_coherent { "layout(noncoherent, location = 0)" } else { "layout(location = 0)" };
+            format!(
+                "#version 300 es\n#extension {ext} : require\nprecision highp float;\nin vec2 vUv;\nuniform vec4 uParams;\n{qual} inout vec4 fragOut;\nvoid main() {{\n    vec3 dst = fragOut.rgb;{body}    fragOut = vec4(res, 1.0);\n}}\n"
+            )
+        }
+    }
+}
+
+pub const G10_COPY_TILE_FS: &str = "
+VARY vec2 vUv;
+uniform vec4 uParams;
+void main() {
+    float ph = uParams.x;
+    vec2 pix = floor(vUv * vec2(640.0, 480.0));
+    vec2 tile = clamp(floor(pix / 80.0), vec2(0.0), vec2(7.0, 5.0));
+    vec2 local = (pix - tile * 80.0 + 0.5) / 80.0;
+    float tid = tile.y * 8.0 + tile.x;
+    float r = 0.18 + 0.52 * (0.5 + 0.5 * sin(tid * 1.73 + 0.40 + ph)) + 0.18 * local.x;
+    float g = 0.18 + 0.52 * (0.5 + 0.5 * sin(tid * 2.41 + 1.90 + ph * 0.7)) + 0.18 * local.y;
+    float b = 0.18 + 0.52 * (0.5 + 0.5 * sin(tid * 3.17 + 3.50)) + 0.16 * (0.5 * local.x + 0.5 * local.y);
+    FRAG = vec4(clamp(vec3(r, g, b), 0.0, 1.0), 1.0);
+}
+";
+
+pub const G10_COPY_QUAD_FS: &str = "
+VARY vec2 vUv;
+uniform sampler2D uSrc;
+void main() {
+    FRAG = TEX(uSrc, vUv);
+}
+";
+
+pub const G10_BLEND_EXT_FS: &str = "
+VARY vec2 vUv;
+uniform vec4 uParams;
+void main() {
+    float ph = uParams.x;
+    float fk = uParams.y;
+    if (uParams.z > 0.5) {
+        vec3 s1 = vec3(
+            0.25 + 0.40 * (0.5 + 0.5 * cos(vUv.x * 4.2 - fk * 0.7 + ph)),
+            0.25 + 0.40 * (0.5 + 0.5 * sin(vUv.y * 4.8 + fk * 0.6)),
+            0.25 + 0.40 * (0.5 + 0.5 * cos((vUv.x + vUv.y) * 3.2 - fk * 0.5))
+        );
+        FRAG = vec4(s1, 1.0);
+    } else {
+        FRAG = vec4(
+            0.14 + 0.18 * (0.5 + 0.5 * sin(vUv.x * 5.0 + fk * 0.9 + ph)),
+            0.12 + 0.16 * (0.5 + 0.5 * cos(vUv.y * 4.5 + fk * 1.1 + ph * 0.7)),
+            0.10 + 0.14 * (0.5 + 0.5 * sin((vUv.x + vUv.y) * 3.8 + fk * 0.7)),
+            0.35 + 0.30 * (0.5 + 0.5 * cos((vUv.x - vUv.y) * 4.0 + fk * 0.8))
+        );
+    }
+}
+";
+
+pub fn g10_blend_ext_dual_fs(d: GlDialect) -> String {
+    let body = "
+    float ph = uParams.x;
+    float fk = uParams.y;
+    vec4 s0 = vec4(
+        0.14 + 0.18 * (0.5 + 0.5 * sin(vUv.x * 5.0 + fk * 0.9 + ph)),
+        0.12 + 0.16 * (0.5 + 0.5 * cos(vUv.y * 4.5 + fk * 1.1 + ph * 0.7)),
+        0.10 + 0.14 * (0.5 + 0.5 * sin((vUv.x + vUv.y) * 3.8 + fk * 0.7)),
+        0.35 + 0.30 * (0.5 + 0.5 * cos((vUv.x - vUv.y) * 4.0 + fk * 0.8))
+    );
+    vec4 s1 = vec4(
+        0.25 + 0.40 * (0.5 + 0.5 * cos(vUv.x * 4.2 - fk * 0.7 + ph)),
+        0.25 + 0.40 * (0.5 + 0.5 * sin(vUv.y * 4.8 + fk * 0.6)),
+        0.25 + 0.40 * (0.5 + 0.5 * cos((vUv.x + vUv.y) * 3.2 - fk * 0.5)),
+        1.0
+    );
+";
+    match d {
+        GlDialect::Es2 => format!(
+            "#version 100\n#extension GL_EXT_blend_func_extended : require\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nvarying vec2 vUv;\nuniform vec4 uParams;\nvoid main() {{{body}    gl_FragColor = s0;\n    gl_SecondaryFragColorEXT = s1;\n}}\n"
+        ),
+        GlDialect::Es3 => format!(
+            "#version 300 es\n#extension GL_EXT_blend_func_extended : require\nprecision highp float;\nin vec2 vUv;\nuniform vec4 uParams;\nlayout(location = 0, index = 0) out vec4 fragOut0;\nlayout(location = 0, index = 1) out vec4 fragOut1;\nvoid main() {{{body}    fragOut0 = s0;\n    fragOut1 = s1;\n}}\n"
+        ),
+        GlDialect::Gl33CompatEs2 | GlDialect::Gl33CompatEs3 => format!(
+            "#version 330 core\nin vec2 vUv;\nuniform vec4 uParams;\nlayout(location = 0, index = 0) out vec4 fragOut0;\nlayout(location = 0, index = 1) out vec4 fragOut1;\nvoid main() {{{body}    fragOut0 = s0;\n    fragOut1 = s1;\n}}\n"
+        ),
+    }
+}
+
+// ---- G11: Real Engine Frame-Graph, Streaming Dynamic Draws & Heavy Ubershader ----
+
+pub const G11_FG_SCENE_VS: &str = "
+ATTR vec3 aPos;
+ATTR vec3 aNrm;
+ATTR vec3 aColor;
+uniform vec4 uParams;
+VARY vec3 vColor;
+void main() {
+    float ph = uParams.x;
+    vec3 n = normalize(aNrm);
+    float lit = 0.30 + 0.70 * max(n.z, 0.0);
+    float jitter = (n.z < 0.99) ? (0.04 * sin(ph + aPos.x * 6.0)) : 0.0;
+    vColor = clamp(aColor * lit + vec3(jitter), 0.0, 1.0);
+    gl_Position = vec4(aPos, 1.0);
+}
+";
+
+pub const G11_FG_SCENE_FS: &str = "
+VARY vec3 vColor;
+void main() {
+    FRAG = vec4(vColor, 1.0);
+}
+";
+
+pub const G11_FG_POST_FS: &str = "
+VARY vec2 vUv;
+uniform sampler2D uT0;
+uniform sampler2D uT1;
+uniform vec4 uParams;
+uniform vec4 uStep;
+void main() {
+    float m = uParams.x;
+    vec2 d = uStep.xy;
+    vec3 outc = vec3(0.0);
+    if (m < 0.5) {
+        vec3 s0 = TEX(uT0, vUv + vec2(-d.x, -d.y)).rgb;
+        vec3 s1 = TEX(uT0, vUv + vec2( d.x, -d.y)).rgb;
+        vec3 s2 = TEX(uT0, vUv + vec2(-d.x,  d.y)).rgb;
+        vec3 s3 = TEX(uT0, vUv + vec2( d.x,  d.y)).rgb;
+        outc = 0.25 * (s0 + s1 + s2 + s3);
+    } else if (m < 1.5) {
+        vec3 s0 = TEX(uT0, vUv + vec2(-d.x, -d.y)).rgb;
+        vec3 s1 = TEX(uT0, vUv + vec2( d.x, -d.y)).rgb;
+        vec3 s2 = TEX(uT0, vUv + vec2(-d.x,  d.y)).rgb;
+        vec3 s3 = TEX(uT0, vUv + vec2( d.x,  d.y)).rgb;
+        vec3 avg = 0.25 * (s0 + s1 + s2 + s3);
+        outc = clamp(max(avg - vec3(0.55), vec3(0.0)) * 1.8, 0.0, 1.0);
+    } else if (m < 2.5) {
+        vec3 c0 = TEX(uT0, vUv).rgb;
+        vec3 p1 = TEX(uT0, vUv + d).rgb;
+        vec3 m1 = TEX(uT0, vUv - d).rgb;
+        vec3 p2 = TEX(uT0, vUv + 2.0 * d).rgb;
+        vec3 m2 = TEX(uT0, vUv - 2.0 * d).rgb;
+        outc = clamp(c0 * 0.25 + (p1 + m1) * 0.21 + (p2 + m2) * 0.165, 0.0, 1.0);
+    } else if (m < 3.5) {
+        outc = TEX(uT0, vUv).rgb * 0.45;
+    } else if (m < 4.5) {
+        vec3 c0 = TEX(uT0, vUv).rgb;
+        vec3 c1 = TEX(uT1, vUv).rgb;
+        outc = clamp(c0 * 0.72 + c1 * 0.38, 0.0, 1.0);
+    } else {
+        outc = TEX(uT0, vUv).rgb;
+    }
+    FRAG = vec4(outc, 1.0);
+}
+";
+
+pub const G11_STREAM_VS: &str = "
+ATTR vec3 aPos;
+ATTR vec4 aNorm;
+ATTR vec2 aUv;
+ATTR vec4 aColor;
+uniform vec4 uTransform;
+uniform vec4 uLightSkin[4];
+VARY vec3 vNorm;
+VARY vec2 vUv;
+VARY vec3 vColor;
+void main() {
+    float act = min(abs(uLightSkin[1].w), 1.0);
+    vec2 p = aPos.xy * uTransform.xy + uTransform.zw + uLightSkin[2].xy * act;
+    vNorm = aNorm.xyz;
+    vUv = aUv;
+    vColor = aColor.rgb;
+    gl_Position = vec4(p, 0.0, 1.0);
+}
+";
+
+pub const G11_STREAM_FS: &str = "
+VARY vec3 vNorm;
+VARY vec2 vUv;
+VARY vec3 vColor;
+uniform vec4 uLightSkin[4];
+uniform sampler2D uTex;
+void main() {
+    vec3 n = normalize(vNorm);
+    vec3 l = normalize(uLightSkin[0].xyz);
+    float diff = max(dot(n, l), 0.0);
+    float lit = uLightSkin[0].w + (1.0 - uLightSkin[0].w) * diff;
+    vec3 tex = TEX(uTex, vUv).rgb;
+    float d2 = diff * diff;
+    float d4 = d2 * d2;
+    float spec = d4 * d4;
+    vec3 col = clamp(tex * vColor * uLightSkin[1].rgb * lit + uLightSkin[3].rgb * spec, 0.0, 1.0);
+    FRAG = vec4(col, 1.0);
+}
+";
+
+pub fn g11_uber_vs(d: GlDialect) -> String {
+    if d.is_es2() {
+        format!(
+            "{}
+ATTR vec3 aPos;
+ATTR vec3 aNrm;
+ATTR vec2 aUv;
+ATTR vec4 aBoneIdx;
+ATTR vec4 aBoneW;
+uniform mat4 uBones[16];
+uniform vec4 uTileRect;
+uniform vec4 uParams;
+uniform vec4 uFlagBits0;
+uniform vec4 uLightPos[3];
+VARY vec4 vWorldPos;
+VARY vec4 vNormFog;
+VARY vec4 vUvDiff;
+VARY vec4 vSpecTint;
+void main() {{
+    vec4 sp = vec4(aPos, 1.0);
+    vec3 sn = normalize(aNrm);
+    if (uFlagBits0.x > 0.5) {{
+        int b0 = int(aBoneIdx.x);
+        int b1 = int(aBoneIdx.y);
+        int b2 = int(aBoneIdx.z);
+        int b3 = int(aBoneIdx.w);
+        mat4 skin = uBones[b0] * aBoneW.x
+                  + uBones[b1] * aBoneW.y
+                  + uBones[b2] * aBoneW.z
+                  + uBones[b3] * aBoneW.w;
+        sp = skin * vec4(aPos, 1.0);
+        mat3 sm3 = mat3(skin[0].xyz, skin[1].xyz, skin[2].xyz);
+        sn = normalize(sm3 * aNrm);
+    }}
+    vec3 wpos = vec3(sp.x + uTileRect.x * 0.5, sp.y + uTileRect.y * 0.5, sp.z);
+    vec3 eye = vec3(0.0, 0.2, 2.5);
+    vec3 toEye = eye - wpos;
+    float viewDist = length(toEye);
+    float fogF = clamp(exp(-viewDist * uParams.z), 0.0, 1.0);
+    vec3 viewDir = normalize(toEye);
+    vec3 l0 = normalize(uLightPos[0].xyz - wpos);
+    vec3 l1 = normalize(uLightPos[1].xyz - wpos);
+    float d0 = max(dot(sn, l0), 0.0);
+    float d1 = max(dot(sn, l1), 0.0);
+    vec3 hv0 = normalize(l0 + viewDir);
+    vWorldPos = vec4(wpos, viewDist);
+    vNormFog = vec4(sn, fogF);
+    vUvDiff = vec4(aUv, d0, d1);
+    vSpecTint = vec4(hv0, uParams.w);
+    gl_Position = vec4(uTileRect.xy + sp.xy * uTileRect.zw, clamp(-sp.z * 0.5, -0.9, 0.9), 1.0);
+}}
+",
+            vs_header(d)
+        )
+    } else {
+        format!(
+            "{}
+in vec3 aPos;
+in vec3 aNrm;
+in vec2 aUv;
+in vec4 aBoneIdx;
+in vec4 aBoneW;
+uniform mat4 uBones[16];
+uniform vec4 uTileRect;
+uniform vec4 uParams;
+uniform int uFlags;
+uniform vec4 uLightPos[3];
+out vec4 vWorldPos;
+out vec4 vNormFog;
+out vec4 vUvDiff;
+out vec4 vSpecTint;
+void main() {{
+    vec4 sp = vec4(aPos, 1.0);
+    vec3 sn = normalize(aNrm);
+    if ((uFlags & 1) != 0) {{
+        int b0 = int(aBoneIdx.x);
+        int b1 = int(aBoneIdx.y);
+        int b2 = int(aBoneIdx.z);
+        int b3 = int(aBoneIdx.w);
+        mat4 skin = uBones[b0] * aBoneW.x
+                  + uBones[b1] * aBoneW.y
+                  + uBones[b2] * aBoneW.z
+                  + uBones[b3] * aBoneW.w;
+        sp = skin * vec4(aPos, 1.0);
+        sn = normalize(mat3(skin) * aNrm);
+    }}
+    vec3 wpos = vec3(sp.x + uTileRect.x * 0.5, sp.y + uTileRect.y * 0.5, sp.z);
+    vec3 eye = vec3(0.0, 0.2, 2.5);
+    vec3 toEye = eye - wpos;
+    float viewDist = length(toEye);
+    float fogF = clamp(exp(-viewDist * uParams.z), 0.0, 1.0);
+    vec3 viewDir = normalize(toEye);
+    vec3 l0 = normalize(uLightPos[0].xyz - wpos);
+    vec3 l1 = normalize(uLightPos[1].xyz - wpos);
+    float d0 = max(dot(sn, l0), 0.0);
+    float d1 = max(dot(sn, l1), 0.0);
+    vec3 hv0 = normalize(l0 + viewDir);
+    vWorldPos = vec4(wpos, viewDist);
+    vNormFog = vec4(sn, fogF);
+    vUvDiff = vec4(aUv, d0, d1);
+    vSpecTint = vec4(hv0, uParams.w);
+    gl_Position = vec4(uTileRect.xy + sp.xy * uTileRect.zw, clamp(-sp.z * 0.5, -0.9, 0.9), 1.0);
+}}
+",
+            vs_es3_raw_header(d)
+        )
+    }
+}
+
+pub fn g11_uber_fs(d: GlDialect) -> String {
+    if d.is_es2() {
+        format!(
+            "{}
+VARY vec4 vWorldPos;
+VARY vec4 vNormFog;
+VARY vec4 vUvDiff;
+VARY vec4 vSpecTint;
+uniform vec4 uFlagBits0;
+uniform float uFlagBit4;
+uniform vec4 uLightPos[3];
+uniform vec4 uLightCol[3];
+uniform sampler2D uAlbedo;
+uniform sampler2D uDetail;
+void main() {{
+    vec3 n = normalize(vNormFog.xyz);
+    vec3 wpos = vWorldPos.xyz;
+    vec3 viewDir = normalize(vec3(0.0, 0.2, 2.5) - wpos);
+    vec3 texA = TEX(uAlbedo, vUvDiff.xy).rgb;
+    vec3 texD = TEX(uDetail, vUvDiff.xy).rgb;
+    vec3 albedo = texA * (0.72 + 0.28 * texD);
+
+    vec3 diffAcc = albedo * 0.14;
+    vec3 specAcc = vec3(0.0);
+    if (uFlagBits0.y > 0.5) {{
+        vec3 l0 = normalize(uLightPos[0].xyz - wpos);
+        vec3 l1 = normalize(uLightPos[1].xyz - wpos);
+        vec3 l2 = normalize(uLightPos[2].xyz - wpos);
+        diffAcc += albedo * uLightCol[0].rgb * max(dot(n, l0), 0.0) * 0.42;
+        diffAcc += albedo * uLightCol[1].rgb * max(dot(n, l1), 0.0) * 0.42;
+        diffAcc += albedo * uLightCol[2].rgb * max(dot(n, l2), 0.0) * 0.42;
+        if (uFlagBits0.z > 0.5) {{
+            vec3 h0 = normalize(l0 + viewDir);
+            vec3 h1 = normalize(l1 + viewDir);
+            vec3 h2 = normalize(l2 + viewDir);
+            float nh0 = max(dot(n, h0), 0.0);
+            float nh1 = max(dot(n, h1), 0.0);
+            float nh2 = max(dot(n, h2), 0.0);
+            float p0_2 = nh0 * nh0; float p0_4 = p0_2 * p0_2; float p0_8 = p0_4 * p0_4; float p0_16 = p0_8 * p0_8; float p0_32 = p0_16 * p0_16; float p0_64 = p0_32 * p0_32;
+            float p1_2 = nh1 * nh1; float p1_4 = p1_2 * p1_2; float p1_8 = p1_4 * p1_4; float p1_16 = p1_8 * p1_8; float p1_32 = p1_16 * p1_16; float p1_64 = p1_32 * p1_32;
+            float p2_2 = nh2 * nh2; float p2_4 = p2_2 * p2_2; float p2_8 = p2_4 * p2_4; float p2_16 = p2_8 * p2_8; float p2_32 = p2_16 * p2_16; float p2_64 = p2_32 * p2_32;
+            specAcc += uLightCol[0].rgb * (p0_16 * 0.38 + p0_64 * 0.28);
+            specAcc += uLightCol[1].rgb * (p1_16 * 0.38 + p1_64 * 0.28);
+            specAcc += uLightCol[2].rgb * (p2_16 * 0.38 + p2_64 * 0.28);
+        }}
+    }}
+    vec3 rimV = vec3(0.0);
+    if (uFlagBits0.z > 0.5) {{
+        float r1 = clamp(1.0 - max(dot(n, viewDir), 0.0), 0.0, 1.0);
+        float rf = r1 * r1 * r1;
+        rimV = vec3(rf * 0.35, rf * 0.55, rf * 0.85);
+    }}
+    vec3 col = (diffAcc * (0.85 + 0.10 * vUvDiff.z + 0.05 * vUvDiff.w) + specAcc + rimV) * vSpecTint.w;
+    if (uFlagBits0.w > 0.5) {{
+        col = mix(vec3(0.22, 0.34, 0.48), col, vNormFog.w);
+    }}
+    if (uFlagBit4 > 0.5) {{
+        mat3 grade = mat3(
+            1.08, -0.03,  0.02,
+            0.04,  1.05, -0.03,
+           -0.04,  0.02,  1.06
+        );
+        vec3 g = max(grade * col, vec3(0.0));
+        col = clamp((g * (2.51 * g + 0.03)) / (g * (2.43 * g + 0.59) + 0.14), 0.0, 1.0);
+    }} else {{
+        col = clamp(col, 0.0, 1.0);
+    }}
+    FRAG = vec4(col, 1.0);
+}}
+",
+            fs_header(d)
+        )
+    } else {
+        format!(
+            "{}
+in vec4 vWorldPos;
+in vec4 vNormFog;
+in vec4 vUvDiff;
+in vec4 vSpecTint;
+uniform int uFlags;
+uniform vec4 uLightPos[3];
+uniform vec4 uLightCol[3];
+uniform sampler2D uAlbedo;
+uniform sampler2D uDetail;
+out vec4 fragOut;
+void main() {{
+    vec3 n = normalize(vNormFog.xyz);
+    vec3 wpos = vWorldPos.xyz;
+    vec3 viewDir = normalize(vec3(0.0, 0.2, 2.5) - wpos);
+    vec3 texA = texture(uAlbedo, vUvDiff.xy).rgb;
+    vec3 texD = texture(uDetail, vUvDiff.xy).rgb;
+    vec3 albedo = texA * (0.72 + 0.28 * texD);
+
+    vec3 diffAcc = albedo * 0.14;
+    vec3 specAcc = vec3(0.0);
+    if ((uFlags & 2) != 0) {{
+        vec3 l0 = normalize(uLightPos[0].xyz - wpos);
+        vec3 l1 = normalize(uLightPos[1].xyz - wpos);
+        vec3 l2 = normalize(uLightPos[2].xyz - wpos);
+        diffAcc += albedo * uLightCol[0].rgb * max(dot(n, l0), 0.0) * 0.42;
+        diffAcc += albedo * uLightCol[1].rgb * max(dot(n, l1), 0.0) * 0.42;
+        diffAcc += albedo * uLightCol[2].rgb * max(dot(n, l2), 0.0) * 0.42;
+        if ((uFlags & 4) != 0) {{
+            vec3 h0 = normalize(l0 + viewDir);
+            vec3 h1 = normalize(l1 + viewDir);
+            vec3 h2 = normalize(l2 + viewDir);
+            float nh0 = max(dot(n, h0), 0.0);
+            float nh1 = max(dot(n, h1), 0.0);
+            float nh2 = max(dot(n, h2), 0.0);
+            float p0_2 = nh0 * nh0; float p0_4 = p0_2 * p0_2; float p0_8 = p0_4 * p0_4; float p0_16 = p0_8 * p0_8; float p0_32 = p0_16 * p0_16; float p0_64 = p0_32 * p0_32;
+            float p1_2 = nh1 * nh1; float p1_4 = p1_2 * p1_2; float p1_8 = p1_4 * p1_4; float p1_16 = p1_8 * p1_8; float p1_32 = p1_16 * p1_16; float p1_64 = p1_32 * p1_32;
+            float p2_2 = nh2 * nh2; float p2_4 = p2_2 * p2_2; float p2_8 = p2_4 * p2_4; float p2_16 = p2_8 * p2_8; float p2_32 = p2_16 * p2_16; float p2_64 = p2_32 * p2_32;
+            specAcc += uLightCol[0].rgb * (p0_16 * 0.38 + p0_64 * 0.28);
+            specAcc += uLightCol[1].rgb * (p1_16 * 0.38 + p1_64 * 0.28);
+            specAcc += uLightCol[2].rgb * (p2_16 * 0.38 + p2_64 * 0.28);
+        }}
+    }}
+    vec3 rimV = vec3(0.0);
+    if ((uFlags & 4) != 0) {{
+        float r1 = clamp(1.0 - max(dot(n, viewDir), 0.0), 0.0, 1.0);
+        float rf = r1 * r1 * r1;
+        rimV = vec3(rf * 0.35, rf * 0.55, rf * 0.85);
+    }}
+    vec3 col = (diffAcc * (0.85 + 0.10 * vUvDiff.z + 0.05 * vUvDiff.w) + specAcc + rimV) * vSpecTint.w;
+    if ((uFlags & 8) != 0) {{
+        col = mix(vec3(0.22, 0.34, 0.48), col, vNormFog.w);
+    }}
+    if ((uFlags & 16) != 0) {{
+        mat3 grade = mat3(
+            1.08, -0.03,  0.02,
+            0.04,  1.05, -0.03,
+           -0.04,  0.02,  1.06
+        );
+        vec3 g = max(grade * col, vec3(0.0));
+        col = clamp((g * (2.51 * g + 0.03)) / (g * (2.43 * g + 0.59) + 0.14), 0.0, 1.0);
+    }} else {{
+        col = clamp(col, 0.0, 1.0);
+    }}
+    fragOut = vec4(col, 1.0);
+}}
+",
+            fs_es3_raw_header(d)
+        )
+    }
+}
 
 #[cfg(test)]
 mod tests {

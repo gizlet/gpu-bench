@@ -17,7 +17,7 @@ Press **L1 / R1** in the UI (or pass `--api gles2|gles3|vulkan|all`) to switch A
 - **Zero link-time Vulkan dependency & crash isolation**: `libvulkan.so.1` is loaded only at runtime inside an isolated probe/worker child process. If the loader is missing, `vkCreateInstance` fails, or an ICD crashes/hangs, Vulkan cleanly reports `UNAVAILABLE` with the exact `VkResult`/signal while GLES 2.0 and GLES 3.0 continue working normally.
 - **Hardware-only by default**: Software rasterizers (`llvmpipe`, `Lavapipe`, `softpipe`, `swrast`, `SwiftShader`, `VK_PHYSICAL_DEVICE_TYPE_CPU`) are rejected by default so CPU fallbacks never masquerade as GPU scores. Pass `--allow-software` explicitly for headless CI smoke tests.
 
-## Suites: Basic (6) & Full (9 Groups / 21 Tests)
+## Suites: Basic (6) & Full (11 Groups / 27 Tests)
 
 Every timed test renders into a **4-FBO ring** (`640×480` off-screen) with an in-pass `8×8` feedback chain stamp sampling 3 pseudo-random pixels from the previous ring slot plus a batch-end pixel readback fence. Skipping passes, stalling the pipeline, or ignoring `glFinish` breaks the chain and fails the test. After timing, a clean probe pass checks deterministic CPU-predicted pixels (failing pixels record exact `(x, y)`, expected vs actual RGB, and max Δ).
 
@@ -32,31 +32,37 @@ Every timed test renders into a **4-FBO ring** (`640×480` off-screen) with an i
 | `tex_bw` | Texture bandwidth | Two mipmapped 1024² textures, 4 trilinear samples/pixel | MTexels/s | 10% |
 | `combined_scene` | Combined scene | 3D ground, 64 rocks, 320 additive sparks, HUD (+ native FPS in UI) | FPS | 15% |
 
-### Full Suite (9 groups, 21 coverage + throughput tests)
+### Full Suite (11 groups, 27 coverage + throughput tests)
 
 | Group | Weight | Test Key | ES2 | ES3 | VK 1.0 | Unit | Coverage Focus |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| G1 FP32 Math | 12% | `alu_fp32_trans` | CORE | CORE | CORE | MPix/s | `sin`/`cos`/`atan`/`exp2`/`log2`/`pow`/`inversesqrt`/`smoothstep` |
+| G1 FP32 Math | 9% | `alu_fp32_trans` | CORE | CORE | CORE | MPix/s | `sin`/`cos`/`atan`/`exp2`/`log2`/`pow`/`inversesqrt`/`smoothstep` |
 | | | `alu_fp32_special` | CORE | CORE | CORE | MPix/s | FMA chain, `step`/`sign`/`abs`, safe `normalize`, `mat3`/`mat4` |
-| G2 Branch & Loop | 12% | `cf_branch_div` | CORE | CORE | CORE | MPix/s | 4-level nested `if/else` forcing 2×2 quad divergence |
+| G2 Branch & Loop | 9% | `cf_branch_div` | CORE | CORE | CORE | MPix/s | 4-level nested `if/else` forcing 2×2 quad divergence |
 | | | `cf_loop_dynamic` | REDUCED | CORE | CORE | MPix/s | Dynamic uniform-bounded loop with `break`/`continue` |
-| G3 Funcs, Ternary & PP | 8% | `cf_func_inout` | CORE | CORE | CORE | MPix/s | 4-deep functions, `in`/`out`/`inout`, structs, overloads, local arrays |
+| G3 Funcs, Ternary & PP | 7% | `cf_func_inout` | CORE | CORE | CORE | MPix/s | 4-deep functions, `in`/`out`/`inout`, structs, overloads, local arrays |
 | | | `cf_ternary_select` | CORE | CORE | CORE | MPix/s | Nested `?:`, `lessThan`/`any`/`all`, `&&`/`||` short-circuit isolation |
 | | | `cf_preprocessor` | CORE | CORE | N/A | MPix/s | GLSL preprocessor: empty/object/fn/nested macros, comma args, `F (x)` vs `F(x)`, non-recursive expansion, `defined`, `#if`/`#elif`/`#ifdef`/`#ifndef`/`#undef`, `\` line splice, unknown `#extension : warn`/`: disable` (Vulkan uses precompiled SPIR-V) |
-| G4 Int & Bitwise | 10% | `alu_int_arith` | N/A | CORE | CORE | MPix/s | 32-bit `int`/`uint` `+ - * / %`, signed negatives, VS→FS `flat` int |
+| G4 Int & Bitwise | 8% | `alu_int_arith` | N/A | CORE | CORE | MPix/s | 32-bit `int`/`uint` `+ - * / %`, signed negatives, VS→FS `flat` int |
 | | | `alu_bitwise_pack` | N/A | CORE | CORE | MPix/s | `& \| ^ ~`, signed/unsigned `<< >>`, `floatBitsToUint`/`uintBitsToFloat` |
-| G5 UBO & Skinning | 12% | `mem_ubo_std140` | REDUCED | CORE | CORE | MPix/s | 4 KiB `std140` UBO mixed alignment + VS/FS dynamic indexing |
+| G5 UBO & Skinning | 9% | `mem_ubo_std140` | REDUCED | CORE | CORE | MPix/s | 4 KiB `std140` UBO mixed alignment + VS/FS dynamic indexing |
 | | | `mem_skinning_bones` | REDUCED | CORE | CORE | MTris/s | 64×`mat4` 4-bone vertex skinning (8,000 tris) + depth test |
-| G6 Textures & Mips | 14% | `tex_multi_sampler` | CORE | CORE | CORE | MTexels/s | 8 concurrent `sampler2D` units, `REPEAT`/`CLAMP`/`MIRRORED`, 192×144 NPOT |
+| G6 Textures & Mips | 11% | `tex_multi_sampler` | CORE | CORE | CORE | MTexels/s | 8 concurrent `sampler2D` units, `REPEAT`/`CLAMP`/`MIRRORED`, 192×144 NPOT |
 | | | `tex_formats_swizzle` | N/A | CORE | CORE | MTexels/s | `R8`/`RG8`/`RGBA8`/`SRGB8_ALPHA8`/`RGBA16F` + BGRA/R001 swizzle |
 | | | `tex_mipmap_lod` | REDUCED | CORE | CORE | MTexels/s | `textureLod`/`textureGrad`/`texelFetch`, `sampler2DArray`, `samplerCube` |
-| G7 ROP & Derivatives | 12% | `rop_blend_modes` | REDUCED | CORE | CORE | MPix/s | Separate RGB/A blend factors, `ADD`/`SUB`/`REV_SUB`/`MIN`/`MAX`, `colorMask` |
+| G7 ROP & Derivatives | 10% | `rop_blend_modes` | REDUCED | CORE | CORE | MPix/s | Separate RGB/A blend factors, `ADD`/`SUB`/`REV_SUB`/`MIN`/`MAX`, `colorMask` |
 | | | `rop_stencil_scissor` | CORE | CORE | CORE | MPix/s | Two-sided stencil (`REPLACE`/`INCR`/`INVERT`) + depth + 16 scissors |
 | | | `rop_discard_deriv` | REDUCED | CORE | CORE | MPix/s | Alpha-cutout `discard` Early-Z safety + `dFdx`/`dFdy`/`fwidth` |
-| G8 FBO/MRT/KeepLoad | 12% | `fbo_mrt_blit` | N/A | CORE | CORE | MPix/s | 4-MRT (3×`RGBA8` + `RG16F`) resolve + FBO/Image Blit 2× scale |
+| G8 FBO/MRT/KeepLoad | 9% | `fbo_mrt_blit` | N/A | CORE | CORE | MPix/s | 4-MRT (3×`RGBA8` + `RG16F`) resolve + FBO/Image Blit 2× scale |
 | | | `fbo_keep_load` | CORE | CORE | CORE | MPix/s | TBDR cross-pass `LOAD_OP_LOAD` color+depth preservation |
-| G9 Instancing & Geom | 8% | `geom_instancing_id` | N/A | CORE | CORE | MTris/s | `gl_InstanceID`/`VertexID`, divisor 1 & 2, `FLOAT`/`HALF_FLOAT`/`UNORM8` |
+| G9 Instancing & Geom | 6% | `geom_instancing_id` | N/A | CORE | CORE | MTris/s | `gl_InstanceID`/`VertexID`, divisor 1 & 2, `FLOAT`/`HALF_FLOAT`/`UNORM8` |
 | | | `geom_indexed_restart` | REDUCED | CORE | CORE | MTris/s | 32-bit/16-bit indices, Primitive Restart strip gaps, CW/CCW backface cull |
+| G10 Extensions & Fallbacks | 11% | `ext_fbfetch_blend` | CORE | CORE | CORE | MPix/s | 4-layer nonlinear FB-dependent blend: `EXT_shader_framebuffer_fetch` / 5-subpass `subpassLoad` single-pass, else 2-FBO ping-pong fallback |
+| | | `ext_copy_subrect` | CORE | CORE | CORE | MPix/s | 12 chained non-aligned/overlapping sub-rect copies: `CopyImageSubData` / `vkCmdCopyImage`, else `glBlitFramebuffer` / ES2 quad fallback |
+| | | `rop_blend_extended` | CORE | CORE | CORE | MPix/s | 6-layer 4-quadrant constant-color/alpha & dual-source blend: 1-draw `EXT_blend_func_extended` / `dualSrcBlend`, else 2-draw fallback |
+| G11 Frame-Graph & Streaming | 11% | `fbo_multipass_chain` | CORE | CORE | CORE | MPix/s | 12-pass engine frame-graph: 3D scene → downsample → bright pass → 4-pass Gaussian blur → Keep-Load bloom & depth overlay → scissored grade → upscale |
+| | | `stream_dynamic_draw` | CORE | CORE | CORE | MTris/s | Per-pass 28B compact dynamic VBO streaming (`SNORM8` normals) across 32 indexed draws with 4-texture & uniform churn |
+| | | `shader_ubershader` | REDUCED | CORE | CORE | MPix/s | High-register-pressure ubershader (16 tiles / 6,144 tris) cycling 4 runtime feature bitmasks (4-bone skinning, 3 lights, dual-lobe spec/Fresnel, exp fog, 3×3 grade) |
 
 Each applicable test runs in its own isolated `--worker` child process with a watchdog timeout (`15s` default for Full, `seconds + 15s` for Basic, `SIGKILL` process group on timeout) and classifies outcomes into `PASS`, `FAIL`, `CRASH`, `TIMEOUT`, or `UNSUPPORTED`.
 
@@ -94,7 +100,7 @@ Exit codes: `0` all applicable `PASS`; `1` fatal I/O error; `2` invalid argument
 
 ## Schema v2 Results & Privacy
 
-Results are saved as `<suite>-<api>-<device>-<YYYYMMDD>-<HHMMSS>.json` (`schema: 2`, `bench_version: 2`, backward-compatible with `schema: 1` files in Compare). Results record hardware/driver metadata, coverage counters, per-test metrics, check summaries and crash diagnostics — never serial numbers, MAC/IP addresses, SSIDs, or usernames.
+Results are saved as `<suite>-<api>-<device>-<YYYYMMDD>-<HHMMSS>.json` (`schema: 2`, `bench_version: 3`, backward-compatible with `schema: 1` files in Compare). Results record hardware/driver metadata, coverage counters, per-test metrics, check summaries and crash diagnostics — never serial numbers, MAC/IP addresses, SSIDs, or usernames.
 
 ## Development
 

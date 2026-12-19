@@ -1,12 +1,12 @@
 //! Gizlet GPU Bench · 显卡跑分: a deterministic multi-API (`GLES 2.0`,
 //! `GLES 3.0`, `Vulkan 1.0`) GPU benchmark and instruction-coverage suite
-//! (`Basic` 6 tests + `Full` 9 groups / 21 tests) for Gizlet OS handhelds,
+//! (`Basic` 6 tests + `Full` 11 groups / 27 tests) for Gizlet OS handhelds,
 //! Linux, macOS, Windows and the web.
 //!
 //! ```text
 //! gpu-bench                                          interactive UI (L1/R1 API switch)
 //! gpu-bench --probe-apis [--json] [--allow-software] probe GLES 2.0 / GLES 3.0 / Vulkan 1.0+
-//! gpu-bench --list-tests [--api API] [--suite S]     list Basic (6) / Full (21) tests
+//! gpu-bench --list-tests [--api API] [--suite S]     list Basic (6) / Full (27) tests
 //! gpu-bench --run-all [--api gles2|gles3|vulkan|all] [--suite basic|full]
 //!                     [--seconds S] [--timeout T] [--no-native]
 //!                     [--json PATH | --json-dir DIR] [--allow-software]
@@ -65,7 +65,7 @@ usage:
   gpu-bench --compare A.json B.json | --list | --version
 
 apis:   gles2 (GLES 2.0), gles3 (GLES 3.0), vulkan (Vulkan 1.0 / SPIR-V 1.0), all
-suites: basic (6 tests), full (9 groups / 21 tests)
+suites: basic (6 tests), full (11 groups / 27 tests)
 exit:   0 all applicable PASS, 1 fatal I/O error, 2 bad args / API unavailable,
         3 pixel or chain check FAIL, 4 worker CRASH or TIMEOUT";
 
@@ -419,7 +419,7 @@ fn run_list_tests(api: Option<GraphicsApi>, suite: Option<Suite>) -> i32 {
         }
     }
     if show_full {
-        println!("FULL SUITE (9 groups, {} tests)", FullTestId::ALL.len());
+        println!("FULL SUITE ({} groups, {} tests)", score::FullGroup::ALL.len(), FullTestId::ALL.len());
         if let Some(a) = api {
             println!("{:<22} {:<4} {:<10} {:<10} {:<8} name", "key", "grp", a.label(), "unit", "tol");
             for id in FullTestId::ALL {

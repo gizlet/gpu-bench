@@ -1,6 +1,6 @@
 //! Complete GLES 2.0 / GLES 3.0 / Desktop GL 3.3 off-screen benchmark engine:
 //! 4-FBO anti-cheat ring + same-RenderPass 8×8 feedback chain + all 6 Basic
-//! and 21 Full instruction/pipeline coverage workloads.
+//! and 27 Full instruction/pipeline/extension/frame-graph coverage workloads.
 
 #![allow(clippy::too_many_arguments)]
 
@@ -693,6 +693,12 @@ fn create_workload(ctx: &GlContext, test: BenchTest) -> Result<Box<dyn GlesWorkl
         BenchTest::Full(FullTestId::FboKeepLoad) => Ok(Box::new(G8KeepLoad::new(ctx)?)),
         BenchTest::Full(FullTestId::GeomInstancingId) => Ok(Box::new(G9InstancingId::new(ctx)?)),
         BenchTest::Full(FullTestId::GeomIndexedRestart) => Ok(Box::new(G9IndexedRestart::new(ctx)?)),
+        BenchTest::Full(FullTestId::ExtFbfetchBlend) => Ok(Box::new(G10FbfetchBlend::new(ctx)?)),
+        BenchTest::Full(FullTestId::ExtCopySubrect) => Ok(Box::new(G10CopySubrect::new(ctx)?)),
+        BenchTest::Full(FullTestId::RopBlendExtended) => Ok(Box::new(G10BlendExtended::new(ctx)?)),
+        BenchTest::Full(FullTestId::FboMultipassChain) => Ok(Box::new(G11MultipassChain::new(ctx)?)),
+        BenchTest::Full(FullTestId::StreamDynamicDraw) => Ok(Box::new(G11StreamDynamicDraw::new(ctx)?)),
+        BenchTest::Full(FullTestId::ShaderUbershader) => Ok(Box::new(G11Ubershader::new(ctx)?)),
     }
 }
 
@@ -3618,6 +3624,1236 @@ impl GlesWorkload for G9IndexedRestart {
                 5,
                 [self.strip_vbo, self.strip_ebo32, self.strip_ebo16, self.cull_vbo, self.cull_ebo].as_ptr(),
             );
+        }
+    }
+}
+
+// ============================================================================
+// Shared Off-Screen FBO Helper for G10 & G11
+// ============================================================================
+
+struct OffscreenFbo {
+    fbo: GLuint,
+    tex: GLuint,
+    depth_rb: GLuint,
+}
+
+impl OffscreenFbo {
+    fn new(ctx: &GlContext, w: i32, h: i32, with_depth: bool, filter: GLenum) -> Result<Self, String> {
+        let gl = &ctx.gl;
+        let mut fbo = 0;
+        let mut tex = 0;
+        let mut depth_rb = 0;
+        let internal = if ctx.dialect.is_es2() { GL_RGBA as GLint } else { GL_RGBA8 as GLint };
+        unsafe {
+            (gl.gen_framebuffers)(1, &mut fbo);
+            (gl.gen_textures)(1, &mut tex);
+            (gl.bind_texture)(GL_TEXTURE_2D, tex);
+            (gl.tex_image_2d)(GL_TEXTURE_2D, 0, internal, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, std::ptr::null());
+            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter as GLint);
+            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter as GLint);
+            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE as GLint);
+            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE as GLint);
+
+            (gl.bind_framebuffer)(GL_FRAMEBUFFER, fbo);
+            (gl.framebuffer_texture_2d)(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+            if with_depth {
+                (gl.gen_renderbuffers)(1, &mut depth_rb);
+                (gl.bind_renderbuffer)(GL_RENDERBUFFER, depth_rb);
+                #[cfg(target_os = "emscripten")]
+                {
+                    (gl.renderbuffer_storage)(GL_RENDERBUFFER, GL_DEPTH_STENCIL, w, h);
+                    (gl.framebuffer_renderbuffer)(
+                        GL_FRAMEBUFFER,
+                        GL_DEPTH_STENCIL_ATTACHMENT,
+                        GL_RENDERBUFFER,
+                        depth_rb,
+                    );
+                }
+                #[cfg(not(target_os = "emscripten"))]
+                if ctx.has_packed_depth_stencil {
+                    (gl.renderbuffer_storage)(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
+                    (gl.framebuffer_renderbuffer)(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth_rb);
+                    (gl.framebuffer_renderbuffer)(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth_rb);
+                } else {
+                    (gl.renderbuffer_storage)(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
+                    (gl.framebuffer_renderbuffer)(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth_rb);
+                }
+            }
+            let st = (gl.check_framebuffer_status)(GL_FRAMEBUFFER);
+            (gl.bind_framebuffer)(GL_FRAMEBUFFER, 0);
+            if st != GL_FRAMEBUFFER_COMPLETE {
+                if depth_rb != 0 {
+                    (gl.delete_renderbuffers)(1, &depth_rb);
+                }
+                (gl.delete_textures)(1, &tex);
+                (gl.delete_framebuffers)(1, &fbo);
+                return Err(format!("offscreen FBO {w}x{h} incomplete: 0x{st:x}"));
+            }
+        }
+        Ok(Self { fbo, tex, depth_rb })
+    }
+
+    fn destroy(&self, gl: &GlFns) {
+        unsafe {
+            if self.depth_rb != 0 {
+                (gl.delete_renderbuffers)(1, &self.depth_rb);
+            }
+            if self.tex != 0 {
+                (gl.delete_textures)(1, &self.tex);
+            }
+            if self.fbo != 0 {
+                (gl.delete_framebuffers)(1, &self.fbo);
+            }
+        }
+    }
+}
+
+// ============================================================================
+// G10.1: Framebuffer Fetch Nonlinear Blend (Single-Pass Fast Path / Ping-Pong Fallback)
+// ============================================================================
+
+struct G10FbfetchBlend {
+    base_prog: GLuint,
+    u_b_pos: GLint,
+    u_b_uv: GLint,
+    u_b_z: GLint,
+    u_b_params: GLint,
+    // Fast path (EXT_shader_framebuffer_fetch[_non_coherent])
+    fbfetch_prog: GLuint,
+    u_f_pos: GLint,
+    u_f_uv: GLint,
+    u_f_z: GLint,
+    u_f_params: GLint,
+    non_coherent: bool,
+    // Fallback path (2 ping-pong RGBA8 FBOs)
+    sample_prog: GLuint,
+    u_s_pos: GLint,
+    u_s_uv: GLint,
+    u_s_z: GLint,
+    u_s_params: GLint,
+    u_s_prev: GLint,
+    fb_a: Option<OffscreenFbo>,
+    fb_b: Option<OffscreenFbo>,
+    vbo: GLuint,
+    ebo: GLuint,
+}
+
+impl G10FbfetchBlend {
+    fn new(ctx: &GlContext) -> Result<Self, String> {
+        let gl = &ctx.gl;
+        let qvs = format!("{}{}", sh::vs_header(ctx.dialect), sh::QUAD_VS);
+        let bfs = format!("{}{}", sh::fs_header(ctx.dialect), sh::G10_FBFETCH_BASE_FS);
+        let base_prog = gl.compile_program(&qvs, &bfs, &[(0, "aPos"), (1, "aUv")])?;
+
+        // Attempt fast single-pass fbfetch shader when extension is present
+        let mut fbfetch_prog = 0;
+        let mut non_coherent = false;
+        if ctx.has_ext_fbfetch {
+            let ffs = sh::g10_fbfetch_ext_fs(ctx.dialect, false);
+            if let Ok(p) = gl.compile_program(&qvs, &ffs, &[(0, "aPos"), (1, "aUv")]) {
+                fbfetch_prog = p;
+            }
+        }
+        if fbfetch_prog == 0 && ctx.has_ext_fbfetch_non_coherent {
+            let ffs = sh::g10_fbfetch_ext_fs(ctx.dialect, true);
+            if let Ok(p) = gl.compile_program(&qvs, &ffs, &[(0, "aPos"), (1, "aUv")]) {
+                fbfetch_prog = p;
+                non_coherent = true;
+            }
+        }
+
+        let (sample_prog, fb_a, fb_b) = if fbfetch_prog == 0 {
+            let sfs = format!("{}{}", sh::fs_header(ctx.dialect), sh::G10_FBFETCH_SAMPLE_FS);
+            let sp = gl.compile_program(&qvs, &sfs, &[(0, "aPos"), (1, "aUv")])?;
+            let fa = OffscreenFbo::new(ctx, W, H, false, GL_NEAREST)?;
+            let fb = OffscreenFbo::new(ctx, W, H, false, GL_NEAREST)?;
+            (sp, Some(fa), Some(fb))
+        } else {
+            (0, None, None)
+        };
+
+        let (vbo, ebo) = make_unit_quad(gl);
+        Ok(Self {
+            u_b_pos: gl.uloc(base_prog, c"uPosScaleBias"),
+            u_b_uv: gl.uloc(base_prog, c"uUvLayer"),
+            u_b_z: gl.uloc(base_prog, c"uZ"),
+            u_b_params: gl.uloc(base_prog, c"uParams"),
+            base_prog,
+            u_f_pos: if fbfetch_prog != 0 { gl.uloc(fbfetch_prog, c"uPosScaleBias") } else { -1 },
+            u_f_uv: if fbfetch_prog != 0 { gl.uloc(fbfetch_prog, c"uUvLayer") } else { -1 },
+            u_f_z: if fbfetch_prog != 0 { gl.uloc(fbfetch_prog, c"uZ") } else { -1 },
+            u_f_params: if fbfetch_prog != 0 { gl.uloc(fbfetch_prog, c"uParams") } else { -1 },
+            fbfetch_prog,
+            non_coherent,
+            u_s_pos: if sample_prog != 0 { gl.uloc(sample_prog, c"uPosScaleBias") } else { -1 },
+            u_s_uv: if sample_prog != 0 { gl.uloc(sample_prog, c"uUvLayer") } else { -1 },
+            u_s_z: if sample_prog != 0 { gl.uloc(sample_prog, c"uZ") } else { -1 },
+            u_s_params: if sample_prog != 0 { gl.uloc(sample_prog, c"uParams") } else { -1 },
+            u_s_prev: if sample_prog != 0 { gl.uloc(sample_prog, c"uPrev") } else { -1 },
+            sample_prog,
+            fb_a,
+            fb_b,
+            vbo,
+            ebo,
+        })
+    }
+
+    fn draw(&self, gl: &GlFns, target_fbo: GLuint, phase: f32) {
+        unsafe {
+            if self.fbfetch_prog != 0 {
+                // Fast path: base + 4 nonlinear framebuffer-fetch layers in ONE single FBO pass
+                (gl.bind_framebuffer)(GL_FRAMEBUFFER, target_fbo);
+                (gl.viewport)(0, 0, W, H);
+                (gl.use_program)(self.base_prog);
+                (gl.uniform4fv)(self.u_b_pos, 1, [1.0f32, 1.0, 0.0, 0.0].as_ptr());
+                (gl.uniform4fv)(self.u_b_uv, 1, [0.0f32, 0.0, 1.0, 1.0].as_ptr());
+                if self.u_b_z >= 0 {
+                    (gl.uniform1f)(self.u_b_z, 0.0);
+                }
+                (gl.uniform4fv)(self.u_b_params, 1, [phase, 0.0, 0.0, 0.0].as_ptr());
+                draw_unit_quad(gl, self.vbo, self.ebo);
+
+                (gl.use_program)(self.fbfetch_prog);
+                (gl.uniform4fv)(self.u_f_pos, 1, [1.0f32, 1.0, 0.0, 0.0].as_ptr());
+                (gl.uniform4fv)(self.u_f_uv, 1, [0.0f32, 0.0, 1.0, 1.0].as_ptr());
+                if self.u_f_z >= 0 {
+                    (gl.uniform1f)(self.u_f_z, 0.0);
+                }
+                for k in 0..4u32 {
+                    if self.non_coherent {
+                        if let Some(barrier) = gl.framebuffer_fetch_barrier_ext {
+                            barrier();
+                        }
+                    }
+                    (gl.uniform4fv)(self.u_f_params, 1, [phase, k as f32, 0.0, 0.0].as_ptr());
+                    draw_unit_quad(gl, self.vbo, self.ebo);
+                }
+            } else {
+                // Real game fallback: ping-pong RGBA8 FBOs (base -> A, L0 -> B, L1 -> A, L2 -> B, L3 -> target_fbo)
+                let fa = self.fb_a.as_ref().unwrap();
+                let fb = self.fb_b.as_ref().unwrap();
+                (gl.bind_framebuffer)(GL_FRAMEBUFFER, fa.fbo);
+                (gl.viewport)(0, 0, W, H);
+                (gl.use_program)(self.base_prog);
+                (gl.uniform4fv)(self.u_b_pos, 1, [1.0f32, 1.0, 0.0, 0.0].as_ptr());
+                (gl.uniform4fv)(self.u_b_uv, 1, [0.0f32, 0.0, 1.0, 1.0].as_ptr());
+                if self.u_b_z >= 0 {
+                    (gl.uniform1f)(self.u_b_z, 0.0);
+                }
+                (gl.uniform4fv)(self.u_b_params, 1, [phase, 0.0, 0.0, 0.0].as_ptr());
+                draw_unit_quad(gl, self.vbo, self.ebo);
+
+                (gl.use_program)(self.sample_prog);
+                (gl.uniform4fv)(self.u_s_pos, 1, [1.0f32, 1.0, 0.0, 0.0].as_ptr());
+                (gl.uniform4fv)(self.u_s_uv, 1, [0.0f32, 0.0, 1.0, 1.0].as_ptr());
+                if self.u_s_z >= 0 {
+                    (gl.uniform1f)(self.u_s_z, 0.0);
+                }
+                (gl.active_texture)(GL_TEXTURE0);
+                (gl.uniform1i)(self.u_s_prev, 0);
+                let steps = [(fa.tex, fb.fbo), (fb.tex, fa.fbo), (fa.tex, fb.fbo), (fb.tex, target_fbo)];
+                for (k, &(src_tex, dst_fbo)) in steps.iter().enumerate() {
+                    (gl.bind_framebuffer)(GL_FRAMEBUFFER, dst_fbo);
+                    (gl.viewport)(0, 0, W, H);
+                    (gl.bind_texture)(GL_TEXTURE_2D, src_tex);
+                    (gl.uniform4fv)(self.u_s_params, 1, [phase, k as f32, 0.0, 0.0].as_ptr());
+                    draw_unit_quad(gl, self.vbo, self.ebo);
+                }
+            }
+        }
+    }
+}
+
+impl GlesWorkload for G10FbfetchBlend {
+    fn per_pass(&self) -> f64 {
+        (W * H) as f64 / 1e6
+    }
+    fn pass(&mut self, ctx: &GlContext, target_fbo: GLuint, seq: u64) {
+        self.draw(&ctx.gl, target_fbo, (seq % 256) as f32 * 0.015);
+    }
+    fn probe(&mut self, ctx: &GlContext, target_fbo: GLuint) -> Vec<Probe> {
+        self.draw(&ctx.gl, target_fbo, 0.0);
+        cpu_ref::g10_fbfetch_probes()
+    }
+    fn destroy(&mut self, gl: &GlFns) {
+        unsafe {
+            (gl.delete_program)(self.base_prog);
+            if self.fbfetch_prog != 0 {
+                (gl.delete_program)(self.fbfetch_prog);
+            }
+            if self.sample_prog != 0 {
+                (gl.delete_program)(self.sample_prog);
+            }
+            (gl.delete_buffers)(2, [self.vbo, self.ebo].as_ptr());
+        }
+        if let Some(f) = &self.fb_a {
+            f.destroy(gl);
+        }
+        if let Some(f) = &self.fb_b {
+            f.destroy(gl);
+        }
+    }
+}
+
+// ============================================================================
+// G10.2: Chained Sub-Rect Image Copy (CopyImageSubData / Blit / ES2 Quad Fallback)
+// ============================================================================
+
+struct G10CopySubrect {
+    tile_prog: GLuint,
+    u_t_pos: GLint,
+    u_t_uv: GLint,
+    u_t_z: GLint,
+    u_t_params: GLint,
+    quad_prog: GLuint,
+    u_q_pos: GLint,
+    u_q_uv: GLint,
+    u_q_z: GLint,
+    u_q_src: GLint,
+    fb_a: OffscreenFbo,
+    fb_b: OffscreenFbo,
+    vbo: GLuint,
+    ebo: GLuint,
+    use_copy_image: bool,
+    use_blit: bool,
+}
+
+impl G10CopySubrect {
+    fn new(ctx: &GlContext) -> Result<Self, String> {
+        let gl = &ctx.gl;
+        let qvs = format!("{}{}", sh::vs_header(ctx.dialect), sh::QUAD_VS);
+        let tfs = format!("{}{}", sh::fs_header(ctx.dialect), sh::G10_COPY_TILE_FS);
+        let cfs = format!("{}{}", sh::fs_header(ctx.dialect), sh::G10_COPY_QUAD_FS);
+        let tile_prog = gl.compile_program(&qvs, &tfs, &[(0, "aPos"), (1, "aUv")])?;
+        let quad_prog = gl.compile_program(&qvs, &cfs, &[(0, "aPos"), (1, "aUv")])?;
+        let fb_a = OffscreenFbo::new(ctx, W, H, false, GL_NEAREST)?;
+        let fb_b = OffscreenFbo::new(ctx, W, H, false, GL_NEAREST)?;
+        let (vbo, ebo) = make_unit_quad(gl);
+        let mut use_copy_image = !ctx.dialect.is_es2() && ctx.has_ext_copy_image && gl.copy_image_sub_data.is_some();
+        if use_copy_image {
+            unsafe {
+                while (gl.get_error)() != 0 {}
+                (gl.copy_image_sub_data.unwrap())(
+                    fb_a.tex,
+                    GL_TEXTURE_2D,
+                    0,
+                    0,
+                    0,
+                    0,
+                    fb_b.tex,
+                    GL_TEXTURE_2D,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    1,
+                    1,
+                );
+                if (gl.get_error)() != 0 {
+                    use_copy_image = false;
+                }
+            }
+        }
+        let use_blit = !ctx.dialect.is_es2() && gl.blit_framebuffer.is_some();
+        Ok(Self {
+            u_t_pos: gl.uloc(tile_prog, c"uPosScaleBias"),
+            u_t_uv: gl.uloc(tile_prog, c"uUvLayer"),
+            u_t_z: gl.uloc(tile_prog, c"uZ"),
+            u_t_params: gl.uloc(tile_prog, c"uParams"),
+            tile_prog,
+            u_q_pos: gl.uloc(quad_prog, c"uPosScaleBias"),
+            u_q_uv: gl.uloc(quad_prog, c"uUvLayer"),
+            u_q_z: gl.uloc(quad_prog, c"uZ"),
+            u_q_src: gl.uloc(quad_prog, c"uSrc"),
+            quad_prog,
+            fb_a,
+            fb_b,
+            vbo,
+            ebo,
+            use_copy_image,
+            use_blit,
+        })
+    }
+
+    fn draw_copy_quad(
+        &self,
+        gl: &GlFns,
+        src_tex: GLuint,
+        dst_fbo: GLuint,
+        sx: i32,
+        sy: i32,
+        dx: i32,
+        dy: i32,
+        w: i32,
+        h: i32,
+    ) {
+        unsafe {
+            (gl.bind_framebuffer)(GL_FRAMEBUFFER, dst_fbo);
+            (gl.viewport)(dx, dy, w, h);
+            (gl.enable)(GL_SCISSOR_TEST);
+            (gl.scissor)(dx, dy, w, h);
+            (gl.use_program)(self.quad_prog);
+            (gl.uniform4fv)(self.u_q_pos, 1, [1.0f32, 1.0, 0.0, 0.0].as_ptr());
+            (gl.uniform4fv)(
+                self.u_q_uv,
+                1,
+                [sx as f32 / W as f32, sy as f32 / H as f32, w as f32 / W as f32, h as f32 / H as f32].as_ptr(),
+            );
+            if self.u_q_z >= 0 {
+                (gl.uniform1f)(self.u_q_z, 0.0);
+            }
+            (gl.active_texture)(GL_TEXTURE0);
+            (gl.bind_texture)(GL_TEXTURE_2D, src_tex);
+            (gl.uniform1i)(self.u_q_src, 0);
+            draw_unit_quad(gl, self.vbo, self.ebo);
+        }
+    }
+
+    fn draw(&self, gl: &GlFns, target_fbo: GLuint, phase: f32) {
+        unsafe {
+            // 1. Render 8×6 color-tile pattern into fb_a
+            (gl.bind_framebuffer)(GL_FRAMEBUFFER, self.fb_a.fbo);
+            (gl.viewport)(0, 0, W, H);
+            (gl.disable)(GL_SCISSOR_TEST);
+            (gl.use_program)(self.tile_prog);
+            (gl.uniform4fv)(self.u_t_pos, 1, [1.0f32, 1.0, 0.0, 0.0].as_ptr());
+            (gl.uniform4fv)(self.u_t_uv, 1, [0.0f32, 0.0, 1.0, 1.0].as_ptr());
+            if self.u_t_z >= 0 {
+                (gl.uniform1f)(self.u_t_z, 0.0);
+            }
+            (gl.uniform4fv)(self.u_t_params, 1, [phase, 0.0, 0.0, 0.0].as_ptr());
+            draw_unit_quad(gl, self.vbo, self.ebo);
+
+            // 2. Clear fb_b to known background COPY_BG
+            (gl.bind_framebuffer)(GL_FRAMEBUFFER, self.fb_b.fbo);
+            clear_rgba(gl, cpu_ref::COPY_BG, GL_COLOR_BUFFER_BIT);
+
+            // 3. Execute 12 chained sub-rectangle copies
+            if self.use_copy_image {
+                let copy_fn = gl.copy_image_sub_data.unwrap();
+                for op in &cpu_ref::COPY_OPS {
+                    let (src_t, dst_t) =
+                        if op.a_to_b { (self.fb_a.tex, self.fb_b.tex) } else { (self.fb_b.tex, self.fb_a.tex) };
+                    copy_fn(
+                        src_t,
+                        GL_TEXTURE_2D,
+                        0,
+                        op.sx,
+                        op.sy,
+                        0,
+                        dst_t,
+                        GL_TEXTURE_2D,
+                        0,
+                        op.dx,
+                        op.dy,
+                        0,
+                        op.w,
+                        op.h,
+                        1,
+                    );
+                }
+            } else if self.use_blit {
+                let blit = gl.blit_framebuffer.unwrap();
+                for op in &cpu_ref::COPY_OPS {
+                    let (src_f, dst_f) =
+                        if op.a_to_b { (self.fb_a.fbo, self.fb_b.fbo) } else { (self.fb_b.fbo, self.fb_a.fbo) };
+                    (gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, src_f);
+                    (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, dst_f);
+                    blit(
+                        op.sx,
+                        op.sy,
+                        op.sx + op.w,
+                        op.sy + op.h,
+                        op.dx,
+                        op.dy,
+                        op.dx + op.w,
+                        op.dy + op.h,
+                        GL_COLOR_BUFFER_BIT,
+                        GL_NEAREST,
+                    );
+                }
+            } else {
+                for op in &cpu_ref::COPY_OPS {
+                    let (src_t, dst_f) =
+                        if op.a_to_b { (self.fb_a.tex, self.fb_b.fbo) } else { (self.fb_b.tex, self.fb_a.fbo) };
+                    self.draw_copy_quad(gl, src_t, dst_f, op.sx, op.sy, op.dx, op.dy, op.w, op.h);
+                }
+                (gl.disable)(GL_SCISSOR_TEST);
+            }
+
+            // 4. Final full-size copy fb_b -> target_fbo
+            if self.use_blit {
+                (gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, self.fb_b.fbo);
+                (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, target_fbo);
+                (gl.blit_framebuffer.unwrap())(0, 0, W, H, 0, 0, W, H, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                (gl.bind_framebuffer)(GL_FRAMEBUFFER, target_fbo);
+                (gl.viewport)(0, 0, W, H);
+            } else {
+                self.draw_copy_quad(gl, self.fb_b.tex, target_fbo, 0, 0, 0, 0, W, H);
+                (gl.disable)(GL_SCISSOR_TEST);
+            }
+        }
+    }
+}
+
+impl GlesWorkload for G10CopySubrect {
+    fn per_pass(&self) -> f64 {
+        cpu_ref::g10_copy_total_pixels() / 1e6
+    }
+    fn pass(&mut self, ctx: &GlContext, target_fbo: GLuint, seq: u64) {
+        self.draw(&ctx.gl, target_fbo, (seq % 256) as f32 * 0.02);
+    }
+    fn probe(&mut self, ctx: &GlContext, target_fbo: GLuint) -> Vec<Probe> {
+        self.draw(&ctx.gl, target_fbo, 0.0);
+        cpu_ref::g10_copy_subrect_probes()
+    }
+    fn destroy(&mut self, gl: &GlFns) {
+        unsafe {
+            (gl.delete_program)(self.tile_prog);
+            (gl.delete_program)(self.quad_prog);
+            (gl.delete_buffers)(2, [self.vbo, self.ebo].as_ptr());
+        }
+        self.fb_a.destroy(gl);
+        self.fb_b.destroy(gl);
+    }
+}
+
+// ============================================================================
+// G10.3: Constant-Color / Constant-Alpha / Dual-Source Extended Blend
+// ============================================================================
+
+struct G10BlendExtended {
+    single_prog: GLuint,
+    u_s_pos: GLint,
+    u_s_uv: GLint,
+    u_s_z: GLint,
+    u_s_params: GLint,
+    dual_prog: GLuint,
+    u_d_pos: GLint,
+    u_d_uv: GLint,
+    u_d_z: GLint,
+    u_d_params: GLint,
+    vbo: GLuint,
+    ebo: GLuint,
+}
+
+impl G10BlendExtended {
+    fn new(ctx: &GlContext) -> Result<Self, String> {
+        let gl = &ctx.gl;
+        let qvs = format!("{}{}", sh::vs_header(ctx.dialect), sh::QUAD_VS);
+        let sfs = format!("{}{}", sh::fs_header(ctx.dialect), sh::G10_BLEND_EXT_FS);
+        let single_prog = gl.compile_program(&qvs, &sfs, &[(0, "aPos"), (1, "aUv")])?;
+        let dual_prog = if ctx.has_ext_blend_func_extended {
+            let dfs = sh::g10_blend_ext_dual_fs(ctx.dialect);
+            gl.compile_program(&qvs, &dfs, &[(0, "aPos"), (1, "aUv")]).unwrap_or(0)
+        } else {
+            0
+        };
+        let (vbo, ebo) = make_unit_quad(gl);
+        Ok(Self {
+            u_s_pos: gl.uloc(single_prog, c"uPosScaleBias"),
+            u_s_uv: gl.uloc(single_prog, c"uUvLayer"),
+            u_s_z: gl.uloc(single_prog, c"uZ"),
+            u_s_params: gl.uloc(single_prog, c"uParams"),
+            single_prog,
+            u_d_pos: if dual_prog != 0 { gl.uloc(dual_prog, c"uPosScaleBias") } else { -1 },
+            u_d_uv: if dual_prog != 0 { gl.uloc(dual_prog, c"uUvLayer") } else { -1 },
+            u_d_z: if dual_prog != 0 { gl.uloc(dual_prog, c"uZ") } else { -1 },
+            u_d_params: if dual_prog != 0 { gl.uloc(dual_prog, c"uParams") } else { -1 },
+            dual_prog,
+            vbo,
+            ebo,
+        })
+    }
+
+    fn draw(&self, gl: &GlFns, phase: f32) {
+        clear_rgba(gl, cpu_ref::BLEND_EXT_BG, GL_COLOR_BUFFER_BIT);
+        let cc = cpu_ref::BLEND_EXT_CONST;
+        unsafe {
+            (gl.enable)(GL_BLEND);
+            (gl.enable)(GL_SCISSOR_TEST);
+            (gl.blend_color)(cc[0], cc[1], cc[2], cc[3]);
+            (gl.blend_equation_separate)(GL_FUNC_ADD, GL_FUNC_ADD);
+
+            for k in 0..cpu_ref::BLEND_EXT_LAYERS {
+                let fk = k as f32;
+                (gl.use_program)(self.single_prog);
+                (gl.uniform4fv)(self.u_s_pos, 1, [1.0f32, 1.0, 0.0, 0.0].as_ptr());
+                (gl.uniform4fv)(self.u_s_uv, 1, [0.0f32, 0.0, 1.0, 1.0].as_ptr());
+                if self.u_s_z >= 0 {
+                    (gl.uniform1f)(self.u_s_z, 0.0);
+                }
+                (gl.uniform4fv)(self.u_s_params, 1, [phase, fk, 0.0, 0.0].as_ptr());
+
+                // Q0 (TL): RGB ONE + CONSTANT_COLOR, Alpha ZERO + ONE
+                (gl.scissor)(0, H / 2, W / 2, H / 2);
+                (gl.blend_func_separate)(GL_ONE, GL_CONSTANT_COLOR, GL_ZERO, GL_ONE);
+                draw_unit_quad(gl, self.vbo, self.ebo);
+
+                // Q1 (TR): RGB SRC_ALPHA + ONE_MINUS_SRC_ALPHA, Alpha CONSTANT_ALPHA + ZERO
+                (gl.scissor)(W / 2, H / 2, W / 2, H / 2);
+                (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_CONSTANT_ALPHA, GL_ZERO);
+                draw_unit_quad(gl, self.vbo, self.ebo);
+
+                // Q2 (BL): RGB CONSTANT_COLOR + ONE_MINUS_CONSTANT_COLOR, Alpha ONE_MINUS_CONSTANT_ALPHA + ONE
+                (gl.scissor)(0, 0, W / 2, H / 2);
+                (gl.blend_func_separate)(
+                    GL_CONSTANT_COLOR,
+                    GL_ONE_MINUS_CONSTANT_COLOR,
+                    GL_ONE_MINUS_CONSTANT_ALPHA,
+                    GL_ONE,
+                );
+                draw_unit_quad(gl, self.vbo, self.ebo);
+
+                // Q3 (BR): Dual-source per-channel blend or exact 2-draw fallback
+                (gl.scissor)(W / 2, 0, W / 2, H / 2);
+                if self.dual_prog != 0 {
+                    (gl.use_program)(self.dual_prog);
+                    (gl.uniform4fv)(self.u_d_pos, 1, [1.0f32, 1.0, 0.0, 0.0].as_ptr());
+                    (gl.uniform4fv)(self.u_d_uv, 1, [0.0f32, 0.0, 1.0, 1.0].as_ptr());
+                    if self.u_d_z >= 0 {
+                        (gl.uniform1f)(self.u_d_z, 0.0);
+                    }
+                    (gl.uniform4fv)(self.u_d_params, 1, [phase, fk, 0.0, 0.0].as_ptr());
+                    (gl.blend_func_separate)(GL_ONE, GL_ONE_MINUS_SRC1_COLOR_EXT, GL_ONE, GL_ZERO);
+                    draw_unit_quad(gl, self.vbo, self.ebo);
+                } else {
+                    // Draw A: dst *= (1 - src1)
+                    (gl.uniform4fv)(self.u_s_params, 1, [phase, fk, 1.0, 0.0].as_ptr());
+                    (gl.blend_func_separate)(GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ZERO, GL_ONE);
+                    draw_unit_quad(gl, self.vbo, self.ebo);
+                    // Draw B: dst += src0
+                    (gl.uniform4fv)(self.u_s_params, 1, [phase, fk, 0.0, 0.0].as_ptr());
+                    (gl.blend_func_separate)(GL_ONE, GL_ONE, GL_ONE, GL_ZERO);
+                    draw_unit_quad(gl, self.vbo, self.ebo);
+                }
+            }
+
+            (gl.blend_color)(0.0, 0.0, 0.0, 0.0);
+            (gl.disable)(GL_SCISSOR_TEST);
+            (gl.disable)(GL_BLEND);
+        }
+    }
+}
+
+impl GlesWorkload for G10BlendExtended {
+    fn per_pass(&self) -> f64 {
+        cpu_ref::BLEND_EXT_LAYERS as f64 * (W * H) as f64 / 1e6
+    }
+    fn pass(&mut self, ctx: &GlContext, _fbo: GLuint, seq: u64) {
+        self.draw(&ctx.gl, (seq % 256) as f32 * 0.02);
+    }
+    fn probe(&mut self, ctx: &GlContext, _fbo: GLuint) -> Vec<Probe> {
+        self.draw(&ctx.gl, 0.0);
+        cpu_ref::g10_blend_ext_probes()
+    }
+    fn destroy(&mut self, gl: &GlFns) {
+        unsafe {
+            (gl.delete_program)(self.single_prog);
+            if self.dual_prog != 0 {
+                (gl.delete_program)(self.dual_prog);
+            }
+            (gl.delete_buffers)(2, [self.vbo, self.ebo].as_ptr());
+        }
+    }
+}
+
+// ============================================================================
+// G11.1: 12-Pass Chained Offscreen FBO Engine Frame-Graph
+// ============================================================================
+
+struct G11MultipassChain {
+    scene_prog: GLuint,
+    u_sc_params: GLint,
+    post_prog: GLuint,
+    u_p_pos: GLint,
+    u_p_uv: GLint,
+    u_p_z: GLint,
+    u_p_params: GLint,
+    u_p_step: GLint,
+    u_p_t0: GLint,
+    u_p_t1: GLint,
+    solid_prog: GLuint,
+    fb_main: OffscreenFbo,
+    fb_half: OffscreenFbo,
+    fb_q0: OffscreenFbo,
+    fb_q1: OffscreenFbo,
+    fb_post: OffscreenFbo,
+    scene_vbo: GLuint,
+    scene_ebo: GLuint,
+    scene_idx_count: GLsizei,
+    ov_vbo: GLuint,
+    grade_vbo: GLuint,
+    quad_vbo: GLuint,
+    quad_ebo: GLuint,
+}
+
+impl G11MultipassChain {
+    fn new(ctx: &GlContext) -> Result<Self, String> {
+        let gl = &ctx.gl;
+        let sc_vs = format!("{}{}", sh::vs_header(ctx.dialect), sh::G11_FG_SCENE_VS);
+        let sc_fs = format!("{}{}", sh::fs_header(ctx.dialect), sh::G11_FG_SCENE_FS);
+        let scene_prog = gl.compile_program(&sc_vs, &sc_fs, &[(0, "aPos"), (1, "aNrm"), (2, "aColor")])?;
+
+        let qvs = format!("{}{}", sh::vs_header(ctx.dialect), sh::QUAD_VS);
+        let pfs = format!("{}{}", sh::fs_header(ctx.dialect), sh::G11_FG_POST_FS);
+        let post_prog = gl.compile_program(&qvs, &pfs, &[(0, "aPos"), (1, "aUv")])?;
+
+        let svs = format!("{}{}", sh::vs_header(ctx.dialect), sh::SOLID_2D_VS);
+        let sfs = format!("{}{}", sh::fs_header(ctx.dialect), sh::SOLID_FS);
+        let solid_prog = gl.compile_program(&svs, &sfs, &[(0, "aPos"), (1, "aColor")])?;
+
+        let fb_main = OffscreenFbo::new(ctx, cpu_ref::FG_MAIN_W, cpu_ref::FG_MAIN_H, true, GL_LINEAR)?;
+        let fb_half = OffscreenFbo::new(ctx, cpu_ref::FG_HALF_W, cpu_ref::FG_HALF_H, false, GL_LINEAR)?;
+        let fb_q0 = OffscreenFbo::new(ctx, cpu_ref::FG_Q_W, cpu_ref::FG_Q_H, false, GL_LINEAR)?;
+        let fb_q1 = OffscreenFbo::new(ctx, cpu_ref::FG_Q_W, cpu_ref::FG_Q_H, false, GL_LINEAR)?;
+        let fb_post = OffscreenFbo::new(ctx, cpu_ref::FG_MAIN_W, cpu_ref::FG_MAIN_H, false, GL_LINEAR)?;
+
+        let (scene_verts, scene_idx) = cpu_ref::g11_framegraph_scene(false);
+        let ny = |y: f32| y / cpu_ref::FG_MAIN_H as f32 * 2.0 - 1.0;
+        let ov = cpu_ref::FG_OVERLAY;
+        // Pass 9 overlay band: x in [-1, 1], y in [24..120], z_ndc = 0.0 (depth = 0.50)
+        let (oy0, oy1) = (ny(24.0), ny(120.0));
+        let ov_verts: [f32; 28] = [
+            -1.0, oy0, 0.0, ov[0], ov[1], ov[2], ov[3], 1.0, oy0, 0.0, ov[0], ov[1], ov[2], ov[3], 1.0, oy1, 0.0,
+            ov[0], ov[1], ov[2], ov[3], -1.0, oy1, 0.0, ov[0], ov[1], ov[2], ov[3],
+        ];
+        let gr = cpu_ref::FG_GRADE;
+        let grade_verts: [f32; 28] = [
+            -1.0, -1.0, 0.0, gr[0], gr[1], gr[2], gr[3], 1.0, -1.0, 0.0, gr[0], gr[1], gr[2], gr[3], 1.0, 1.0, 0.0,
+            gr[0], gr[1], gr[2], gr[3], -1.0, 1.0, 0.0, gr[0], gr[1], gr[2], gr[3],
+        ];
+
+        let mut bufs = [0u32; 4];
+        unsafe {
+            (gl.gen_buffers)(4, bufs.as_mut_ptr());
+            (gl.bind_buffer)(GL_ARRAY_BUFFER, bufs[0]);
+            (gl.buffer_data)(
+                GL_ARRAY_BUFFER,
+                std::mem::size_of_val(scene_verts.as_slice()) as GLsizeiptr,
+                scene_verts.as_ptr().cast(),
+                GL_STATIC_DRAW,
+            );
+            (gl.bind_buffer)(GL_ELEMENT_ARRAY_BUFFER, bufs[1]);
+            (gl.buffer_data)(
+                GL_ELEMENT_ARRAY_BUFFER,
+                std::mem::size_of_val(scene_idx.as_slice()) as GLsizeiptr,
+                scene_idx.as_ptr().cast(),
+                GL_STATIC_DRAW,
+            );
+            (gl.bind_buffer)(GL_ARRAY_BUFFER, bufs[2]);
+            (gl.buffer_data)(
+                GL_ARRAY_BUFFER,
+                std::mem::size_of_val(&ov_verts) as GLsizeiptr,
+                ov_verts.as_ptr().cast(),
+                GL_STATIC_DRAW,
+            );
+            (gl.bind_buffer)(GL_ARRAY_BUFFER, bufs[3]);
+            (gl.buffer_data)(
+                GL_ARRAY_BUFFER,
+                std::mem::size_of_val(&grade_verts) as GLsizeiptr,
+                grade_verts.as_ptr().cast(),
+                GL_STATIC_DRAW,
+            );
+        }
+        let (quad_vbo, quad_ebo) = make_unit_quad(gl);
+        Ok(Self {
+            u_sc_params: gl.uloc(scene_prog, c"uParams"),
+            scene_prog,
+            u_p_pos: gl.uloc(post_prog, c"uPosScaleBias"),
+            u_p_uv: gl.uloc(post_prog, c"uUvLayer"),
+            u_p_z: gl.uloc(post_prog, c"uZ"),
+            u_p_params: gl.uloc(post_prog, c"uParams"),
+            u_p_step: gl.uloc(post_prog, c"uStep"),
+            u_p_t0: gl.uloc(post_prog, c"uT0"),
+            u_p_t1: gl.uloc(post_prog, c"uT1"),
+            post_prog,
+            solid_prog,
+            fb_main,
+            fb_half,
+            fb_q0,
+            fb_q1,
+            fb_post,
+            scene_vbo: bufs[0],
+            scene_ebo: bufs[1],
+            scene_idx_count: scene_idx.len() as GLsizei,
+            ov_vbo: bufs[2],
+            grade_vbo: bufs[3],
+            quad_vbo,
+            quad_ebo,
+        })
+    }
+
+    fn run_post(&self, gl: &GlFns, fbo: GLuint, w: i32, h: i32, mode: f32, step: [f32; 2], t0: GLuint, t1: GLuint) {
+        unsafe {
+            (gl.bind_framebuffer)(GL_FRAMEBUFFER, fbo);
+            (gl.viewport)(0, 0, w, h);
+            (gl.use_program)(self.post_prog);
+            (gl.uniform4fv)(self.u_p_pos, 1, [1.0f32, 1.0, 0.0, 0.0].as_ptr());
+            (gl.uniform4fv)(self.u_p_uv, 1, [0.0f32, 0.0, 1.0, 1.0].as_ptr());
+            if self.u_p_z >= 0 {
+                (gl.uniform1f)(self.u_p_z, 0.0);
+            }
+            (gl.uniform4fv)(self.u_p_params, 1, [mode, 0.0, 0.0, 0.0].as_ptr());
+            (gl.uniform4fv)(self.u_p_step, 1, [step[0], step[1], 0.0, 0.0].as_ptr());
+            (gl.active_texture)(GL_TEXTURE0);
+            (gl.bind_texture)(GL_TEXTURE_2D, t0);
+            (gl.uniform1i)(self.u_p_t0, 0);
+            if t1 != 0 {
+                (gl.active_texture)(GL_TEXTURE0 + 1);
+                (gl.bind_texture)(GL_TEXTURE_2D, t1);
+                (gl.uniform1i)(self.u_p_t1, 1);
+            }
+            draw_unit_quad(gl, self.quad_vbo, self.quad_ebo);
+            (gl.active_texture)(GL_TEXTURE0);
+        }
+    }
+
+    fn draw(&self, gl: &GlFns, target_fbo: GLuint, phase: f32) {
+        let (mw, mh) = (cpu_ref::FG_MAIN_W, cpu_ref::FG_MAIN_H);
+        let (hw, hh) = (cpu_ref::FG_HALF_W, cpu_ref::FG_HALF_H);
+        let (qw, qh) = (cpu_ref::FG_Q_W, cpu_ref::FG_Q_H);
+        unsafe {
+            // Pass 1: Clear & render 3D lit scene with depth testing into FBO_MAIN (480×272)
+            (gl.bind_framebuffer)(GL_FRAMEBUFFER, self.fb_main.fbo);
+            (gl.viewport)(0, 0, mw, mh);
+            clear_rgba(gl, cpu_ref::FG_SKY, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            (gl.enable)(GL_DEPTH_TEST);
+            (gl.depth_func)(GL_LESS);
+            (gl.depth_mask)(GL_TRUE);
+            (gl.use_program)(self.scene_prog);
+            (gl.uniform4fv)(self.u_sc_params, 1, [phase, 0.0, 0.0, 0.0].as_ptr());
+            (gl.bind_buffer)(GL_ARRAY_BUFFER, self.scene_vbo);
+            (gl.bind_buffer)(GL_ELEMENT_ARRAY_BUFFER, self.scene_ebo);
+            (gl.enable_vertex_attrib_array)(0);
+            (gl.vertex_attrib_pointer)(0, 3, GL_FLOAT, GL_FALSE, 36, std::ptr::null());
+            (gl.enable_vertex_attrib_array)(1);
+            (gl.vertex_attrib_pointer)(1, 3, GL_FLOAT, GL_FALSE, 36, 12 as *const c_void);
+            (gl.enable_vertex_attrib_array)(2);
+            (gl.vertex_attrib_pointer)(2, 3, GL_FLOAT, GL_FALSE, 36, 24 as *const c_void);
+            (gl.draw_elements)(GL_TRIANGLES, self.scene_idx_count, GL_UNSIGNED_SHORT, std::ptr::null());
+            (gl.disable_vertex_attrib_array)(0);
+            (gl.disable_vertex_attrib_array)(1);
+            (gl.disable_vertex_attrib_array)(2);
+            (gl.disable)(GL_DEPTH_TEST);
+
+            // Pass 2: Downsample FBO_MAIN -> FBO_HALF (240×136)
+            self.run_post(gl, self.fb_half.fbo, hw, hh, 0.0, [0.5 / mw as f32, 0.5 / mh as f32], self.fb_main.tex, 0);
+            // Pass 3: Bright-pass downsample FBO_HALF -> FBO_Q0 (120×68)
+            self.run_post(gl, self.fb_q0.fbo, qw, qh, 1.0, [0.5 / hw as f32, 0.5 / hh as f32], self.fb_half.tex, 0);
+            // Passes 4–7: 4-pass separable 5-tap Gaussian ping-pong blur (Q0 -> Q1 -> Q0 -> Q1 -> Q0)
+            self.run_post(gl, self.fb_q1.fbo, qw, qh, 2.0, [1.0 / qw as f32, 0.0], self.fb_q0.tex, 0);
+            self.run_post(gl, self.fb_q0.fbo, qw, qh, 2.0, [0.0, 1.0 / qh as f32], self.fb_q1.tex, 0);
+            self.run_post(gl, self.fb_q1.fbo, qw, qh, 2.0, [2.0 / qw as f32, 0.0], self.fb_q0.tex, 0);
+            self.run_post(gl, self.fb_q0.fbo, qw, qh, 2.0, [0.0, 2.0 / qh as f32], self.fb_q1.tex, 0);
+
+            // Pass 8: Keep-Load additive bloom upsample Q0 -> FBO_HALF (NO clear!)
+            (gl.enable)(GL_BLEND);
+            (gl.blend_equation_separate)(GL_FUNC_ADD, GL_FUNC_ADD);
+            (gl.blend_func_separate)(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+            self.run_post(gl, self.fb_half.fbo, hw, hh, 3.0, [0.0, 0.0], self.fb_q0.tex, 0);
+            (gl.disable)(GL_BLEND);
+
+            // Pass 9: Keep-Load depth-tested overlay into FBO_MAIN (NO clear! Keeps Color + Depth!)
+            (gl.bind_framebuffer)(GL_FRAMEBUFFER, self.fb_main.fbo);
+            (gl.viewport)(0, 0, mw, mh);
+            (gl.enable)(GL_DEPTH_TEST);
+            (gl.depth_func)(GL_LESS);
+            (gl.depth_mask)(GL_FALSE);
+            (gl.enable)(GL_BLEND);
+            (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
+            (gl.use_program)(self.solid_prog);
+            (gl.bind_buffer)(GL_ARRAY_BUFFER, self.ov_vbo);
+            (gl.bind_buffer)(GL_ELEMENT_ARRAY_BUFFER, self.quad_ebo);
+            (gl.enable_vertex_attrib_array)(0);
+            (gl.vertex_attrib_pointer)(0, 3, GL_FLOAT, GL_FALSE, 28, std::ptr::null());
+            (gl.enable_vertex_attrib_array)(1);
+            (gl.vertex_attrib_pointer)(1, 4, GL_FLOAT, GL_FALSE, 28, 12 as *const c_void);
+            (gl.draw_elements)(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, std::ptr::null());
+            (gl.disable_vertex_attrib_array)(0);
+            (gl.disable_vertex_attrib_array)(1);
+            (gl.depth_mask)(GL_TRUE);
+            (gl.disable)(GL_DEPTH_TEST);
+            (gl.disable)(GL_BLEND);
+
+            // Pass 10: Composite FBO_MAIN + FBO_HALF -> FBO_POST (480×272)
+            self.run_post(gl, self.fb_post.fbo, mw, mh, 4.0, [0.0, 0.0], self.fb_main.tex, self.fb_half.tex);
+
+            // Pass 11: Scissored partial sub-rect color-grade overlay on FBO_POST (Keep-Load!)
+            (gl.bind_framebuffer)(GL_FRAMEBUFFER, self.fb_post.fbo);
+            (gl.viewport)(0, 0, mw, mh);
+            (gl.enable)(GL_SCISSOR_TEST);
+            (gl.scissor)(120, 68, 240, 136);
+            (gl.enable)(GL_BLEND);
+            (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
+            (gl.use_program)(self.solid_prog);
+            (gl.bind_buffer)(GL_ARRAY_BUFFER, self.grade_vbo);
+            (gl.bind_buffer)(GL_ELEMENT_ARRAY_BUFFER, self.quad_ebo);
+            (gl.enable_vertex_attrib_array)(0);
+            (gl.vertex_attrib_pointer)(0, 3, GL_FLOAT, GL_FALSE, 28, std::ptr::null());
+            (gl.enable_vertex_attrib_array)(1);
+            (gl.vertex_attrib_pointer)(1, 4, GL_FLOAT, GL_FALSE, 28, 12 as *const c_void);
+            (gl.draw_elements)(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, std::ptr::null());
+            (gl.disable_vertex_attrib_array)(0);
+            (gl.disable_vertex_attrib_array)(1);
+            (gl.disable)(GL_SCISSOR_TEST);
+            (gl.disable)(GL_BLEND);
+
+            // Pass 12: Final upscale FBO_POST (480×272) -> target_fbo (640×480)
+            self.run_post(gl, target_fbo, W, H, 5.0, [0.0, 0.0], self.fb_post.tex, 0);
+        }
+    }
+}
+
+impl GlesWorkload for G11MultipassChain {
+    fn per_pass(&self) -> f64 {
+        (W * H) as f64 / 1e6
+    }
+    fn pass(&mut self, ctx: &GlContext, target_fbo: GLuint, seq: u64) {
+        self.draw(&ctx.gl, target_fbo, (seq % 256) as f32 * 0.03);
+    }
+    fn probe(&mut self, ctx: &GlContext, target_fbo: GLuint) -> Vec<Probe> {
+        self.draw(&ctx.gl, target_fbo, 0.0);
+        cpu_ref::g11_multipass_probes()
+    }
+    fn destroy(&mut self, gl: &GlFns) {
+        unsafe {
+            (gl.delete_program)(self.scene_prog);
+            (gl.delete_program)(self.post_prog);
+            (gl.delete_program)(self.solid_prog);
+            (gl.delete_buffers)(
+                6,
+                [self.scene_vbo, self.scene_ebo, self.ov_vbo, self.grade_vbo, self.quad_vbo, self.quad_ebo].as_ptr(),
+            );
+        }
+        self.fb_main.destroy(gl);
+        self.fb_half.destroy(gl);
+        self.fb_q0.destroy(gl);
+        self.fb_q1.destroy(gl);
+        self.fb_post.destroy(gl);
+    }
+}
+
+// ============================================================================
+// G11.2: Streaming Dynamic Compact VBO + 32 Separate Draws with Texture/Uniform Churn
+// ============================================================================
+
+struct G11StreamDynamicDraw {
+    prog: GLuint,
+    u_transform: GLint,
+    u_light_skin: GLint,
+    u_tex: GLint,
+    texs: [GLuint; 4],
+    dyn_vbo: GLuint,
+    ebo: GLuint,
+    cpu_verts: Vec<cpu_ref::CompactVert>,
+    es2: bool,
+}
+
+impl G11StreamDynamicDraw {
+    fn new(ctx: &GlContext) -> Result<Self, String> {
+        let gl = &ctx.gl;
+        let vs = format!("{}{}", sh::vs_header(ctx.dialect), sh::G11_STREAM_VS);
+        let fs = format!("{}{}", sh::fs_header(ctx.dialect), sh::G11_STREAM_FS);
+        let prog = gl.compile_program(&vs, &fs, &[(0, "aPos"), (1, "aNorm"), (2, "aUv"), (3, "aColor")])?;
+
+        let mut texs = [0u32; 4];
+        for tid in 0..4u32 {
+            let mut data = Vec::with_capacity(64 * 64 * 4);
+            for y in 0..64 {
+                for x in 0..64 {
+                    data.extend_from_slice(&cpu_ref::g11_stream_texel(tid, x, y));
+                }
+            }
+            texs[tid as usize] = make_rgba_tex(gl, 64, 64, &data, false, GL_NEAREST, GL_CLAMP_TO_EDGE);
+        }
+
+        let idx = cpu_ref::g11_stream_indices();
+        let mut bufs = [0u32; 2];
+        let mut cpu_verts = Vec::with_capacity(cpu_ref::STREAM_TOTAL_VERTS);
+        cpu_ref::g11_stream_fill_verts(0.0, &mut cpu_verts);
+        unsafe {
+            (gl.gen_buffers)(2, bufs.as_mut_ptr());
+            (gl.bind_buffer)(GL_ARRAY_BUFFER, bufs[0]);
+            (gl.buffer_data)(
+                GL_ARRAY_BUFFER,
+                std::mem::size_of_val(cpu_verts.as_slice()) as GLsizeiptr,
+                cpu_verts.as_ptr().cast(),
+                GL_STREAM_DRAW,
+            );
+            (gl.bind_buffer)(GL_ELEMENT_ARRAY_BUFFER, bufs[1]);
+            (gl.buffer_data)(
+                GL_ELEMENT_ARRAY_BUFFER,
+                std::mem::size_of_val(idx.as_slice()) as GLsizeiptr,
+                idx.as_ptr().cast(),
+                GL_STATIC_DRAW,
+            );
+        }
+
+        Ok(Self {
+            u_transform: gl.uloc(prog, c"uTransform"),
+            u_light_skin: gl.uloc(prog, c"uLightSkin"),
+            u_tex: gl.uloc(prog, c"uTex"),
+            prog,
+            texs,
+            dyn_vbo: bufs[0],
+            ebo: bufs[1],
+            cpu_verts,
+            es2: ctx.dialect.is_es2(),
+        })
+    }
+
+    fn draw(&mut self, gl: &GlFns, phase: f32) {
+        clear_rgba(gl, cpu_ref::CLEAR_BG, GL_COLOR_BUFFER_BIT);
+        cpu_ref::g11_stream_fill_verts(phase, &mut self.cpu_verts);
+        let bytes = std::mem::size_of_val(self.cpu_verts.as_slice()) as GLsizeiptr;
+        unsafe {
+            (gl.bind_buffer)(GL_ARRAY_BUFFER, self.dyn_vbo);
+            if !self.es2 {
+                // ES3 / GL33: orphan buffer + MapBufferRange(WRITE | INVALIDATE) with glBufferSubData fallback
+                (gl.buffer_data)(GL_ARRAY_BUFFER, bytes, std::ptr::null(), GL_STREAM_DRAW);
+                let mut mapped_ok = false;
+                if let (Some(map_fn), Some(unmap_fn)) = (gl.map_buffer_range, gl.unmap_buffer) {
+                    let dst = map_fn(GL_ARRAY_BUFFER, 0, bytes, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+                    if !dst.is_null() {
+                        std::ptr::copy_nonoverlapping(
+                            self.cpu_verts.as_ptr() as *const u8,
+                            dst as *mut u8,
+                            bytes as usize,
+                        );
+                        unmap_fn(GL_ARRAY_BUFFER);
+                        mapped_ok = true;
+                    }
+                }
+                if !mapped_ok {
+                    (gl.buffer_sub_data)(GL_ARRAY_BUFFER, 0, bytes, self.cpu_verts.as_ptr().cast());
+                }
+            } else {
+                // ES2: glBufferData(..., GL_STREAM_DRAW) every pass
+                (gl.buffer_data)(GL_ARRAY_BUFFER, bytes, self.cpu_verts.as_ptr().cast(), GL_STREAM_DRAW);
+            }
+
+            (gl.use_program)(self.prog);
+            (gl.bind_buffer)(GL_ELEMENT_ARRAY_BUFFER, self.ebo);
+            (gl.enable_vertex_attrib_array)(0);
+            (gl.vertex_attrib_pointer)(0, 3, GL_FLOAT, GL_FALSE, 28, std::ptr::null());
+            (gl.enable_vertex_attrib_array)(1);
+            (gl.vertex_attrib_pointer)(1, 4, GL_BYTE, GL_TRUE, 28, 12 as *const c_void);
+            (gl.enable_vertex_attrib_array)(2);
+            (gl.vertex_attrib_pointer)(2, 2, GL_FLOAT, GL_FALSE, 28, 16 as *const c_void);
+            (gl.enable_vertex_attrib_array)(3);
+            (gl.vertex_attrib_pointer)(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, 28, 24 as *const c_void);
+
+            (gl.active_texture)(GL_TEXTURE0);
+            (gl.uniform1i)(self.u_tex, 0);
+            for d in 0..cpu_ref::STREAM_DRAWS {
+                let (xform, lskin) = cpu_ref::g11_stream_draw_uniforms(d, phase);
+                (gl.bind_texture)(GL_TEXTURE_2D, self.texs[d % 4]);
+                (gl.uniform4fv)(self.u_transform, 1, xform.as_ptr());
+                (gl.uniform4fv)(self.u_light_skin, 4, lskin.as_ptr().cast());
+                let byte_off = (d * cpu_ref::STREAM_IDX_PER_DRAW * 2) as *const c_void;
+                (gl.draw_elements)(GL_TRIANGLES, cpu_ref::STREAM_IDX_PER_DRAW as GLsizei, GL_UNSIGNED_SHORT, byte_off);
+            }
+
+            for loc in 0..4 {
+                (gl.disable_vertex_attrib_array)(loc);
+            }
+        }
+    }
+}
+
+impl GlesWorkload for G11StreamDynamicDraw {
+    fn per_pass(&self) -> f64 {
+        cpu_ref::STREAM_TOTAL_TRIS as f64 / 1e6
+    }
+    fn pass(&mut self, ctx: &GlContext, _fbo: GLuint, seq: u64) {
+        self.draw(&ctx.gl, (seq % 256) as f32 * 0.04);
+    }
+    fn probe(&mut self, ctx: &GlContext, _fbo: GLuint) -> Vec<Probe> {
+        self.draw(&ctx.gl, 0.0);
+        cpu_ref::g11_stream_draw_probes()
+    }
+    fn destroy(&mut self, gl: &GlFns) {
+        unsafe {
+            (gl.delete_program)(self.prog);
+            (gl.delete_textures)(4, self.texs.as_ptr());
+            (gl.delete_buffers)(2, [self.dyn_vbo, self.ebo].as_ptr());
+        }
+    }
+}
+
+// ============================================================================
+// G11.3: High-Register-Pressure Ubershader (16 Tiles × 384 Tris, 4 Bitmask Modes)
+// ============================================================================
+
+struct G11Ubershader {
+    prog: GLuint,
+    bufs: [GLuint; 6], // pos, nrm, uv, bone_idx, bone_w, ebo
+    tex_albedo: GLuint,
+    tex_detail: GLuint,
+    idx_count: GLsizei,
+    u_bones: GLint,
+    u_tile_rect: GLint,
+    u_params: GLint,
+    u_flags: GLint,
+    u_flag_bits0: GLint,
+    u_flag_bit4: GLint,
+    u_light_pos: GLint,
+    u_light_col: GLint,
+    u_albedo: GLint,
+    u_detail: GLint,
+    es2: bool,
+}
+
+impl G11Ubershader {
+    fn new(ctx: &GlContext) -> Result<Self, String> {
+        let gl = &ctx.gl;
+        let es2 = ctx.dialect.is_es2();
+        let vs = sh::g11_uber_vs(ctx.dialect);
+        let fs = sh::g11_uber_fs(ctx.dialect);
+        let prog =
+            gl.compile_program(&vs, &fs, &[(0, "aPos"), (1, "aNrm"), (2, "aUv"), (3, "aBoneIdx"), (4, "aBoneW")])?;
+
+        let mesh = cpu_ref::g11_uber_mesh();
+        let mut bufs = [0u32; 6];
+        unsafe {
+            (gl.gen_buffers)(6, bufs.as_mut_ptr());
+            let up = |b: GLuint, d: &[f32]| {
+                (gl.bind_buffer)(GL_ARRAY_BUFFER, b);
+                (gl.buffer_data)(
+                    GL_ARRAY_BUFFER,
+                    std::mem::size_of_val(d) as GLsizeiptr,
+                    d.as_ptr().cast(),
+                    GL_STATIC_DRAW,
+                );
+            };
+            up(bufs[0], &mesh.pos);
+            up(bufs[1], &mesh.nrm);
+            up(bufs[2], &mesh.uv);
+            up(bufs[3], &mesh.bone_idx);
+            up(bufs[4], &mesh.bone_w);
+            (gl.bind_buffer)(GL_ELEMENT_ARRAY_BUFFER, bufs[5]);
+            (gl.buffer_data)(
+                GL_ELEMENT_ARRAY_BUFFER,
+                std::mem::size_of_val(mesh.indices.as_slice()) as GLsizeiptr,
+                mesh.indices.as_ptr().cast(),
+                GL_STATIC_DRAW,
+            );
+        }
+
+        let mut da = Vec::with_capacity(64 * 64 * 4);
+        let mut dd = Vec::with_capacity(64 * 64 * 4);
+        for y in 0..64 {
+            for x in 0..64 {
+                da.extend_from_slice(&cpu_ref::g11_uber_albedo_texel(x, y));
+                dd.extend_from_slice(&cpu_ref::g11_uber_detail_texel(x, y));
+            }
+        }
+        let tex_albedo = make_rgba_tex(gl, 64, 64, &da, false, GL_NEAREST, GL_CLAMP_TO_EDGE);
+        let tex_detail = make_rgba_tex(gl, 64, 64, &dd, false, GL_NEAREST, GL_CLAMP_TO_EDGE);
+
+        Ok(Self {
+            u_bones: gl.uloc(prog, c"uBones"),
+            u_tile_rect: gl.uloc(prog, c"uTileRect"),
+            u_params: gl.uloc(prog, c"uParams"),
+            u_flags: if !es2 { gl.uloc(prog, c"uFlags") } else { -1 },
+            u_flag_bits0: if es2 { gl.uloc(prog, c"uFlagBits0") } else { -1 },
+            u_flag_bit4: if es2 { gl.uloc(prog, c"uFlagBit4") } else { -1 },
+            u_light_pos: gl.uloc(prog, c"uLightPos"),
+            u_light_col: gl.uloc(prog, c"uLightCol"),
+            u_albedo: gl.uloc(prog, c"uAlbedo"),
+            u_detail: gl.uloc(prog, c"uDetail"),
+            prog,
+            bufs,
+            tex_albedo,
+            tex_detail,
+            idx_count: mesh.indices.len() as GLsizei,
+            es2,
+        })
+    }
+
+    fn draw(&self, gl: &GlFns, phase: f32) {
+        clear_rgba(gl, cpu_ref::CLEAR_BG, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        let bones = cpu_ref::g11_uber_bones(phase);
+        let flat_bones: Vec<f32> = bones.iter().flat_map(|m| *m).collect();
+        unsafe {
+            (gl.enable)(GL_DEPTH_TEST);
+            (gl.depth_func)(GL_LESS);
+            (gl.use_program)(self.prog);
+            (gl.uniform_matrix4fv)(self.u_bones, 16, GL_FALSE, flat_bones.as_ptr());
+            (gl.uniform4fv)(self.u_light_pos, 3, cpu_ref::UBER_LIGHT_POS.as_ptr().cast());
+            (gl.uniform4fv)(self.u_light_col, 3, cpu_ref::UBER_LIGHT_COL.as_ptr().cast());
+            (gl.active_texture)(GL_TEXTURE0);
+            (gl.bind_texture)(GL_TEXTURE_2D, self.tex_albedo);
+            (gl.uniform1i)(self.u_albedo, 0);
+            (gl.active_texture)(GL_TEXTURE0 + 1);
+            (gl.bind_texture)(GL_TEXTURE_2D, self.tex_detail);
+            (gl.uniform1i)(self.u_detail, 1);
+
+            for (loc, (b, comps)) in [(0, 3), (1, 3), (2, 2), (3, 4), (4, 4)].into_iter().enumerate() {
+                (gl.bind_buffer)(GL_ARRAY_BUFFER, self.bufs[b]);
+                (gl.enable_vertex_attrib_array)(loc as GLuint);
+                (gl.vertex_attrib_pointer)(loc as GLuint, comps, GL_FLOAT, GL_FALSE, 0, std::ptr::null());
+            }
+            (gl.bind_buffer)(GL_ELEMENT_ARRAY_BUFFER, self.bufs[5]);
+
+            for tile in 0..cpu_ref::UBER_TILES {
+                let col = tile % 4;
+                let row = tile / 4;
+                let flags = cpu_ref::UBER_FLAGS[(col + row) % 4];
+                let cx = -1.0 + (col as f32 + 0.5) * 0.5;
+                let cy = -1.0 + (row as f32 + 0.5) * 0.5;
+                (gl.uniform4fv)(self.u_tile_rect, 1, [cx, cy, 0.25, 0.25].as_ptr());
+                (gl.uniform4fv)(self.u_params, 1, [phase, tile as f32, 0.28, 0.85 + 0.02 * tile as f32].as_ptr());
+                if self.es2 {
+                    let fb = [
+                        if (flags & 1) != 0 { 1.0f32 } else { 0.0 },
+                        if (flags & 2) != 0 { 1.0 } else { 0.0 },
+                        if (flags & 4) != 0 { 1.0 } else { 0.0 },
+                        if (flags & 8) != 0 { 1.0 } else { 0.0 },
+                    ];
+                    (gl.uniform4fv)(self.u_flag_bits0, 1, fb.as_ptr());
+                    (gl.uniform1f)(self.u_flag_bit4, if (flags & 16) != 0 { 1.0 } else { 0.0 });
+                } else {
+                    (gl.uniform1i)(self.u_flags, flags);
+                }
+                (gl.draw_elements)(GL_TRIANGLES, self.idx_count, GL_UNSIGNED_SHORT, std::ptr::null());
+            }
+
+            for loc in 0..5 {
+                (gl.disable_vertex_attrib_array)(loc);
+            }
+            (gl.active_texture)(GL_TEXTURE0);
+            (gl.disable)(GL_DEPTH_TEST);
+        }
+    }
+}
+
+impl GlesWorkload for G11Ubershader {
+    fn mode(&self) -> TestMode {
+        if self.es2 {
+            TestMode::Reduced
+        } else {
+            TestMode::Core
+        }
+    }
+    fn per_pass(&self) -> f64 {
+        (W * H) as f64 / 1e6
+    }
+    fn pass(&mut self, ctx: &GlContext, _fbo: GLuint, seq: u64) {
+        self.draw(&ctx.gl, (seq % 256) as f32 * 0.02);
+    }
+    fn probe(&mut self, ctx: &GlContext, _fbo: GLuint) -> Vec<Probe> {
+        self.draw(&ctx.gl, 0.0);
+        cpu_ref::g11_ubershader_probes()
+    }
+    fn destroy(&mut self, gl: &GlFns) {
+        unsafe {
+            (gl.delete_program)(self.prog);
+            (gl.delete_buffers)(6, self.bufs.as_ptr());
+            (gl.delete_textures)(2, [self.tex_albedo, self.tex_detail].as_ptr());
         }
     }
 }

@@ -335,6 +335,7 @@ fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     let (th, gap) = (92.0, 11.0);
     let basic_est = app.plan_basic().estimate().round() as i32;
     let full_est = app.plan_full().estimate().round() as i32;
+    let full_groups = FullGroup::ALL.len();
     let full_total = FullTestId::ALL.len();
     let full_app = FullTestId::applicable_count(app.api);
     let minutes = (app.stress_seconds / 60.0).round() as i32;
@@ -354,8 +355,8 @@ fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             lang.pick("Full 覆盖与吞吐测试", "Full Coverage & Perf"),
             tr(
                 lang,
-                format!("9 组 {full_app}/{full_total} 项指令覆盖 + 吞吐 · 约 {full_est} 秒"),
-                format!("9 groups, {full_app}/{full_total} coverage + perf · ~{full_est} s"),
+                format!("{full_groups} 组 {full_app}/{full_total} 项指令覆盖 + 吞吐 · 约 {full_est} 秒"),
+                format!("{full_groups} groups, {full_app}/{full_total} coverage + perf · ~{full_est} s"),
             ),
             avail,
         ),
@@ -1627,8 +1628,8 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             draw_row(p, i + 1, test_name(lang, bt), va, vb, show(ta), show(tb), compare_test_delta(ta, tb));
         }
     } else {
-        // Full summary: Coverage + Official/Partial + 9 Group rollups
-        let rows = 11usize;
+        // Full summary: Coverage + Official/Partial + Group rollups
+        let rows = FullGroup::ALL.len() + 2;
         let rh = (rows_bottom - rows_top) / rows as f32;
         let draw_line = |p: &mut Painter, i: usize, label: &str, sa: &str, sb: &str, delta: &str, dc: Color| {
             let y = rows_top + i as f32 * rh;

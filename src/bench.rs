@@ -840,8 +840,8 @@ mod tests {
         assert!((40.0..70.0).contains(&basic.estimate()), "{}", basic.estimate());
 
         let full_es3 = Plan::full(GraphicsApi::Gles3, 2.0, false);
-        assert_eq!(full_es3.tests.len(), 21);
-        assert!((45.0..75.0).contains(&full_es3.estimate()), "{}", full_es3.estimate());
+        assert_eq!(full_es3.tests.len(), crate::score::FullTestId::ALL.len());
+        assert!((55.0..95.0).contains(&full_es3.estimate()), "{}", full_es3.estimate());
 
         let full_es2 = Plan::full(GraphicsApi::Gles2, 2.0, false);
         assert!(full_es2.estimate() < full_es3.estimate());

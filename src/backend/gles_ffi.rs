@@ -33,6 +33,14 @@ pub const GL_DST_ALPHA: GLenum = 0x0304;
 pub const GL_ONE_MINUS_DST_ALPHA: GLenum = 0x0305;
 pub const GL_DST_COLOR: GLenum = 0x0306;
 pub const GL_ONE_MINUS_DST_COLOR: GLenum = 0x0307;
+pub const GL_CONSTANT_COLOR: GLenum = 0x8001;
+pub const GL_ONE_MINUS_CONSTANT_COLOR: GLenum = 0x8002;
+pub const GL_CONSTANT_ALPHA: GLenum = 0x8003;
+pub const GL_ONE_MINUS_CONSTANT_ALPHA: GLenum = 0x8004;
+pub const GL_SRC1_COLOR_EXT: GLenum = 0x88F9;
+pub const GL_ONE_MINUS_SRC1_COLOR_EXT: GLenum = 0x88FA;
+pub const GL_SRC1_ALPHA_EXT: GLenum = 0x8589;
+pub const GL_ONE_MINUS_SRC1_ALPHA_EXT: GLenum = 0x88FB;
 pub const GL_NEVER: GLenum = 0x0200;
 pub const GL_LESS: GLenum = 0x0201;
 pub const GL_EQUAL: GLenum = 0x0202;
@@ -57,6 +65,7 @@ pub const GL_TEXTURE_2D: GLenum = 0x0DE1;
 pub const GL_TEXTURE_2D_ARRAY: GLenum = 0x8C1A;
 pub const GL_TEXTURE_CUBE_MAP: GLenum = 0x8513;
 pub const GL_TEXTURE_CUBE_MAP_POSITIVE_X: GLenum = 0x8515;
+pub const GL_BYTE: GLenum = 0x1400;
 pub const GL_UNSIGNED_BYTE: GLenum = 0x1401;
 pub const GL_UNSIGNED_SHORT: GLenum = 0x1403;
 pub const GL_INT: GLenum = 0x1404;
@@ -114,8 +123,11 @@ pub const GL_TEXTURE0: GLenum = 0x84C0;
 pub const GL_ARRAY_BUFFER: GLenum = 0x8892;
 pub const GL_ELEMENT_ARRAY_BUFFER: GLenum = 0x8893;
 pub const GL_UNIFORM_BUFFER: GLenum = 0x8A11;
+pub const GL_STREAM_DRAW: GLenum = 0x88E0;
 pub const GL_STATIC_DRAW: GLenum = 0x88E4;
 pub const GL_DYNAMIC_DRAW: GLenum = 0x88E8;
+pub const GL_MAP_WRITE_BIT: GLbitfield = 0x0002;
+pub const GL_MAP_INVALIDATE_BUFFER_BIT: GLbitfield = 0x0008;
 pub const GL_FRAGMENT_SHADER: GLenum = 0x8B30;
 pub const GL_VERTEX_SHADER: GLenum = 0x8B31;
 pub const GL_COMPILE_STATUS: GLenum = 0x8B81;
@@ -140,6 +152,7 @@ pub const GL_STENCIL_BUFFER_BIT: GLbitfield = 0x0000_0400;
 pub const GL_PRIMITIVE_RESTART: GLenum = 0x8F9D;
 pub const GL_PRIMITIVE_RESTART_FIXED_INDEX: GLenum = 0x8D69;
 pub const GL_MAJOR_VERSION: GLenum = 0x821B;
+pub const GL_NUM_EXTENSIONS: GLenum = 0x821D;
 pub const GL_INVALID_INDEX: GLuint = 0xFFFF_FFFF;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,6 +204,7 @@ pub struct GlFns {
     pub depth_func: unsafe extern "system" fn(GLenum),
     pub cull_face: unsafe extern "system" fn(GLenum),
     pub front_face: unsafe extern "system" fn(GLenum),
+    pub blend_color: unsafe extern "system" fn(GLfloat, GLfloat, GLfloat, GLfloat),
     pub blend_func_separate: unsafe extern "system" fn(GLenum, GLenum, GLenum, GLenum),
     pub blend_equation_separate: unsafe extern "system" fn(GLenum, GLenum),
     pub stencil_func_separate: unsafe extern "system" fn(GLenum, GLenum, GLint, GLuint),
@@ -280,7 +294,30 @@ pub struct GlFns {
     pub blit_framebuffer:
         Option<unsafe extern "system" fn(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum)>,
     pub primitive_restart_index: Option<unsafe extern "system" fn(GLuint)>,
+    pub get_stringi: Option<unsafe extern "system" fn(GLenum, GLuint) -> *const u8>,
+    pub map_buffer_range: Option<unsafe extern "system" fn(GLenum, GLintptr, GLsizeiptr, GLbitfield) -> *mut c_void>,
+    pub unmap_buffer: Option<unsafe extern "system" fn(GLenum) -> GLboolean>,
+    pub framebuffer_fetch_barrier_ext: Option<unsafe extern "system" fn()>,
+    pub copy_image_sub_data: Option<CopyImageSubDataFn>,
 }
+
+pub type CopyImageSubDataFn = unsafe extern "system" fn(
+    GLuint,
+    GLenum,
+    GLint,
+    GLint,
+    GLint,
+    GLint,
+    GLuint,
+    GLenum,
+    GLint,
+    GLint,
+    GLint,
+    GLint,
+    GLsizei,
+    GLsizei,
+    GLsizei,
+);
 
 impl GlFns {
     pub fn load_with(mut get_proc: impl FnMut(&CStr) -> *const c_void) -> Result<Self, String> {
@@ -325,6 +362,7 @@ impl GlFns {
             depth_func: req!("glDepthFunc"),
             cull_face: req!("glCullFace"),
             front_face: req!("glFrontFace"),
+            blend_color: req!("glBlendColor"),
             blend_func_separate: req!("glBlendFuncSeparate"),
             blend_equation_separate: req!("glBlendEquationSeparate"),
             stencil_func_separate: req!("glStencilFuncSeparate"),
@@ -406,6 +444,11 @@ impl GlFns {
             draw_buffers: opt!("glDrawBuffers"),
             blit_framebuffer: opt!("glBlitFramebuffer"),
             primitive_restart_index: opt!("glPrimitiveRestartIndex"),
+            get_stringi: opt!("glGetStringi"),
+            map_buffer_range: opt!("glMapBufferRange", "glMapBufferRangeEXT"),
+            unmap_buffer: opt!("glUnmapBuffer", "glUnmapBufferOES"),
+            framebuffer_fetch_barrier_ext: opt!("glFramebufferFetchBarrierEXT"),
+            copy_image_sub_data: opt!("glCopyImageSubDataEXT", "glCopyImageSubDataOES", "glCopyImageSubData"),
         })
     }
 
@@ -415,6 +458,26 @@ impl GlFns {
             return String::new();
         }
         unsafe { CStr::from_ptr(p.cast()) }.to_string_lossy().trim().to_string()
+    }
+
+    /// Collects the extension list on Desktop GL 3.3 Core via `glGetStringi` without triggering `GL_INVALID_ENUM`.
+    pub fn extensions_core(&self) -> String {
+        let Some(get_si) = self.get_stringi else {
+            return String::new();
+        };
+        let mut count = 0;
+        unsafe { (self.get_integerv)(GL_NUM_EXTENSIONS, &mut count) };
+        let mut out = String::new();
+        for i in 0..count.max(0) as GLuint {
+            let p = unsafe { get_si(GL_EXTENSIONS, i) };
+            if !p.is_null() {
+                if !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str(&unsafe { CStr::from_ptr(p.cast()) }.to_string_lossy());
+            }
+        }
+        out
     }
 
     pub fn clear_depth_val(&self, d: f32) {
@@ -503,6 +566,10 @@ impl GlFns {
     }
 }
 
+pub fn has_extension_token(exts: &str, name: &str) -> bool {
+    exts.split_whitespace().any(|e| e == name)
+}
+
 /// Active headless GLES / desktop GL context plus metadata and capabilities.
 pub struct GlContext {
     pub gl: GlFns,
@@ -511,6 +578,10 @@ pub struct GlContext {
     pub has_instancing: bool,
     pub has_oes_derivatives: bool,
     pub has_packed_depth_stencil: bool,
+    pub has_ext_fbfetch: bool,
+    pub has_ext_fbfetch_non_coherent: bool,
+    pub has_ext_copy_image: bool,
+    pub has_ext_blend_func_extended: bool,
     pub default_vao: GLuint,
     _guard: PlatformGuard,
 }
@@ -889,8 +960,16 @@ mod platform {
                 || (gl.draw_elements_instanced.is_some()
                     && gl.vertex_attrib_divisor.is_some()
                     && (exts.contains("EXT_instanced_arrays") || exts.contains("ANGLE_instanced_arrays")));
-            let has_oes_derivatives = want_es3 || exts.contains("GL_OES_standard_derivatives");
-            let has_packed_depth_stencil = want_es3 || exts.contains("GL_OES_packed_depth_stencil");
+            let has_oes_derivatives = want_es3 || has_extension_token(&exts, "GL_OES_standard_derivatives");
+            let has_packed_depth_stencil = want_es3 || has_extension_token(&exts, "GL_OES_packed_depth_stencil");
+            let has_ext_fbfetch = has_extension_token(&exts, "GL_EXT_shader_framebuffer_fetch");
+            let has_ext_fbfetch_non_coherent =
+                has_extension_token(&exts, "GL_EXT_shader_framebuffer_fetch_non_coherent")
+                    && gl.framebuffer_fetch_barrier_ext.is_some();
+            let has_ext_copy_image = (has_extension_token(&exts, "GL_EXT_copy_image")
+                || has_extension_token(&exts, "GL_OES_copy_image"))
+                && gl.copy_image_sub_data.is_some();
+            let has_ext_blend_func_extended = has_extension_token(&exts, "GL_EXT_blend_func_extended");
 
             let mut default_vao = 0;
             if want_es3 {
@@ -917,6 +996,10 @@ mod platform {
                 has_instancing,
                 has_oes_derivatives,
                 has_packed_depth_stencil,
+                has_ext_fbfetch,
+                has_ext_fbfetch_non_coherent,
+                has_ext_copy_image,
+                has_ext_blend_func_extended,
                 default_vao,
                 _guard: guard,
             })
@@ -1062,7 +1145,10 @@ mod platform {
             }
 
             let dialect = if api == GraphicsApi::Gles2 { GlDialect::Gl33CompatEs2 } else { GlDialect::Gl33CompatEs3 };
+            let core_exts = gl.extensions_core();
             let has_instancing = gl.draw_elements_instanced.is_some() && gl.vertex_attrib_divisor.is_some();
+            let has_ext_copy_image =
+                has_extension_token(&core_exts, "GL_ARB_copy_image") && gl.copy_image_sub_data.is_some();
             Ok(GlContext {
                 gl,
                 info: ApiInfo {
@@ -1079,6 +1165,10 @@ mod platform {
                 has_instancing,
                 has_oes_derivatives: true,
                 has_packed_depth_stencil: true,
+                has_ext_fbfetch: false,
+                has_ext_fbfetch_non_coherent: false,
+                has_ext_copy_image,
+                has_ext_blend_func_extended: true,
                 default_vao,
                 _guard: guard,
             })
@@ -1137,6 +1227,10 @@ mod platform {
             has_instancing,
             has_oes_derivatives,
             has_packed_depth_stencil,
+            has_ext_fbfetch: false,
+            has_ext_fbfetch_non_coherent: false,
+            has_ext_copy_image: false,
+            has_ext_blend_func_extended: false,
             default_vao: 0,
             _guard: (),
         })

@@ -3,7 +3,7 @@
 //!   `COLOR_ATTACHMENT_WRITE -> FRAGMENT_SHADER_READ` image memory barriers
 //! - Same-RenderPass `8×8` feedback chain stamp + staging readback fence
 //! - Precompiled SPIR-V 1.0 modules embedded via `build.rs` (zero runtime `glslc`)
-//! - All 6 Basic and all 20 Full instruction & pipeline coverage workloads
+//! - All 6 Basic and all 26 applicable Full instruction, extension & frame-graph workloads
 
 #![allow(clippy::too_many_arguments, dead_code)]
 
@@ -348,6 +348,7 @@ struct PipelineDesc {
     stencil_front: VkStencilOpState,
     stencil_back: VkStencilOpState,
     blends: Vec<VkPipelineColorBlendAttachmentState>,
+    blend_constants: [f32; 4],
 }
 
 impl PipelineDesc {
@@ -386,6 +387,7 @@ impl PipelineDesc {
             stencil_front: VkStencilOpState::default(),
             stencil_back: VkStencilOpState::default(),
             blends: vec![VkPipelineColorBlendAttachmentState::default()],
+            blend_constants: [0.0; 4],
         }
     }
 
@@ -424,6 +426,7 @@ impl PipelineDesc {
             stencil_front: VkStencilOpState::default(),
             stencil_back: VkStencilOpState::default(),
             blends: vec![VkPipelineColorBlendAttachmentState::default()],
+            blend_constants: [0.0; 4],
         }
     }
 }
@@ -431,6 +434,16 @@ impl PipelineDesc {
 fn create_pipeline(
     ctx: &VkContext,
     rp: VkRenderPass,
+    layout: VkPipelineLayout,
+    desc: &PipelineDesc,
+) -> Result<VkPipeline, String> {
+    create_pipeline_subpass(ctx, rp, 0, layout, desc)
+}
+
+fn create_pipeline_subpass(
+    ctx: &VkContext,
+    rp: VkRenderPass,
+    subpass: u32,
     layout: VkPipelineLayout,
     desc: &PipelineDesc,
 ) -> Result<VkPipeline, String> {
@@ -545,7 +558,7 @@ fn create_pipeline(
         logicOp: 0,
         attachmentCount: desc.blends.len() as u32,
         pAttachments: desc.blends.as_ptr(),
-        blendConstants: [0.0; 4],
+        blendConstants: desc.blend_constants,
     };
     let dyn_states = [VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR];
     let dyn_ci = VkPipelineDynamicStateCreateInfo {
@@ -572,7 +585,7 @@ fn create_pipeline(
         pDynamicState: &dyn_ci,
         layout,
         renderPass: rp,
-        subpass: 0,
+        subpass,
         basePipelineHandle: VK_NULL_HANDLE,
         basePipelineIndex: -1,
     };
@@ -602,6 +615,7 @@ struct VkEngine {
     rp_load: VkRenderPass,
     colors: Vec<VkTex>,
     depths: Vec<VkTex>,
+    ring_supports_input_attachment: bool,
     fbos: [VkFramebuffer; RING_LEN],
     color_layouts: [u32; RING_LEN],
     staging: VkBuf,
@@ -659,23 +673,60 @@ impl VkEngine {
         let mut colors = Vec::with_capacity(RING_LEN);
         let mut depths = Vec::with_capacity(RING_LEN);
         let mut fbos = [VK_NULL_HANDLE; RING_LEN];
+        let mut ring_supports_input_attachment = true;
+        let base_ring_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+            | VK_IMAGE_USAGE_SAMPLED_BIT
+            | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+            | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         for (i, fbo_slot) in fbos.iter_mut().enumerate() {
-            let col = VkTex::new(
-                ctx,
-                W as u32,
-                H as u32,
-                VK_FORMAT_R8G8B8A8_UNORM,
-                1,
-                1,
-                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-                    | VK_IMAGE_USAGE_SAMPLED_BIT
-                    | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
-                    | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                0,
-                VK_IMAGE_VIEW_TYPE_2D,
-                VK_IMAGE_ASPECT_COLOR_BIT,
-                identity_swizzle(),
-            )?;
+            let col = if ring_supports_input_attachment {
+                match VkTex::new(
+                    ctx,
+                    W as u32,
+                    H as u32,
+                    VK_FORMAT_R8G8B8A8_UNORM,
+                    1,
+                    1,
+                    base_ring_usage | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT,
+                    0,
+                    VK_IMAGE_VIEW_TYPE_2D,
+                    VK_IMAGE_ASPECT_COLOR_BIT,
+                    identity_swizzle(),
+                ) {
+                    Ok(t) => t,
+                    Err(_) if i == 0 => {
+                        ring_supports_input_attachment = false;
+                        VkTex::new(
+                            ctx,
+                            W as u32,
+                            H as u32,
+                            VK_FORMAT_R8G8B8A8_UNORM,
+                            1,
+                            1,
+                            base_ring_usage,
+                            0,
+                            VK_IMAGE_VIEW_TYPE_2D,
+                            VK_IMAGE_ASPECT_COLOR_BIT,
+                            identity_swizzle(),
+                        )?
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else {
+                VkTex::new(
+                    ctx,
+                    W as u32,
+                    H as u32,
+                    VK_FORMAT_R8G8B8A8_UNORM,
+                    1,
+                    1,
+                    base_ring_usage,
+                    0,
+                    VK_IMAGE_VIEW_TYPE_2D,
+                    VK_IMAGE_ASPECT_COLOR_BIT,
+                    identity_swizzle(),
+                )?
+            };
             let dep = VkTex::new(
                 ctx,
                 W as u32,
@@ -723,15 +774,15 @@ impl VkEngine {
         let quad_ib = VkBuf::from_slice(ctx, &QIDX, VK_BUFFER_USAGE_INDEX_BUFFER_BIT)?;
 
         let pool_sizes = [
-            VkDescriptorPoolSize { r#type: VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, descriptorCount: 64 },
-            VkDescriptorPoolSize { r#type: VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, descriptorCount: 128 },
-            VkDescriptorPoolSize { r#type: VK_DESCRIPTOR_TYPE_SAMPLER, descriptorCount: 128 },
+            VkDescriptorPoolSize { r#type: VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, descriptorCount: 128 },
+            VkDescriptorPoolSize { r#type: VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, descriptorCount: 192 },
+            VkDescriptorPoolSize { r#type: VK_DESCRIPTOR_TYPE_SAMPLER, descriptorCount: 192 },
         ];
         let dpci = VkDescriptorPoolCreateInfo {
             sType: VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
             pNext: std::ptr::null(),
             flags: VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
-            maxSets: 64,
+            maxSets: 128,
             poolSizeCount: pool_sizes.len() as u32,
             pPoolSizes: pool_sizes.as_ptr(),
         };
@@ -768,6 +819,7 @@ impl VkEngine {
             rp_load,
             colors,
             depths,
+            ring_supports_input_attachment,
             fbos,
             color_layouts: [VK_IMAGE_LAYOUT_UNDEFINED; RING_LEN],
             staging,
@@ -1174,7 +1226,7 @@ impl VkEngine {
     }
 
     /// Draws the `8×8` feedback chain stamp INSIDE the currently active RenderPass.
-    fn cmd_stamp_in_pass(&mut self, ctx: &VkContext, slot: usize, seq: u64) {
+    fn cmd_stamp_in_pass_pipe(&mut self, ctx: &VkContext, slot: usize, seq: u64, pipe_override: Option<VkPipeline>) {
         let prev_slot = (slot + RING_LEN - 1) % RING_LEN;
         let uvs = cpu_ref::chain_sample_uvs(seq);
         let mix_v = cpu_ref::chain_seq_mix(seq);
@@ -1208,8 +1260,9 @@ impl VkEngine {
         ];
         let dyn_off = self.alloc_ubo_f32(&ubo);
         self.set_full_viewport_scissor(ctx, W, H);
+        let pipe = pipe_override.unwrap_or(self.chain_pipe);
         unsafe {
-            (ctx.vk.cmd_bind_pipeline)(self.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, self.chain_pipe);
+            (ctx.vk.cmd_bind_pipeline)(self.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
             (ctx.vk.cmd_bind_descriptor_sets)(
                 self.cmd,
                 VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -1451,6 +1504,10 @@ trait VkWorkload {
     fn max_chunk(&self) -> u32 {
         64
     }
+    /// Optional chain-stamp pipeline compatible with a workload's custom multi-subpass RenderPass.
+    fn stamp_pipeline(&self) -> Option<VkPipeline> {
+        None
+    }
     /// Records one complete pass into `ring.colors[slot]`, leaving the final RenderPass
     /// OPEN on `ring.fbos[slot]` so `engine.cmd_stamp_in_pass` executes in the SAME RenderPass!
     fn record_pass(&mut self, ctx: &VkContext, eng: &mut VkEngine, slot: usize, seq: u64, probe: bool);
@@ -1644,7 +1701,7 @@ fn run_vk_batch(
                 continue;
             }
             work.record_pass(ctx, eng, slot, cur_seq, false);
-            eng.cmd_stamp_in_pass(ctx, slot, cur_seq);
+            eng.cmd_stamp_in_pass_pipe(ctx, slot, cur_seq, work.stamp_pipeline());
             unsafe { (ctx.vk.cmd_end_render_pass)(eng.cmd) };
             // Explicit COLOR_ATTACHMENT_WRITE -> FRAGMENT_SHADER_READ image memory barrier!
             eng.transition_ring(ctx, slot, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -1832,6 +1889,12 @@ fn create_vk_workload(ctx: &VkContext, eng: &mut VkEngine, test: BenchTest) -> R
         BenchTest::Full(FullTestId::FboKeepLoad) => Ok(Box::new(VkG8KeepLoad::new(ctx, eng)?)),
         BenchTest::Full(FullTestId::GeomInstancingId) => Ok(Box::new(VkG9Inst::new(ctx, eng)?)),
         BenchTest::Full(FullTestId::GeomIndexedRestart) => Ok(Box::new(VkG9Restart::new(ctx, eng)?)),
+        BenchTest::Full(FullTestId::ExtFbfetchBlend) => Ok(Box::new(VkG10Fbfetch::new(ctx, eng)?)),
+        BenchTest::Full(FullTestId::ExtCopySubrect) => Ok(Box::new(VkG10CopySubrect::new(ctx, eng)?)),
+        BenchTest::Full(FullTestId::RopBlendExtended) => Ok(Box::new(VkG10BlendExtended::new(ctx, eng)?)),
+        BenchTest::Full(FullTestId::FboMultipassChain) => Ok(Box::new(VkG11Multipass::new(ctx, eng)?)),
+        BenchTest::Full(FullTestId::StreamDynamicDraw) => Ok(Box::new(VkG11StreamDraw::new(ctx, eng)?)),
+        BenchTest::Full(FullTestId::ShaderUbershader) => Ok(Box::new(VkG11Ubershader::new(ctx, eng)?)),
     }
 }
 
@@ -2136,6 +2199,7 @@ impl VkRocks {
             stencil_front: VkStencilOpState::default(),
             stencil_back: VkStencilOpState::default(),
             blends: vec![VkPipelineColorBlendAttachmentState::default()],
+            blend_constants: [0.0; 4],
         };
         let pipe = create_pipeline(ctx, eng.rp_clear, layout, &desc)?;
         let ds = VkEngine::alloc_ds(ctx, eng.desc_pool, dsl)?;
@@ -2467,6 +2531,7 @@ impl VkScene {
             stencil_front: VkStencilOpState::default(),
             stencil_back: VkStencilOpState::default(),
             blends: vec![VkPipelineColorBlendAttachmentState::default()],
+            blend_constants: [0.0; 4],
         };
         let ground_pipe = create_pipeline(ctx, eng.rp_clear, rocks.layout, &gdesc)?;
 
@@ -2702,6 +2767,7 @@ impl VkG4Int {
             stencil_front: VkStencilOpState::default(),
             stencil_back: VkStencilOpState::default(),
             blends: vec![VkPipelineColorBlendAttachmentState::default()],
+            blend_constants: [0.0; 4],
         };
         let pipe = create_pipeline(ctx, eng.rp_clear, layout, &desc)?;
         let ds = VkEngine::alloc_ds(ctx, eng.desc_pool, dsl)?;
@@ -2894,6 +2960,7 @@ impl VkG5Skin {
             stencil_front: VkStencilOpState::default(),
             stencil_back: VkStencilOpState::default(),
             blends: vec![VkPipelineColorBlendAttachmentState::default()],
+            blend_constants: [0.0; 4],
         };
         let pipe = create_pipeline(ctx, eng.rp_clear, layout, &desc)?;
         let ds = VkEngine::alloc_ds(ctx, eng.desc_pool, dsl)?;
@@ -4738,6 +4805,7 @@ impl VkG9Inst {
             stencil_front: VkStencilOpState::default(),
             stencil_back: VkStencilOpState::default(),
             blends: vec![VkPipelineColorBlendAttachmentState::default()],
+            blend_constants: [0.0; 4],
         };
         let pipe = create_pipeline(ctx, eng.rp_clear, layout, &desc)?;
         let ds = VkEngine::alloc_ds(ctx, eng.desc_pool, dsl)?;
@@ -4926,5 +4994,2605 @@ impl VkWorkload for VkG9Restart {
         self.strip_ib32.destroy(ctx);
         self.cull_vb.destroy(ctx);
         self.cull_ib.destroy(ctx);
+    }
+}
+
+// ============================================================================
+// G10.1: Framebuffer Fetch Nonlinear Blend (5-Subpass TBDR Input Attachment / Fallback)
+// ============================================================================
+
+struct VkFbfetchSubpass {
+    tile_b: VkTex,
+    rp_5sub: VkRenderPass,
+    fbos: [VkFramebuffer; RING_LEN],
+    pool: VkDescriptorPool,
+    base_dsl: VkDescriptorSetLayout,
+    base_layout: VkPipelineLayout,
+    base_pipe: VkPipeline,
+    base_ds: VkDescriptorSet,
+    sub_dsl: VkDescriptorSetLayout,
+    sub_layout: VkPipelineLayout,
+    sub_pipes: [VkPipeline; 4],
+    ds_att0: [VkDescriptorSet; RING_LEN],
+    ds_att1: VkDescriptorSet,
+    stamp_pipe: VkPipeline,
+}
+
+struct VkFbfetchFallback {
+    tex_a: VkTex,
+    tex_b: VkTex,
+    rp_off: VkRenderPass,
+    fb_a: VkFramebuffer,
+    fb_b: VkFramebuffer,
+    sampler: VkSampler,
+    base_dsl: VkDescriptorSetLayout,
+    base_layout: VkPipelineLayout,
+    base_pipe: VkPipeline,
+    base_ds: VkDescriptorSet,
+    samp_dsl: VkDescriptorSetLayout,
+    samp_layout: VkPipelineLayout,
+    samp_pipe_off: VkPipeline,
+    samp_pipe_ring: VkPipeline,
+    ds_a: VkDescriptorSet,
+    ds_b: VkDescriptorSet,
+}
+
+enum VkFbfetchImpl {
+    Subpass(Box<VkFbfetchSubpass>),
+    Fallback(Box<VkFbfetchFallback>),
+}
+
+struct VkG10Fbfetch {
+    inner: VkFbfetchImpl,
+}
+
+impl VkG10Fbfetch {
+    fn new(ctx: &VkContext, eng: &mut VkEngine) -> Result<Self, String> {
+        if eng.ring_supports_input_attachment {
+            if let Ok(sp) = Self::try_build_subpass(ctx, eng) {
+                return Ok(Self { inner: VkFbfetchImpl::Subpass(Box::new(sp)) });
+            }
+        }
+        let fb = Self::build_fallback(ctx, eng)?;
+        Ok(Self { inner: VkFbfetchImpl::Fallback(Box::new(fb)) })
+    }
+
+    fn try_build_subpass(ctx: &VkContext, eng: &VkEngine) -> Result<VkFbfetchSubpass, String> {
+        let vk = &ctx.vk;
+        let tile_b = VkTex::new(
+            ctx,
+            W as u32,
+            H as u32,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            1,
+            1,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT,
+            0,
+            VK_IMAGE_VIEW_TYPE_2D,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            identity_swizzle(),
+        )?;
+
+        let atts = [
+            VkAttachmentDescription {
+                flags: 0,
+                format: VK_FORMAT_R8G8B8A8_UNORM,
+                samples: VK_SAMPLE_COUNT_1_BIT,
+                loadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                storeOp: VK_ATTACHMENT_STORE_OP_STORE,
+                stencilLoadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                stencilStoreOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+                finalLayout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            },
+            VkAttachmentDescription {
+                flags: 0,
+                format: VK_FORMAT_R8G8B8A8_UNORM,
+                samples: VK_SAMPLE_COUNT_1_BIT,
+                loadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                storeOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                stencilLoadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                stencilStoreOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+                finalLayout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            },
+        ];
+        let col0 = VkAttachmentReference { attachment: 0, layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+        let col1 = VkAttachmentReference { attachment: 1, layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+        let inp0 = VkAttachmentReference { attachment: 0, layout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        let inp1 = VkAttachmentReference { attachment: 1, layout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        let mk_sub = |inp: Option<&VkAttachmentReference>, col: &VkAttachmentReference| VkSubpassDescription {
+            flags: 0,
+            pipelineBindPoint: VK_PIPELINE_BIND_POINT_GRAPHICS,
+            inputAttachmentCount: if inp.is_some() { 1 } else { 0 },
+            pInputAttachments: inp.map_or(std::ptr::null(), |r| r as *const VkAttachmentReference),
+            colorAttachmentCount: 1,
+            pColorAttachments: col,
+            pResolveAttachments: std::ptr::null(),
+            pDepthStencilAttachment: std::ptr::null(),
+            preserveAttachmentCount: 0,
+            pPreserveAttachments: std::ptr::null(),
+        };
+        let subs = [
+            mk_sub(None, &col0),
+            mk_sub(Some(&inp0), &col1),
+            mk_sub(Some(&inp1), &col0),
+            mk_sub(Some(&inp0), &col1),
+            mk_sub(Some(&inp1), &col0),
+        ];
+        let mk_dep = |src: u32, dst: u32| VkSubpassDependency {
+            srcSubpass: src,
+            dstSubpass: dst,
+            srcStageMask: VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            dstStageMask: VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            srcAccessMask: VK_ACCESS_INPUT_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            dstAccessMask: VK_ACCESS_INPUT_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            dependencyFlags: VK_DEPENDENCY_BY_REGION_BIT,
+        };
+        let deps = [
+            VkSubpassDependency {
+                srcSubpass: VK_SUBPASS_EXTERNAL,
+                dstSubpass: 0,
+                srcStageMask: VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                dstStageMask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                srcAccessMask: VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                dstAccessMask: VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                dependencyFlags: 0,
+            },
+            mk_dep(0, 1),
+            mk_dep(1, 2),
+            mk_dep(2, 3),
+            mk_dep(3, 4),
+        ];
+        let rpci = VkRenderPassCreateInfo {
+            sType: VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+            pNext: std::ptr::null(),
+            flags: 0,
+            attachmentCount: 2,
+            pAttachments: atts.as_ptr(),
+            subpassCount: 5,
+            pSubpasses: subs.as_ptr(),
+            dependencyCount: deps.len() as u32,
+            pDependencies: deps.as_ptr(),
+        };
+        let mut rp_5sub = VK_NULL_HANDLE;
+        let r = unsafe { (vk.create_render_pass)(ctx.device, &rpci, std::ptr::null(), &mut rp_5sub) };
+        if r != VK_SUCCESS {
+            tile_b.destroy(ctx);
+            return Err(format!("5-subpass vkCreateRenderPass failed: {}", vk_result_name(r)));
+        }
+
+        let mut fbos = [VK_NULL_HANDLE; RING_LEN];
+        let mut pool = VK_NULL_HANDLE;
+        let mut base_dsl = VK_NULL_HANDLE;
+        let mut base_layout = VK_NULL_HANDLE;
+        let mut base_pipe = VK_NULL_HANDLE;
+        let mut sub_dsl = VK_NULL_HANDLE;
+        let mut sub_layout = VK_NULL_HANDLE;
+        let mut sub_pipes = [VK_NULL_HANDLE; 4];
+        let mut stamp_pipe = VK_NULL_HANDLE;
+
+        let cleanup = |fbos: &[VkFramebuffer; RING_LEN],
+                       pool: VkDescriptorPool,
+                       base_dsl: VkDescriptorSetLayout,
+                       base_layout: VkPipelineLayout,
+                       base_pipe: VkPipeline,
+                       sub_dsl: VkDescriptorSetLayout,
+                       sub_layout: VkPipelineLayout,
+                       sub_pipes: &[VkPipeline; 4],
+                       stamp_pipe: VkPipeline| {
+            unsafe {
+                if stamp_pipe != VK_NULL_HANDLE {
+                    (vk.destroy_pipeline)(ctx.device, stamp_pipe, std::ptr::null());
+                }
+                for &p in sub_pipes {
+                    if p != VK_NULL_HANDLE {
+                        (vk.destroy_pipeline)(ctx.device, p, std::ptr::null());
+                    }
+                }
+                if base_pipe != VK_NULL_HANDLE {
+                    (vk.destroy_pipeline)(ctx.device, base_pipe, std::ptr::null());
+                }
+                if sub_layout != VK_NULL_HANDLE {
+                    (vk.destroy_pipeline_layout)(ctx.device, sub_layout, std::ptr::null());
+                }
+                if base_layout != VK_NULL_HANDLE {
+                    (vk.destroy_pipeline_layout)(ctx.device, base_layout, std::ptr::null());
+                }
+                if sub_dsl != VK_NULL_HANDLE {
+                    (vk.destroy_descriptor_set_layout)(ctx.device, sub_dsl, std::ptr::null());
+                }
+                if base_dsl != VK_NULL_HANDLE {
+                    (vk.destroy_descriptor_set_layout)(ctx.device, base_dsl, std::ptr::null());
+                }
+                if pool != VK_NULL_HANDLE {
+                    (vk.destroy_descriptor_pool)(ctx.device, pool, std::ptr::null());
+                }
+                for &fb in fbos {
+                    if fb != VK_NULL_HANDLE {
+                        (vk.destroy_framebuffer)(ctx.device, fb, std::ptr::null());
+                    }
+                }
+                (vk.destroy_render_pass)(ctx.device, rp_5sub, std::ptr::null());
+            }
+            tile_b.destroy(ctx);
+        };
+
+        macro_rules! try_or_clean {
+            ($expr:expr) => {
+                match $expr {
+                    Ok(v) => v,
+                    Err(e) => {
+                        cleanup(
+                            &fbos,
+                            pool,
+                            base_dsl,
+                            base_layout,
+                            base_pipe,
+                            sub_dsl,
+                            sub_layout,
+                            &sub_pipes,
+                            stamp_pipe,
+                        );
+                        return Err(e);
+                    }
+                }
+            };
+        }
+
+        for (i, fb_slot) in fbos.iter_mut().enumerate() {
+            let views = [eng.colors[i].view, tile_b.view];
+            let fbci = VkFramebufferCreateInfo {
+                sType: VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+                pNext: std::ptr::null(),
+                flags: 0,
+                renderPass: rp_5sub,
+                attachmentCount: 2,
+                pAttachments: views.as_ptr(),
+                width: W as u32,
+                height: H as u32,
+                layers: 1,
+            };
+            let r = unsafe { (vk.create_framebuffer)(ctx.device, &fbci, std::ptr::null(), fb_slot) };
+            if r != VK_SUCCESS {
+                try_or_clean!(Err(format!("5-subpass framebuffer failed: {}", vk_result_name(r))));
+            }
+        }
+
+        let psizes = [
+            VkDescriptorPoolSize { r#type: VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, descriptorCount: 8 },
+            VkDescriptorPoolSize { r#type: VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, descriptorCount: 8 },
+        ];
+        let dpci = VkDescriptorPoolCreateInfo {
+            sType: VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+            pNext: std::ptr::null(),
+            flags: VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+            maxSets: 8,
+            poolSizeCount: 2,
+            pPoolSizes: psizes.as_ptr(),
+        };
+        let r = unsafe { (vk.create_descriptor_pool)(ctx.device, &dpci, std::ptr::null(), &mut pool) };
+        if r != VK_SUCCESS {
+            try_or_clean!(Err(format!("input-attachment descriptor pool failed: {}", vk_result_name(r))));
+        }
+
+        base_dsl = try_or_clean!(VkEngine::make_dsl(ctx, 0, 0));
+        base_layout = try_or_clean!(VkEngine::make_pipe_layout(ctx, base_dsl));
+        base_pipe = try_or_clean!(create_pipeline_subpass(
+            ctx,
+            rp_5sub,
+            0,
+            base_layout,
+            &PipelineDesc::quad(spv::QUAD_VERT, spv::G10_FBFETCH_BASE_FRAG),
+        ));
+        let base_ds = try_or_clean!(VkEngine::alloc_ds(ctx, pool, base_dsl));
+        VkEngine::write_ds(ctx, base_ds, eng.ubo_ring.buf, 256, &[], &[]);
+
+        let sub_bindings = [
+            VkDescriptorSetLayoutBinding {
+                binding: 0,
+                descriptorType: VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+                descriptorCount: 1,
+                stageFlags: VK_SHADER_STAGE_ALL_GRAPHICS,
+                pImmutableSamplers: std::ptr::null(),
+            },
+            VkDescriptorSetLayoutBinding {
+                binding: 1,
+                descriptorType: VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,
+                descriptorCount: 1,
+                stageFlags: VK_SHADER_STAGE_FRAGMENT_BIT,
+                pImmutableSamplers: std::ptr::null(),
+            },
+        ];
+        let dslci = VkDescriptorSetLayoutCreateInfo {
+            sType: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            pNext: std::ptr::null(),
+            flags: 0,
+            bindingCount: 2,
+            pBindings: sub_bindings.as_ptr(),
+        };
+        let r = unsafe { (vk.create_descriptor_set_layout)(ctx.device, &dslci, std::ptr::null(), &mut sub_dsl) };
+        if r != VK_SUCCESS {
+            try_or_clean!(Err(format!("input-attachment dsl failed: {}", vk_result_name(r))));
+        }
+        sub_layout = try_or_clean!(VkEngine::make_pipe_layout(ctx, sub_dsl));
+
+        let sub_desc = PipelineDesc::quad(spv::QUAD_VERT, spv::G10_FBFETCH_SUBPASS_FRAG);
+        for (i, sp_slot) in sub_pipes.iter_mut().enumerate() {
+            *sp_slot = try_or_clean!(create_pipeline_subpass(ctx, rp_5sub, (i + 1) as u32, sub_layout, &sub_desc));
+        }
+
+        stamp_pipe = try_or_clean!(create_pipeline_subpass(
+            ctx,
+            rp_5sub,
+            4,
+            eng.chain_layout,
+            &PipelineDesc::quad(spv::QUAD_VERT, spv::CHAIN_FRAG),
+        ));
+
+        let write_input_ds = |ds: VkDescriptorSet, view: VkImageView| {
+            let bi = VkDescriptorBufferInfo { buffer: eng.ubo_ring.buf, offset: 0, range: 256 };
+            let ii = VkDescriptorImageInfo {
+                sampler: VK_NULL_HANDLE,
+                imageView: view,
+                imageLayout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            };
+            let writes = [
+                VkWriteDescriptorSet {
+                    sType: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    pNext: std::ptr::null(),
+                    dstSet: ds,
+                    dstBinding: 0,
+                    dstArrayElement: 0,
+                    descriptorCount: 1,
+                    descriptorType: VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+                    pImageInfo: std::ptr::null(),
+                    pBufferInfo: &bi,
+                    pTexelBufferView: std::ptr::null(),
+                },
+                VkWriteDescriptorSet {
+                    sType: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    pNext: std::ptr::null(),
+                    dstSet: ds,
+                    dstBinding: 1,
+                    dstArrayElement: 0,
+                    descriptorCount: 1,
+                    descriptorType: VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,
+                    pImageInfo: &ii,
+                    pBufferInfo: std::ptr::null(),
+                    pTexelBufferView: std::ptr::null(),
+                },
+            ];
+            unsafe { (vk.update_descriptor_sets)(ctx.device, 2, writes.as_ptr(), 0, std::ptr::null()) };
+        };
+
+        let mut ds_att0 = [VK_NULL_HANDLE; RING_LEN];
+        for (i, ds_slot) in ds_att0.iter_mut().enumerate() {
+            *ds_slot = try_or_clean!(VkEngine::alloc_ds(ctx, pool, sub_dsl));
+            write_input_ds(*ds_slot, eng.colors[i].view);
+        }
+        let ds_att1 = try_or_clean!(VkEngine::alloc_ds(ctx, pool, sub_dsl));
+        write_input_ds(ds_att1, tile_b.view);
+
+        Ok(VkFbfetchSubpass {
+            tile_b,
+            rp_5sub,
+            fbos,
+            pool,
+            base_dsl,
+            base_layout,
+            base_pipe,
+            base_ds,
+            sub_dsl,
+            sub_layout,
+            sub_pipes,
+            ds_att0,
+            ds_att1,
+            stamp_pipe,
+        })
+    }
+
+    fn build_fallback(ctx: &VkContext, eng: &VkEngine) -> Result<VkFbfetchFallback, String> {
+        let vk = &ctx.vk;
+        let tex_a = VkTex::new(
+            ctx,
+            W as u32,
+            H as u32,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            1,
+            1,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            0,
+            VK_IMAGE_VIEW_TYPE_2D,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            identity_swizzle(),
+        )?;
+        let tex_b = VkTex::new(
+            ctx,
+            W as u32,
+            H as u32,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            1,
+            1,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            0,
+            VK_IMAGE_VIEW_TYPE_2D,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            identity_swizzle(),
+        )?;
+        let att = VkAttachmentDescription {
+            flags: 0,
+            format: VK_FORMAT_R8G8B8A8_UNORM,
+            samples: VK_SAMPLE_COUNT_1_BIT,
+            loadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            storeOp: VK_ATTACHMENT_STORE_OP_STORE,
+            stencilLoadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            stencilStoreOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+            finalLayout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        };
+        let cref = VkAttachmentReference { attachment: 0, layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+        let sub = VkSubpassDescription {
+            flags: 0,
+            pipelineBindPoint: VK_PIPELINE_BIND_POINT_GRAPHICS,
+            inputAttachmentCount: 0,
+            pInputAttachments: std::ptr::null(),
+            colorAttachmentCount: 1,
+            pColorAttachments: &cref,
+            pResolveAttachments: std::ptr::null(),
+            pDepthStencilAttachment: std::ptr::null(),
+            preserveAttachmentCount: 0,
+            pPreserveAttachments: std::ptr::null(),
+        };
+        let rpci = VkRenderPassCreateInfo {
+            sType: VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+            pNext: std::ptr::null(),
+            flags: 0,
+            attachmentCount: 1,
+            pAttachments: &att,
+            subpassCount: 1,
+            pSubpasses: &sub,
+            dependencyCount: 0,
+            pDependencies: std::ptr::null(),
+        };
+        let mut rp_off = VK_NULL_HANDLE;
+        let r = unsafe { (vk.create_render_pass)(ctx.device, &rpci, std::ptr::null(), &mut rp_off) };
+        if r != VK_SUCCESS {
+            return Err(format!("fbfetch fallback renderpass failed: {}", vk_result_name(r)));
+        }
+        let mk_fb = |view: VkImageView| -> Result<VkFramebuffer, String> {
+            let fbci = VkFramebufferCreateInfo {
+                sType: VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+                pNext: std::ptr::null(),
+                flags: 0,
+                renderPass: rp_off,
+                attachmentCount: 1,
+                pAttachments: &view,
+                width: W as u32,
+                height: H as u32,
+                layers: 1,
+            };
+            let mut fb = VK_NULL_HANDLE;
+            let r = unsafe { (vk.create_framebuffer)(ctx.device, &fbci, std::ptr::null(), &mut fb) };
+            if r != VK_SUCCESS {
+                return Err(format!("fbfetch fallback framebuffer failed: {}", vk_result_name(r)));
+            }
+            Ok(fb)
+        };
+        let fb_a = mk_fb(tex_a.view)?;
+        let fb_b = mk_fb(tex_b.view)?;
+        let sampler = make_sampler(
+            ctx,
+            VK_FILTER_NEAREST,
+            VK_SAMPLER_MIPMAP_MODE_NEAREST,
+            VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            0.0,
+        )?;
+        let base_dsl = VkEngine::make_dsl(ctx, 0, 0)?;
+        let base_layout = VkEngine::make_pipe_layout(ctx, base_dsl)?;
+        let base_pipe =
+            create_pipeline(ctx, rp_off, base_layout, &PipelineDesc::quad(spv::QUAD_VERT, spv::G10_FBFETCH_BASE_FRAG))?;
+        let base_ds = VkEngine::alloc_ds(ctx, eng.desc_pool, base_dsl)?;
+        VkEngine::write_ds(ctx, base_ds, eng.ubo_ring.buf, 256, &[], &[]);
+
+        let samp_dsl = VkEngine::make_dsl(ctx, 1, 1)?;
+        let samp_layout = VkEngine::make_pipe_layout(ctx, samp_dsl)?;
+        let samp_desc = PipelineDesc::quad(spv::QUAD_VERT, spv::G10_FBFETCH_SAMPLE_FRAG);
+        let samp_pipe_off = create_pipeline(ctx, rp_off, samp_layout, &samp_desc)?;
+        let samp_pipe_ring = create_pipeline(ctx, eng.rp_clear, samp_layout, &samp_desc)?;
+        let ds_a = VkEngine::alloc_ds(ctx, eng.desc_pool, samp_dsl)?;
+        VkEngine::write_ds(ctx, ds_a, eng.ubo_ring.buf, 256, &[(1, tex_a.view)], &[(9, sampler)]);
+        let ds_b = VkEngine::alloc_ds(ctx, eng.desc_pool, samp_dsl)?;
+        VkEngine::write_ds(ctx, ds_b, eng.ubo_ring.buf, 256, &[(1, tex_b.view)], &[(9, sampler)]);
+
+        Ok(VkFbfetchFallback {
+            tex_a,
+            tex_b,
+            rp_off,
+            fb_a,
+            fb_b,
+            sampler,
+            base_dsl,
+            base_layout,
+            base_pipe,
+            base_ds,
+            samp_dsl,
+            samp_layout,
+            samp_pipe_off,
+            samp_pipe_ring,
+            ds_a,
+            ds_b,
+        })
+    }
+}
+
+impl VkWorkload for VkG10Fbfetch {
+    fn per_pass(&self) -> f64 {
+        (W * H) as f64 / 1e6
+    }
+    fn stamp_pipeline(&self) -> Option<VkPipeline> {
+        match &self.inner {
+            VkFbfetchImpl::Subpass(sp) => Some(sp.stamp_pipe),
+            VkFbfetchImpl::Fallback(_) => None,
+        }
+    }
+    fn record_pass(&mut self, ctx: &VkContext, eng: &mut VkEngine, slot: usize, seq: u64, probe: bool) {
+        let ph = if probe { 0.0 } else { (seq % 256) as f32 * 0.015 };
+        let mk_ubo = |k: f32| -> [f32; 24] {
+            [
+                1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, ph, k, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                0.0, 0.0, 0.0,
+            ]
+        };
+        let off_base = eng.alloc_ubo_f32(&mk_ubo(0.0));
+        let off_k = [
+            eng.alloc_ubo_f32(&mk_ubo(0.0)),
+            eng.alloc_ubo_f32(&mk_ubo(1.0)),
+            eng.alloc_ubo_f32(&mk_ubo(2.0)),
+            eng.alloc_ubo_f32(&mk_ubo(3.0)),
+        ];
+
+        match &self.inner {
+            VkFbfetchImpl::Subpass(sp) => {
+                let rpbi = VkRenderPassBeginInfo {
+                    sType: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                    pNext: std::ptr::null(),
+                    renderPass: sp.rp_5sub,
+                    framebuffer: sp.fbos[slot % RING_LEN],
+                    renderArea: VkRect2D {
+                        offset: VkOffset2D { x: 0, y: 0 },
+                        extent: VkExtent2D { width: W as u32, height: H as u32 },
+                    },
+                    clearValueCount: 0,
+                    pClearValues: std::ptr::null(),
+                };
+                unsafe { (ctx.vk.cmd_begin_render_pass)(eng.cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE) };
+                eng.color_layouts[slot % RING_LEN] = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                eng.set_full_viewport_scissor(ctx, W, H);
+                unsafe {
+                    (ctx.vk.cmd_bind_pipeline)(eng.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sp.base_pipe);
+                    (ctx.vk.cmd_bind_descriptor_sets)(
+                        eng.cmd,
+                        VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        sp.base_layout,
+                        0,
+                        1,
+                        &sp.base_ds,
+                        1,
+                        &off_base,
+                    );
+                }
+                eng.cmd_draw_unit_quad(ctx);
+
+                for (k, &pipe) in sp.sub_pipes.iter().enumerate() {
+                    let ds = if k % 2 == 0 { sp.ds_att0[slot % RING_LEN] } else { sp.ds_att1 };
+                    unsafe {
+                        (ctx.vk.cmd_next_subpass)(eng.cmd, VK_SUBPASS_CONTENTS_INLINE);
+                        (ctx.vk.cmd_bind_pipeline)(eng.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+                        (ctx.vk.cmd_bind_descriptor_sets)(
+                            eng.cmd,
+                            VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            sp.sub_layout,
+                            0,
+                            1,
+                            &ds,
+                            1,
+                            &off_k[k],
+                        );
+                    }
+                    eng.cmd_draw_unit_quad(ctx);
+                }
+            }
+            VkFbfetchImpl::Fallback(fb) => {
+                let barrier_ro = |img: VkImage| {
+                    cmd_barrier_image(
+                        ctx,
+                        eng.cmd,
+                        img,
+                        VK_IMAGE_ASPECT_COLOR_BIT,
+                        1,
+                        1,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                        VK_ACCESS_SHADER_READ_BIT,
+                    );
+                };
+                let begin_off = |fbo: VkFramebuffer| {
+                    let rpbi = VkRenderPassBeginInfo {
+                        sType: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                        pNext: std::ptr::null(),
+                        renderPass: fb.rp_off,
+                        framebuffer: fbo,
+                        renderArea: VkRect2D {
+                            offset: VkOffset2D { x: 0, y: 0 },
+                            extent: VkExtent2D { width: W as u32, height: H as u32 },
+                        },
+                        clearValueCount: 0,
+                        pClearValues: std::ptr::null(),
+                    };
+                    unsafe { (ctx.vk.cmd_begin_render_pass)(eng.cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE) };
+                };
+
+                // Base -> A
+                begin_off(fb.fb_a);
+                eng.set_full_viewport_scissor(ctx, W, H);
+                unsafe {
+                    (ctx.vk.cmd_bind_pipeline)(eng.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fb.base_pipe);
+                    (ctx.vk.cmd_bind_descriptor_sets)(
+                        eng.cmd,
+                        VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        fb.base_layout,
+                        0,
+                        1,
+                        &fb.base_ds,
+                        1,
+                        &off_base,
+                    );
+                }
+                eng.cmd_draw_unit_quad(ctx);
+                unsafe { (ctx.vk.cmd_end_render_pass)(eng.cmd) };
+                barrier_ro(fb.tex_a.image);
+
+                // Layers 0..2 ping-pong A -> B -> A -> B
+                let steps = [
+                    (fb.ds_a, fb.fb_b, fb.tex_b.image),
+                    (fb.ds_b, fb.fb_a, fb.tex_a.image),
+                    (fb.ds_a, fb.fb_b, fb.tex_b.image),
+                ];
+                for (k, &(ds, dst_fb, dst_img)) in steps.iter().enumerate() {
+                    begin_off(dst_fb);
+                    eng.set_full_viewport_scissor(ctx, W, H);
+                    unsafe {
+                        (ctx.vk.cmd_bind_pipeline)(eng.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fb.samp_pipe_off);
+                        (ctx.vk.cmd_bind_descriptor_sets)(
+                            eng.cmd,
+                            VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            fb.samp_layout,
+                            0,
+                            1,
+                            &ds,
+                            1,
+                            &off_k[k],
+                        );
+                    }
+                    eng.cmd_draw_unit_quad(ctx);
+                    unsafe { (ctx.vk.cmd_end_render_pass)(eng.cmd) };
+                    barrier_ro(dst_img);
+                }
+
+                // Layer 3: B -> ring color slot (leaves ring RP open for chain stamp)
+                eng.begin_ring_pass(ctx, slot, true, clear_col_f32(cpu_ref::CLEAR_BG));
+                unsafe {
+                    (ctx.vk.cmd_bind_pipeline)(eng.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fb.samp_pipe_ring);
+                    (ctx.vk.cmd_bind_descriptor_sets)(
+                        eng.cmd,
+                        VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        fb.samp_layout,
+                        0,
+                        1,
+                        &fb.ds_b,
+                        1,
+                        &off_k[3],
+                    );
+                }
+                eng.cmd_draw_unit_quad(ctx);
+            }
+        }
+    }
+    fn probes(&self) -> Vec<Probe> {
+        cpu_ref::g10_fbfetch_probes()
+    }
+    fn destroy(&mut self, ctx: &VkContext) {
+        let vk = &ctx.vk;
+        match &self.inner {
+            VkFbfetchImpl::Subpass(sp) => {
+                unsafe {
+                    (vk.destroy_pipeline)(ctx.device, sp.stamp_pipe, std::ptr::null());
+                    for &p in &sp.sub_pipes {
+                        (vk.destroy_pipeline)(ctx.device, p, std::ptr::null());
+                    }
+                    (vk.destroy_pipeline)(ctx.device, sp.base_pipe, std::ptr::null());
+                    (vk.destroy_pipeline_layout)(ctx.device, sp.sub_layout, std::ptr::null());
+                    (vk.destroy_pipeline_layout)(ctx.device, sp.base_layout, std::ptr::null());
+                    (vk.destroy_descriptor_set_layout)(ctx.device, sp.sub_dsl, std::ptr::null());
+                    (vk.destroy_descriptor_set_layout)(ctx.device, sp.base_dsl, std::ptr::null());
+                    (vk.destroy_descriptor_pool)(ctx.device, sp.pool, std::ptr::null());
+                    for &fb in &sp.fbos {
+                        (vk.destroy_framebuffer)(ctx.device, fb, std::ptr::null());
+                    }
+                    (vk.destroy_render_pass)(ctx.device, sp.rp_5sub, std::ptr::null());
+                }
+                sp.tile_b.destroy(ctx);
+            }
+            VkFbfetchImpl::Fallback(fb) => {
+                unsafe {
+                    (vk.destroy_pipeline)(ctx.device, fb.samp_pipe_ring, std::ptr::null());
+                    (vk.destroy_pipeline)(ctx.device, fb.samp_pipe_off, std::ptr::null());
+                    (vk.destroy_pipeline)(ctx.device, fb.base_pipe, std::ptr::null());
+                    (vk.destroy_pipeline_layout)(ctx.device, fb.samp_layout, std::ptr::null());
+                    (vk.destroy_pipeline_layout)(ctx.device, fb.base_layout, std::ptr::null());
+                    (vk.destroy_descriptor_set_layout)(ctx.device, fb.samp_dsl, std::ptr::null());
+                    (vk.destroy_descriptor_set_layout)(ctx.device, fb.base_dsl, std::ptr::null());
+                    (vk.destroy_sampler)(ctx.device, fb.sampler, std::ptr::null());
+                    (vk.destroy_framebuffer)(ctx.device, fb.fb_a, std::ptr::null());
+                    (vk.destroy_framebuffer)(ctx.device, fb.fb_b, std::ptr::null());
+                    (vk.destroy_render_pass)(ctx.device, fb.rp_off, std::ptr::null());
+                }
+                fb.tex_a.destroy(ctx);
+                fb.tex_b.destroy(ctx);
+            }
+        }
+    }
+}
+
+// ============================================================================
+// G10.2: Chained Sub-Rect Image Copy via vkCmdCopyImage
+// ============================================================================
+
+struct VkG10CopySubrect {
+    tex_a: VkTex,
+    tex_b: VkTex,
+    rp_a: VkRenderPass,
+    rp_b: VkRenderPass,
+    fb_a: VkFramebuffer,
+    fb_b: VkFramebuffer,
+    dsl: VkDescriptorSetLayout,
+    layout: VkPipelineLayout,
+    tile_pipe: VkPipeline,
+    ds: VkDescriptorSet,
+}
+
+impl VkG10CopySubrect {
+    fn new(ctx: &VkContext, eng: &VkEngine) -> Result<Self, String> {
+        let vk = &ctx.vk;
+        let usage =
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        let tex_a = VkTex::new(
+            ctx,
+            W as u32,
+            H as u32,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            1,
+            1,
+            usage,
+            0,
+            VK_IMAGE_VIEW_TYPE_2D,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            identity_swizzle(),
+        )?;
+        let tex_b = VkTex::new(
+            ctx,
+            W as u32,
+            H as u32,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            1,
+            1,
+            usage,
+            0,
+            VK_IMAGE_VIEW_TYPE_2D,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            identity_swizzle(),
+        )?;
+        let mk_rp = |clear: bool, final_layout: u32| -> Result<VkRenderPass, String> {
+            let att = VkAttachmentDescription {
+                flags: 0,
+                format: VK_FORMAT_R8G8B8A8_UNORM,
+                samples: VK_SAMPLE_COUNT_1_BIT,
+                loadOp: if clear { VK_ATTACHMENT_LOAD_OP_CLEAR } else { VK_ATTACHMENT_LOAD_OP_DONT_CARE },
+                storeOp: VK_ATTACHMENT_STORE_OP_STORE,
+                stencilLoadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                stencilStoreOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+                finalLayout: final_layout,
+            };
+            let cref = VkAttachmentReference { attachment: 0, layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+            let sub = VkSubpassDescription {
+                flags: 0,
+                pipelineBindPoint: VK_PIPELINE_BIND_POINT_GRAPHICS,
+                inputAttachmentCount: 0,
+                pInputAttachments: std::ptr::null(),
+                colorAttachmentCount: 1,
+                pColorAttachments: &cref,
+                pResolveAttachments: std::ptr::null(),
+                pDepthStencilAttachment: std::ptr::null(),
+                preserveAttachmentCount: 0,
+                pPreserveAttachments: std::ptr::null(),
+            };
+            let dep = VkSubpassDependency {
+                srcSubpass: VK_SUBPASS_EXTERNAL,
+                dstSubpass: 0,
+                srcStageMask: VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                dstStageMask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                srcAccessMask: VK_ACCESS_TRANSFER_READ_BIT
+                    | VK_ACCESS_TRANSFER_WRITE_BIT
+                    | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                dstAccessMask: VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                dependencyFlags: 0,
+            };
+            let rpci = VkRenderPassCreateInfo {
+                sType: VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+                pNext: std::ptr::null(),
+                flags: 0,
+                attachmentCount: 1,
+                pAttachments: &att,
+                subpassCount: 1,
+                pSubpasses: &sub,
+                dependencyCount: 1,
+                pDependencies: &dep,
+            };
+            let mut rp = VK_NULL_HANDLE;
+            let r = unsafe { (vk.create_render_pass)(ctx.device, &rpci, std::ptr::null(), &mut rp) };
+            if r != VK_SUCCESS {
+                return Err(format!("copy_subrect renderpass failed: {}", vk_result_name(r)));
+            }
+            Ok(rp)
+        };
+        let rp_a = mk_rp(false, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)?;
+        let rp_b = mk_rp(true, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)?;
+
+        let mk_fb = |rp: VkRenderPass, view: VkImageView| -> Result<VkFramebuffer, String> {
+            let fbci = VkFramebufferCreateInfo {
+                sType: VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+                pNext: std::ptr::null(),
+                flags: 0,
+                renderPass: rp,
+                attachmentCount: 1,
+                pAttachments: &view,
+                width: W as u32,
+                height: H as u32,
+                layers: 1,
+            };
+            let mut fb = VK_NULL_HANDLE;
+            let r = unsafe { (vk.create_framebuffer)(ctx.device, &fbci, std::ptr::null(), &mut fb) };
+            if r != VK_SUCCESS {
+                return Err(format!("copy_subrect framebuffer failed: {}", vk_result_name(r)));
+            }
+            Ok(fb)
+        };
+        let fb_a = mk_fb(rp_a, tex_a.view)?;
+        let fb_b = mk_fb(rp_b, tex_b.view)?;
+
+        let dsl = VkEngine::make_dsl(ctx, 0, 0)?;
+        let layout = VkEngine::make_pipe_layout(ctx, dsl)?;
+        let tile_pipe =
+            create_pipeline(ctx, rp_a, layout, &PipelineDesc::quad(spv::QUAD_VERT, spv::G10_COPY_TILE_FRAG))?;
+        let ds = VkEngine::alloc_ds(ctx, eng.desc_pool, dsl)?;
+        VkEngine::write_ds(ctx, ds, eng.ubo_ring.buf, 256, &[], &[]);
+        Ok(Self { tex_a, tex_b, rp_a, rp_b, fb_a, fb_b, dsl, layout, tile_pipe, ds })
+    }
+}
+
+impl VkWorkload for VkG10CopySubrect {
+    fn per_pass(&self) -> f64 {
+        cpu_ref::g10_copy_total_pixels() / 1e6
+    }
+    fn record_pass(&mut self, ctx: &VkContext, eng: &mut VkEngine, slot: usize, seq: u64, probe: bool) {
+        let ph = if probe { 0.0 } else { (seq % 256) as f32 * 0.02 };
+        let ubo: [f32; 24] = [
+            1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, ph, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0,
+        ];
+        let off = eng.alloc_ubo_f32(&ubo);
+
+        // 1. Render 8×6 tiles into tex_a (finalLayout = TRANSFER_SRC_OPTIMAL)
+        let rpbi_a = VkRenderPassBeginInfo {
+            sType: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            pNext: std::ptr::null(),
+            renderPass: self.rp_a,
+            framebuffer: self.fb_a,
+            renderArea: VkRect2D {
+                offset: VkOffset2D { x: 0, y: 0 },
+                extent: VkExtent2D { width: W as u32, height: H as u32 },
+            },
+            clearValueCount: 0,
+            pClearValues: std::ptr::null(),
+        };
+        unsafe { (ctx.vk.cmd_begin_render_pass)(eng.cmd, &rpbi_a, VK_SUBPASS_CONTENTS_INLINE) };
+        eng.set_full_viewport_scissor(ctx, W, H);
+        unsafe {
+            (ctx.vk.cmd_bind_pipeline)(eng.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, self.tile_pipe);
+            (ctx.vk.cmd_bind_descriptor_sets)(
+                eng.cmd,
+                VK_PIPELINE_BIND_POINT_GRAPHICS,
+                self.layout,
+                0,
+                1,
+                &self.ds,
+                1,
+                &off,
+            );
+        }
+        eng.cmd_draw_unit_quad(ctx);
+        unsafe { (ctx.vk.cmd_end_render_pass)(eng.cmd) };
+
+        // 2. Clear tex_b to COPY_BG (finalLayout = TRANSFER_DST_OPTIMAL)
+        let bg_clear = VkClearValue { color: clear_col_f32(cpu_ref::COPY_BG) };
+        let rpbi_b = VkRenderPassBeginInfo {
+            sType: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            pNext: std::ptr::null(),
+            renderPass: self.rp_b,
+            framebuffer: self.fb_b,
+            renderArea: VkRect2D {
+                offset: VkOffset2D { x: 0, y: 0 },
+                extent: VkExtent2D { width: W as u32, height: H as u32 },
+            },
+            clearValueCount: 1,
+            pClearValues: &bg_clear,
+        };
+        unsafe {
+            (ctx.vk.cmd_begin_render_pass)(eng.cmd, &rpbi_b, VK_SUBPASS_CONTENTS_INLINE);
+            (ctx.vk.cmd_end_render_pass)(eng.cmd);
+        }
+
+        // Barriers from COLOR_ATTACHMENT_WRITE -> TRANSFER
+        cmd_barrier_image(
+            ctx,
+            eng.cmd,
+            self.tex_a.image,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            1,
+            1,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_ACCESS_TRANSFER_READ_BIT,
+        );
+        cmd_barrier_image(
+            ctx,
+            eng.cmd,
+            self.tex_b.image,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            1,
+            1,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_ACCESS_TRANSFER_WRITE_BIT,
+        );
+
+        let mut lay_a = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        let mut lay_b = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+
+        // 3. Execute all 12 chained sub-rect copies via vkCmdCopyImage
+        for op in &cpu_ref::COPY_OPS {
+            let (src_img, dst_img) = if op.a_to_b {
+                if lay_a != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL {
+                    cmd_barrier_image(
+                        ctx,
+                        eng.cmd,
+                        self.tex_a.image,
+                        VK_IMAGE_ASPECT_COLOR_BIT,
+                        1,
+                        1,
+                        lay_a,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_ACCESS_TRANSFER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_ACCESS_TRANSFER_READ_BIT,
+                    );
+                    lay_a = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                }
+                let src_acc = if lay_b == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL {
+                    VK_ACCESS_TRANSFER_READ_BIT
+                } else {
+                    VK_ACCESS_TRANSFER_WRITE_BIT
+                };
+                cmd_barrier_image(
+                    ctx,
+                    eng.cmd,
+                    self.tex_b.image,
+                    VK_IMAGE_ASPECT_COLOR_BIT,
+                    1,
+                    1,
+                    lay_b,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    src_acc,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_ACCESS_TRANSFER_WRITE_BIT,
+                );
+                lay_b = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                (self.tex_a.image, self.tex_b.image)
+            } else {
+                if lay_b != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL {
+                    cmd_barrier_image(
+                        ctx,
+                        eng.cmd,
+                        self.tex_b.image,
+                        VK_IMAGE_ASPECT_COLOR_BIT,
+                        1,
+                        1,
+                        lay_b,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_ACCESS_TRANSFER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_ACCESS_TRANSFER_READ_BIT,
+                    );
+                    lay_b = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                }
+                let src_acc = if lay_a == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL {
+                    VK_ACCESS_TRANSFER_READ_BIT
+                } else {
+                    VK_ACCESS_TRANSFER_WRITE_BIT
+                };
+                cmd_barrier_image(
+                    ctx,
+                    eng.cmd,
+                    self.tex_a.image,
+                    VK_IMAGE_ASPECT_COLOR_BIT,
+                    1,
+                    1,
+                    lay_a,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    src_acc,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_ACCESS_TRANSFER_WRITE_BIT,
+                );
+                lay_a = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                (self.tex_b.image, self.tex_a.image)
+            };
+
+            let region = VkImageCopy {
+                srcSubresource: VkImageSubresourceLayers {
+                    aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                    mipLevel: 0,
+                    baseArrayLayer: 0,
+                    layerCount: 1,
+                },
+                srcOffset: VkOffset3D { x: op.sx, y: op.sy, z: 0 },
+                dstSubresource: VkImageSubresourceLayers {
+                    aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                    mipLevel: 0,
+                    baseArrayLayer: 0,
+                    layerCount: 1,
+                },
+                dstOffset: VkOffset3D { x: op.dx, y: op.dy, z: 0 },
+                extent: VkExtent3D { width: op.w as u32, height: op.h as u32, depth: 1 },
+            };
+            unsafe {
+                (ctx.vk.cmd_copy_image)(
+                    eng.cmd,
+                    src_img,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    dst_img,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    1,
+                    &region,
+                );
+            }
+        }
+
+        // 4. Final full copy tex_b -> ring slot image
+        cmd_barrier_image(
+            ctx,
+            eng.cmd,
+            self.tex_b.image,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            1,
+            1,
+            lay_b,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_ACCESS_TRANSFER_READ_BIT,
+        );
+        eng.transition_ring(ctx, slot, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        let full_copy = VkImageCopy {
+            srcSubresource: VkImageSubresourceLayers {
+                aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                mipLevel: 0,
+                baseArrayLayer: 0,
+                layerCount: 1,
+            },
+            srcOffset: VkOffset3D { x: 0, y: 0, z: 0 },
+            dstSubresource: VkImageSubresourceLayers {
+                aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                mipLevel: 0,
+                baseArrayLayer: 0,
+                layerCount: 1,
+            },
+            dstOffset: VkOffset3D { x: 0, y: 0, z: 0 },
+            extent: VkExtent3D { width: W as u32, height: H as u32, depth: 1 },
+        };
+        unsafe {
+            (ctx.vk.cmd_copy_image)(
+                eng.cmd,
+                self.tex_b.image,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                eng.colors[slot % RING_LEN].image,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                1,
+                &full_copy,
+            );
+        }
+        // Re-open ring slot with LOAD_OP_LOAD so the 8×8 chain stamp executes cleanly
+        eng.begin_ring_pass(ctx, slot, false, [0.0; 4]);
+    }
+    fn probes(&self) -> Vec<Probe> {
+        cpu_ref::g10_copy_subrect_probes()
+    }
+    fn destroy(&mut self, ctx: &VkContext) {
+        let vk = &ctx.vk;
+        unsafe {
+            (vk.destroy_pipeline)(ctx.device, self.tile_pipe, std::ptr::null());
+            (vk.destroy_pipeline_layout)(ctx.device, self.layout, std::ptr::null());
+            (vk.destroy_descriptor_set_layout)(ctx.device, self.dsl, std::ptr::null());
+            (vk.destroy_framebuffer)(ctx.device, self.fb_a, std::ptr::null());
+            (vk.destroy_framebuffer)(ctx.device, self.fb_b, std::ptr::null());
+            (vk.destroy_render_pass)(ctx.device, self.rp_a, std::ptr::null());
+            (vk.destroy_render_pass)(ctx.device, self.rp_b, std::ptr::null());
+        }
+        self.tex_a.destroy(ctx);
+        self.tex_b.destroy(ctx);
+    }
+}
+
+// ============================================================================
+// G10.3: Constant-Color / Constant-Alpha / Dual-Source Extended Blend
+// ============================================================================
+
+struct VkG10BlendExtended {
+    dsl: VkDescriptorSetLayout,
+    layout: VkPipelineLayout,
+    ds: VkDescriptorSet,
+    q0_pipe: VkPipeline,
+    q1_pipe: VkPipeline,
+    q2_pipe: VkPipeline,
+    q3_dual_pipe: Option<VkPipeline>,
+    q3_fb_a_pipe: VkPipeline,
+    q3_fb_b_pipe: VkPipeline,
+}
+
+impl VkG10BlendExtended {
+    fn new(ctx: &VkContext, eng: &VkEngine) -> Result<Self, String> {
+        let dsl = VkEngine::make_dsl(ctx, 0, 0)?;
+        let layout = VkEngine::make_pipe_layout(ctx, dsl)?;
+        let ds = VkEngine::alloc_ds(ctx, eng.desc_pool, dsl)?;
+        VkEngine::write_ds(ctx, ds, eng.ubo_ring.buf, 256, &[], &[]);
+
+        let mk = |fs: &'static [u32], sc: u32, dc: u32, sa: u32, da: u32| -> Result<VkPipeline, String> {
+            let mut d = PipelineDesc::quad(spv::QUAD_VERT, fs);
+            d.blend_constants = cpu_ref::BLEND_EXT_CONST;
+            d.blends[0] = VkPipelineColorBlendAttachmentState {
+                blendEnable: VK_TRUE,
+                srcColorBlendFactor: sc,
+                dstColorBlendFactor: dc,
+                colorBlendOp: VK_BLEND_OP_ADD,
+                srcAlphaBlendFactor: sa,
+                dstAlphaBlendFactor: da,
+                alphaBlendOp: VK_BLEND_OP_ADD,
+                colorWriteMask: VK_COLOR_COMPONENT_ALL,
+            };
+            create_pipeline(ctx, eng.rp_clear, layout, &d)
+        };
+
+        let q0_pipe = mk(
+            spv::G10_BLEND_EXT_FRAG,
+            VK_BLEND_FACTOR_ONE,
+            VK_BLEND_FACTOR_CONSTANT_COLOR,
+            VK_BLEND_FACTOR_ZERO,
+            VK_BLEND_FACTOR_ONE,
+        )?;
+        let q1_pipe = mk(
+            spv::G10_BLEND_EXT_FRAG,
+            VK_BLEND_FACTOR_SRC_ALPHA,
+            VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+            VK_BLEND_FACTOR_CONSTANT_ALPHA,
+            VK_BLEND_FACTOR_ZERO,
+        )?;
+        let q2_pipe = mk(
+            spv::G10_BLEND_EXT_FRAG,
+            VK_BLEND_FACTOR_CONSTANT_COLOR,
+            VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR,
+            VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA,
+            VK_BLEND_FACTOR_ONE,
+        )?;
+        let q3_dual_pipe = if ctx.has_dual_src_blend {
+            mk(
+                spv::G10_BLEND_EXT_DUAL_FRAG,
+                VK_BLEND_FACTOR_ONE,
+                VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR,
+                VK_BLEND_FACTOR_ONE,
+                VK_BLEND_FACTOR_ZERO,
+            )
+            .ok()
+        } else {
+            None
+        };
+        let q3_fb_a_pipe = mk(
+            spv::G10_BLEND_EXT_FRAG,
+            VK_BLEND_FACTOR_ZERO,
+            VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
+            VK_BLEND_FACTOR_ZERO,
+            VK_BLEND_FACTOR_ONE,
+        )?;
+        let q3_fb_b_pipe = mk(
+            spv::G10_BLEND_EXT_FRAG,
+            VK_BLEND_FACTOR_ONE,
+            VK_BLEND_FACTOR_ONE,
+            VK_BLEND_FACTOR_ONE,
+            VK_BLEND_FACTOR_ZERO,
+        )?;
+        Ok(Self { dsl, layout, ds, q0_pipe, q1_pipe, q2_pipe, q3_dual_pipe, q3_fb_a_pipe, q3_fb_b_pipe })
+    }
+}
+
+impl VkWorkload for VkG10BlendExtended {
+    fn per_pass(&self) -> f64 {
+        cpu_ref::BLEND_EXT_LAYERS as f64 * (W * H) as f64 / 1e6
+    }
+    fn max_chunk(&self) -> u32 {
+        32
+    }
+    fn record_pass(&mut self, ctx: &VkContext, eng: &mut VkEngine, slot: usize, seq: u64, probe: bool) {
+        let ph = if probe { 0.0 } else { (seq % 256) as f32 * 0.02 };
+        eng.begin_ring_pass(ctx, slot, true, clear_col_f32(cpu_ref::BLEND_EXT_BG));
+
+        let sc_q0 = VkRect2D {
+            offset: VkOffset2D { x: 0, y: H / 2 },
+            extent: VkExtent2D { width: (W / 2) as u32, height: (H / 2) as u32 },
+        };
+        let sc_q1 = VkRect2D {
+            offset: VkOffset2D { x: W / 2, y: H / 2 },
+            extent: VkExtent2D { width: (W / 2) as u32, height: (H / 2) as u32 },
+        };
+        let sc_q2 = VkRect2D {
+            offset: VkOffset2D { x: 0, y: 0 },
+            extent: VkExtent2D { width: (W / 2) as u32, height: (H / 2) as u32 },
+        };
+        let sc_q3 = VkRect2D {
+            offset: VkOffset2D { x: W / 2, y: 0 },
+            extent: VkExtent2D { width: (W / 2) as u32, height: (H / 2) as u32 },
+        };
+
+        for k in 0..cpu_ref::BLEND_EXT_LAYERS {
+            let fk = k as f32;
+            let ubo0: [f32; 24] = [
+                1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, ph, fk, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                0.0, 0.0, 0.0,
+            ];
+            let off0 = eng.alloc_ubo_f32(&ubo0);
+
+            for &(sc, pipe) in &[(sc_q0, self.q0_pipe), (sc_q1, self.q1_pipe), (sc_q2, self.q2_pipe)] {
+                unsafe {
+                    (ctx.vk.cmd_set_scissor)(eng.cmd, 0, 1, &sc);
+                    (ctx.vk.cmd_bind_pipeline)(eng.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+                    (ctx.vk.cmd_bind_descriptor_sets)(
+                        eng.cmd,
+                        VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        self.layout,
+                        0,
+                        1,
+                        &self.ds,
+                        1,
+                        &off0,
+                    );
+                }
+                eng.cmd_draw_unit_quad(ctx);
+            }
+
+            unsafe { (ctx.vk.cmd_set_scissor)(eng.cmd, 0, 1, &sc_q3) };
+            if let Some(dp) = self.q3_dual_pipe {
+                unsafe {
+                    (ctx.vk.cmd_bind_pipeline)(eng.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, dp);
+                    (ctx.vk.cmd_bind_descriptor_sets)(
+                        eng.cmd,
+                        VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        self.layout,
+                        0,
+                        1,
+                        &self.ds,
+                        1,
+                        &off0,
+                    );
+                }
+                eng.cmd_draw_unit_quad(ctx);
+            } else {
+                let ubo1: [f32; 24] = [
+                    1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, ph, fk, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                    0.0, 0.0, 0.0, 0.0,
+                ];
+                let off1 = eng.alloc_ubo_f32(&ubo1);
+                unsafe {
+                    (ctx.vk.cmd_bind_pipeline)(eng.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, self.q3_fb_a_pipe);
+                    (ctx.vk.cmd_bind_descriptor_sets)(
+                        eng.cmd,
+                        VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        self.layout,
+                        0,
+                        1,
+                        &self.ds,
+                        1,
+                        &off1,
+                    );
+                }
+                eng.cmd_draw_unit_quad(ctx);
+                unsafe {
+                    (ctx.vk.cmd_bind_pipeline)(eng.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, self.q3_fb_b_pipe);
+                    (ctx.vk.cmd_bind_descriptor_sets)(
+                        eng.cmd,
+                        VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        self.layout,
+                        0,
+                        1,
+                        &self.ds,
+                        1,
+                        &off0,
+                    );
+                }
+                eng.cmd_draw_unit_quad(ctx);
+            }
+        }
+        eng.set_full_viewport_scissor(ctx, W, H);
+    }
+    fn probes(&self) -> Vec<Probe> {
+        cpu_ref::g10_blend_ext_probes()
+    }
+    fn destroy(&mut self, ctx: &VkContext) {
+        let vk = &ctx.vk;
+        unsafe {
+            for p in [self.q0_pipe, self.q1_pipe, self.q2_pipe, self.q3_fb_a_pipe, self.q3_fb_b_pipe] {
+                (vk.destroy_pipeline)(ctx.device, p, std::ptr::null());
+            }
+            if let Some(dp) = self.q3_dual_pipe {
+                (vk.destroy_pipeline)(ctx.device, dp, std::ptr::null());
+            }
+            (vk.destroy_pipeline_layout)(ctx.device, self.layout, std::ptr::null());
+            (vk.destroy_descriptor_set_layout)(ctx.device, self.dsl, std::ptr::null());
+        }
+    }
+}
+
+// ============================================================================
+// G11.1: 12-Pass Chained Offscreen FBO Engine Frame-Graph
+// ============================================================================
+
+struct VkG11Multipass {
+    main_col: VkTex,
+    main_dep: VkTex,
+    half_col: VkTex,
+    q0_col: VkTex,
+    q1_col: VkTex,
+    post_col: VkTex,
+    rp_main_clear: VkRenderPass,
+    rp_main_load: VkRenderPass,
+    rp_col_write: VkRenderPass,
+    rp_col_load: VkRenderPass,
+    fb_main: VkFramebuffer,
+    fb_half: VkFramebuffer,
+    fb_q0: VkFramebuffer,
+    fb_q1: VkFramebuffer,
+    fb_post: VkFramebuffer,
+    sampler: VkSampler,
+    scene_dsl: VkDescriptorSetLayout,
+    scene_layout: VkPipelineLayout,
+    scene_pipe: VkPipeline,
+    scene_ds: VkDescriptorSet,
+    post_dsl: VkDescriptorSetLayout,
+    post_layout: VkPipelineLayout,
+    post_pipe: VkPipeline,
+    bloom_add_pipe: VkPipeline,
+    upscale_pipe: VkPipeline,
+    solid_layout: VkPipelineLayout,
+    ov_pipe: VkPipeline,
+    grade_pipe: VkPipeline,
+    ds_main: VkDescriptorSet,
+    ds_half: VkDescriptorSet,
+    ds_q0: VkDescriptorSet,
+    ds_q1: VkDescriptorSet,
+    ds_comp: VkDescriptorSet,
+    ds_post: VkDescriptorSet,
+    scene_vb: VkBuf,
+    scene_ib: VkBuf,
+    scene_idx_count: u32,
+    ov_vb: VkBuf,
+    grade_vb: VkBuf,
+}
+
+impl VkG11Multipass {
+    fn new(ctx: &VkContext, eng: &VkEngine) -> Result<Self, String> {
+        let vk = &ctx.vk;
+        let (mw, mh) = (cpu_ref::FG_MAIN_W as u32, cpu_ref::FG_MAIN_H as u32);
+        let (hw, hh) = (cpu_ref::FG_HALF_W as u32, cpu_ref::FG_HALF_H as u32);
+        let (qw, qh) = (cpu_ref::FG_Q_W as u32, cpu_ref::FG_Q_H as u32);
+
+        let mk_col = |w: u32, h: u32| {
+            VkTex::new(
+                ctx,
+                w,
+                h,
+                VK_FORMAT_R8G8B8A8_UNORM,
+                1,
+                1,
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                0,
+                VK_IMAGE_VIEW_TYPE_2D,
+                VK_IMAGE_ASPECT_COLOR_BIT,
+                identity_swizzle(),
+            )
+        };
+        let main_col = mk_col(mw, mh)?;
+        let main_dep = VkTex::new(
+            ctx,
+            mw,
+            mh,
+            ctx.depth_format,
+            1,
+            1,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+            0,
+            VK_IMAGE_VIEW_TYPE_2D,
+            VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+            identity_swizzle(),
+        )?;
+        let half_col = mk_col(hw, hh)?;
+        let q0_col = mk_col(qw, qh)?;
+        let q1_col = mk_col(qw, qh)?;
+        let post_col = mk_col(mw, mh)?;
+
+        let mk_main_rp = |clear: bool| -> Result<VkRenderPass, String> {
+            let atts = [
+                VkAttachmentDescription {
+                    flags: 0,
+                    format: VK_FORMAT_R8G8B8A8_UNORM,
+                    samples: VK_SAMPLE_COUNT_1_BIT,
+                    loadOp: if clear { VK_ATTACHMENT_LOAD_OP_CLEAR } else { VK_ATTACHMENT_LOAD_OP_LOAD },
+                    storeOp: VK_ATTACHMENT_STORE_OP_STORE,
+                    stencilLoadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                    stencilStoreOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                    initialLayout: if clear {
+                        VK_IMAGE_LAYOUT_UNDEFINED
+                    } else {
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                    },
+                    finalLayout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                },
+                VkAttachmentDescription {
+                    flags: 0,
+                    format: ctx.depth_format,
+                    samples: VK_SAMPLE_COUNT_1_BIT,
+                    loadOp: if clear { VK_ATTACHMENT_LOAD_OP_CLEAR } else { VK_ATTACHMENT_LOAD_OP_LOAD },
+                    storeOp: VK_ATTACHMENT_STORE_OP_STORE,
+                    stencilLoadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                    stencilStoreOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                    initialLayout: if clear {
+                        VK_IMAGE_LAYOUT_UNDEFINED
+                    } else {
+                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                    },
+                    finalLayout: VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                },
+            ];
+            let cref = VkAttachmentReference { attachment: 0, layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+            let dref =
+                VkAttachmentReference { attachment: 1, layout: VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+            let sub = VkSubpassDescription {
+                flags: 0,
+                pipelineBindPoint: VK_PIPELINE_BIND_POINT_GRAPHICS,
+                inputAttachmentCount: 0,
+                pInputAttachments: std::ptr::null(),
+                colorAttachmentCount: 1,
+                pColorAttachments: &cref,
+                pResolveAttachments: std::ptr::null(),
+                pDepthStencilAttachment: &dref,
+                preserveAttachmentCount: 0,
+                pPreserveAttachments: std::ptr::null(),
+            };
+            let dep = VkSubpassDependency {
+                srcSubpass: VK_SUBPASS_EXTERNAL,
+                dstSubpass: 0,
+                srcStageMask: VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                    | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                    | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                dstStageMask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                    | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+                srcAccessMask: VK_ACCESS_SHADER_READ_BIT
+                    | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                    | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                dstAccessMask: VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+                    | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                    | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+                    | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                dependencyFlags: 0,
+            };
+            let rpci = VkRenderPassCreateInfo {
+                sType: VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+                pNext: std::ptr::null(),
+                flags: 0,
+                attachmentCount: 2,
+                pAttachments: atts.as_ptr(),
+                subpassCount: 1,
+                pSubpasses: &sub,
+                dependencyCount: 1,
+                pDependencies: &dep,
+            };
+            let mut rp = VK_NULL_HANDLE;
+            let r = unsafe { (vk.create_render_pass)(ctx.device, &rpci, std::ptr::null(), &mut rp) };
+            if r != VK_SUCCESS {
+                return Err(format!("multipass main renderpass failed: {}", vk_result_name(r)));
+            }
+            Ok(rp)
+        };
+        let rp_main_clear = mk_main_rp(true)?;
+        let rp_main_load = mk_main_rp(false)?;
+
+        let mk_col_rp = |load: bool| -> Result<VkRenderPass, String> {
+            let att = VkAttachmentDescription {
+                flags: 0,
+                format: VK_FORMAT_R8G8B8A8_UNORM,
+                samples: VK_SAMPLE_COUNT_1_BIT,
+                loadOp: if load { VK_ATTACHMENT_LOAD_OP_LOAD } else { VK_ATTACHMENT_LOAD_OP_DONT_CARE },
+                storeOp: VK_ATTACHMENT_STORE_OP_STORE,
+                stencilLoadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                stencilStoreOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                initialLayout: if load { VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } else { VK_IMAGE_LAYOUT_UNDEFINED },
+                finalLayout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            };
+            let cref = VkAttachmentReference { attachment: 0, layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+            let sub = VkSubpassDescription {
+                flags: 0,
+                pipelineBindPoint: VK_PIPELINE_BIND_POINT_GRAPHICS,
+                inputAttachmentCount: 0,
+                pInputAttachments: std::ptr::null(),
+                colorAttachmentCount: 1,
+                pColorAttachments: &cref,
+                pResolveAttachments: std::ptr::null(),
+                pDepthStencilAttachment: std::ptr::null(),
+                preserveAttachmentCount: 0,
+                pPreserveAttachments: std::ptr::null(),
+            };
+            let dep = VkSubpassDependency {
+                srcSubpass: VK_SUBPASS_EXTERNAL,
+                dstSubpass: 0,
+                srcStageMask: VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                dstStageMask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                srcAccessMask: VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                dstAccessMask: VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                dependencyFlags: 0,
+            };
+            let rpci = VkRenderPassCreateInfo {
+                sType: VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+                pNext: std::ptr::null(),
+                flags: 0,
+                attachmentCount: 1,
+                pAttachments: &att,
+                subpassCount: 1,
+                pSubpasses: &sub,
+                dependencyCount: 1,
+                pDependencies: &dep,
+            };
+            let mut rp = VK_NULL_HANDLE;
+            let r = unsafe { (vk.create_render_pass)(ctx.device, &rpci, std::ptr::null(), &mut rp) };
+            if r != VK_SUCCESS {
+                return Err(format!("multipass col renderpass failed: {}", vk_result_name(r)));
+            }
+            Ok(rp)
+        };
+        let rp_col_write = mk_col_rp(false)?;
+        let rp_col_load = mk_col_rp(true)?;
+
+        let mk_fb = |rp: VkRenderPass, views: &[VkImageView], w: u32, h: u32| -> Result<VkFramebuffer, String> {
+            let fbci = VkFramebufferCreateInfo {
+                sType: VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+                pNext: std::ptr::null(),
+                flags: 0,
+                renderPass: rp,
+                attachmentCount: views.len() as u32,
+                pAttachments: views.as_ptr(),
+                width: w,
+                height: h,
+                layers: 1,
+            };
+            let mut fb = VK_NULL_HANDLE;
+            let r = unsafe { (vk.create_framebuffer)(ctx.device, &fbci, std::ptr::null(), &mut fb) };
+            if r != VK_SUCCESS {
+                return Err(format!("multipass framebuffer {w}x{h} failed: {}", vk_result_name(r)));
+            }
+            Ok(fb)
+        };
+        let fb_main = mk_fb(rp_main_clear, &[main_col.view, main_dep.view], mw, mh)?;
+        let fb_half = mk_fb(rp_col_write, &[half_col.view], hw, hh)?;
+        let fb_q0 = mk_fb(rp_col_write, &[q0_col.view], qw, qh)?;
+        let fb_q1 = mk_fb(rp_col_write, &[q1_col.view], qw, qh)?;
+        let fb_post = mk_fb(rp_col_write, &[post_col.view], mw, mh)?;
+
+        let sampler = make_sampler(
+            ctx,
+            VK_FILTER_LINEAR,
+            VK_SAMPLER_MIPMAP_MODE_NEAREST,
+            VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            0.0,
+        )?;
+
+        let scene_dsl = VkEngine::make_dsl(ctx, 0, 0)?;
+        let scene_layout = VkEngine::make_pipe_layout(ctx, scene_dsl)?;
+        let scene_desc = PipelineDesc {
+            vs: spv::G11_FG_SCENE_VERT,
+            fs: spv::G11_FG_SCENE_FRAG,
+            bindings: vec![VkVertexInputBindingDescription {
+                binding: 0,
+                stride: 36,
+                inputRate: VK_VERTEX_INPUT_RATE_VERTEX,
+            }],
+            attribs: vec![
+                VkVertexInputAttributeDescription {
+                    location: 0,
+                    binding: 0,
+                    format: VK_FORMAT_R32G32B32_SFLOAT,
+                    offset: 0,
+                },
+                VkVertexInputAttributeDescription {
+                    location: 1,
+                    binding: 0,
+                    format: VK_FORMAT_R32G32B32_SFLOAT,
+                    offset: 12,
+                },
+                VkVertexInputAttributeDescription {
+                    location: 2,
+                    binding: 0,
+                    format: VK_FORMAT_R32G32B32_SFLOAT,
+                    offset: 24,
+                },
+            ],
+            divisors: Vec::new(),
+            topology: VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+            primitive_restart: false,
+            cull_mode: VK_CULL_MODE_NONE,
+            front_face: VK_FRONT_FACE_CLOCKWISE,
+            depth_test: true,
+            depth_write: true,
+            depth_op: VK_COMPARE_OP_LESS,
+            stencil_test: false,
+            stencil_front: VkStencilOpState::default(),
+            stencil_back: VkStencilOpState::default(),
+            blends: vec![VkPipelineColorBlendAttachmentState::default()],
+            blend_constants: [0.0; 4],
+        };
+        let scene_pipe = create_pipeline(ctx, rp_main_clear, scene_layout, &scene_desc)?;
+        let scene_ds = VkEngine::alloc_ds(ctx, eng.desc_pool, scene_dsl)?;
+        VkEngine::write_ds(ctx, scene_ds, eng.ubo_ring.buf, 256, &[], &[]);
+
+        let post_dsl = VkEngine::make_dsl(ctx, 2, 1)?;
+        let post_layout = VkEngine::make_pipe_layout(ctx, post_dsl)?;
+        let post_desc = PipelineDesc::quad(spv::QUAD_VERT, spv::G11_FG_POST_FRAG);
+        let post_pipe = create_pipeline(ctx, rp_col_write, post_layout, &post_desc)?;
+        let mut bloom_desc = post_desc.clone();
+        bloom_desc.blends[0] = VkPipelineColorBlendAttachmentState {
+            blendEnable: VK_TRUE,
+            srcColorBlendFactor: VK_BLEND_FACTOR_ONE,
+            dstColorBlendFactor: VK_BLEND_FACTOR_ONE,
+            colorBlendOp: VK_BLEND_OP_ADD,
+            srcAlphaBlendFactor: VK_BLEND_FACTOR_ZERO,
+            dstAlphaBlendFactor: VK_BLEND_FACTOR_ONE,
+            alphaBlendOp: VK_BLEND_OP_ADD,
+            colorWriteMask: VK_COLOR_COMPONENT_ALL,
+        };
+        let bloom_add_pipe = create_pipeline(ctx, rp_col_load, post_layout, &bloom_desc)?;
+        let upscale_pipe = create_pipeline(ctx, eng.rp_clear, post_layout, &post_desc)?;
+
+        let solid_layout = VkEngine::make_pipe_layout(ctx, VK_NULL_HANDLE)?;
+        let alpha_blend = VkPipelineColorBlendAttachmentState {
+            blendEnable: VK_TRUE,
+            srcColorBlendFactor: VK_BLEND_FACTOR_SRC_ALPHA,
+            dstColorBlendFactor: VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+            colorBlendOp: VK_BLEND_OP_ADD,
+            srcAlphaBlendFactor: VK_BLEND_FACTOR_ONE,
+            dstAlphaBlendFactor: VK_BLEND_FACTOR_ZERO,
+            alphaBlendOp: VK_BLEND_OP_ADD,
+            colorWriteMask: VK_COLOR_COMPONENT_ALL,
+        };
+        let mut ov_desc = PipelineDesc::solid_2d();
+        ov_desc.depth_test = true;
+        ov_desc.depth_write = false;
+        ov_desc.depth_op = VK_COMPARE_OP_LESS;
+        ov_desc.blends[0] = alpha_blend;
+        let ov_pipe = create_pipeline(ctx, rp_main_load, solid_layout, &ov_desc)?;
+
+        let mut grade_desc = PipelineDesc::solid_2d();
+        grade_desc.blends[0] = alpha_blend;
+        let grade_pipe = create_pipeline(ctx, rp_col_load, solid_layout, &grade_desc)?;
+
+        let mk_post_ds = |v0: VkImageView, v1: VkImageView| -> Result<VkDescriptorSet, String> {
+            let ds = VkEngine::alloc_ds(ctx, eng.desc_pool, post_dsl)?;
+            VkEngine::write_ds(ctx, ds, eng.ubo_ring.buf, 256, &[(1, v0), (2, v1)], &[(9, sampler)]);
+            Ok(ds)
+        };
+        let ds_main = mk_post_ds(main_col.view, main_col.view)?;
+        let ds_half = mk_post_ds(half_col.view, half_col.view)?;
+        let ds_q0 = mk_post_ds(q0_col.view, q0_col.view)?;
+        let ds_q1 = mk_post_ds(q1_col.view, q1_col.view)?;
+        let ds_comp = mk_post_ds(main_col.view, half_col.view)?;
+        let ds_post = mk_post_ds(post_col.view, post_col.view)?;
+
+        let (scene_verts, scene_idx) = cpu_ref::g11_framegraph_scene(true);
+        let scene_vb = VkBuf::from_slice(ctx, &scene_verts, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)?;
+        let scene_ib = VkBuf::from_slice(ctx, &scene_idx, VK_BUFFER_USAGE_INDEX_BUFFER_BIT)?;
+
+        let ny = |y: f32| y / cpu_ref::FG_MAIN_H as f32 * 2.0 - 1.0;
+        let ov = cpu_ref::FG_OVERLAY;
+        let (oy0, oy1) = (ny(24.0), ny(120.0));
+        let ov_verts: [f32; 28] = [
+            -1.0, oy0, 0.5, ov[0], ov[1], ov[2], ov[3], 1.0, oy0, 0.5, ov[0], ov[1], ov[2], ov[3], 1.0, oy1, 0.5,
+            ov[0], ov[1], ov[2], ov[3], -1.0, oy1, 0.5, ov[0], ov[1], ov[2], ov[3],
+        ];
+        let gr = cpu_ref::FG_GRADE;
+        let grade_verts: [f32; 28] = [
+            -1.0, -1.0, 0.0, gr[0], gr[1], gr[2], gr[3], 1.0, -1.0, 0.0, gr[0], gr[1], gr[2], gr[3], 1.0, 1.0, 0.0,
+            gr[0], gr[1], gr[2], gr[3], -1.0, 1.0, 0.0, gr[0], gr[1], gr[2], gr[3],
+        ];
+        let ov_vb = VkBuf::from_slice(ctx, &ov_verts, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)?;
+        let grade_vb = VkBuf::from_slice(ctx, &grade_verts, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)?;
+
+        Ok(Self {
+            main_col,
+            main_dep,
+            half_col,
+            q0_col,
+            q1_col,
+            post_col,
+            rp_main_clear,
+            rp_main_load,
+            rp_col_write,
+            rp_col_load,
+            fb_main,
+            fb_half,
+            fb_q0,
+            fb_q1,
+            fb_post,
+            sampler,
+            scene_dsl,
+            scene_layout,
+            scene_pipe,
+            scene_ds,
+            post_dsl,
+            post_layout,
+            post_pipe,
+            bloom_add_pipe,
+            upscale_pipe,
+            solid_layout,
+            ov_pipe,
+            grade_pipe,
+            ds_main,
+            ds_half,
+            ds_q0,
+            ds_q1,
+            ds_comp,
+            ds_post,
+            scene_vb,
+            scene_ib,
+            scene_idx_count: scene_idx.len() as u32,
+            ov_vb,
+            grade_vb,
+        })
+    }
+}
+
+impl VkWorkload for VkG11Multipass {
+    fn per_pass(&self) -> f64 {
+        (W * H) as f64 / 1e6
+    }
+    fn max_chunk(&self) -> u32 {
+        32
+    }
+    fn record_pass(&mut self, ctx: &VkContext, eng: &mut VkEngine, slot: usize, seq: u64, probe: bool) {
+        let ph = if probe { 0.0 } else { (seq % 256) as f32 * 0.03 };
+        let (mw, mh) = (cpu_ref::FG_MAIN_W, cpu_ref::FG_MAIN_H);
+        let (hw, hh) = (cpu_ref::FG_HALF_W, cpu_ref::FG_HALF_H);
+        let (qw, qh) = (cpu_ref::FG_Q_W, cpu_ref::FG_Q_H);
+
+        let barrier_write_to_read = |cmd: VkCommandBuffer, img: VkImage| {
+            cmd_barrier_image(
+                ctx,
+                cmd,
+                img,
+                VK_IMAGE_ASPECT_COLOR_BIT,
+                1,
+                1,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_SHADER_READ_BIT,
+            );
+        };
+        let barrier_read_to_keep = |cmd: VkCommandBuffer, img: VkImage| {
+            cmd_barrier_image(
+                ctx,
+                cmd,
+                img,
+                VK_IMAGE_ASPECT_COLOR_BIT,
+                1,
+                1,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            );
+        };
+
+        let run_post_pass = |eng: &mut VkEngine,
+                             rp: VkRenderPass,
+                             fb: VkFramebuffer,
+                             w: i32,
+                             h: i32,
+                             pipe: VkPipeline,
+                             ds: VkDescriptorSet,
+                             mode: f32,
+                             step: [f32; 2]| {
+            let ubo: [f32; 24] = [
+                1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, mode, ph, 0.0, 0.0, step[0], step[1], 0.0, 0.0, 0.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 0.0, 0.0,
+            ];
+            let off = eng.alloc_ubo_f32(&ubo);
+            let rpbi = VkRenderPassBeginInfo {
+                sType: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                pNext: std::ptr::null(),
+                renderPass: rp,
+                framebuffer: fb,
+                renderArea: VkRect2D {
+                    offset: VkOffset2D { x: 0, y: 0 },
+                    extent: VkExtent2D { width: w as u32, height: h as u32 },
+                },
+                clearValueCount: 0,
+                pClearValues: std::ptr::null(),
+            };
+            unsafe { (ctx.vk.cmd_begin_render_pass)(eng.cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE) };
+            eng.set_full_viewport_scissor(ctx, w, h);
+            unsafe {
+                (ctx.vk.cmd_bind_pipeline)(eng.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+                (ctx.vk.cmd_bind_descriptor_sets)(
+                    eng.cmd,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    self.post_layout,
+                    0,
+                    1,
+                    &ds,
+                    1,
+                    &off,
+                );
+            }
+            eng.cmd_draw_unit_quad(ctx);
+            unsafe { (ctx.vk.cmd_end_render_pass)(eng.cmd) };
+        };
+
+        // Pass 1: Clear & render 3D lit scene into FBO_MAIN (480×272 + Depth)
+        let sc_off = eng.alloc_ubo_f32(&[ph, 0.0, 0.0, 0.0]);
+        let clears = [
+            VkClearValue { color: clear_col_f32(cpu_ref::FG_SKY) },
+            VkClearValue { depthStencil: VkClearDepthStencilValue { depth: 1.0, stencil: 0 } },
+        ];
+        let rpbi1 = VkRenderPassBeginInfo {
+            sType: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            pNext: std::ptr::null(),
+            renderPass: self.rp_main_clear,
+            framebuffer: self.fb_main,
+            renderArea: VkRect2D {
+                offset: VkOffset2D { x: 0, y: 0 },
+                extent: VkExtent2D { width: mw as u32, height: mh as u32 },
+            },
+            clearValueCount: 2,
+            pClearValues: clears.as_ptr(),
+        };
+        let zero = 0u64;
+        unsafe { (ctx.vk.cmd_begin_render_pass)(eng.cmd, &rpbi1, VK_SUBPASS_CONTENTS_INLINE) };
+        eng.set_full_viewport_scissor(ctx, mw, mh);
+        unsafe {
+            (ctx.vk.cmd_bind_pipeline)(eng.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, self.scene_pipe);
+            (ctx.vk.cmd_bind_descriptor_sets)(
+                eng.cmd,
+                VK_PIPELINE_BIND_POINT_GRAPHICS,
+                self.scene_layout,
+                0,
+                1,
+                &self.scene_ds,
+                1,
+                &sc_off,
+            );
+            (ctx.vk.cmd_bind_vertex_buffers)(eng.cmd, 0, 1, &self.scene_vb.buf, &zero);
+            (ctx.vk.cmd_bind_index_buffer)(eng.cmd, self.scene_ib.buf, 0, VK_INDEX_TYPE_UINT16);
+            (ctx.vk.cmd_draw_indexed)(eng.cmd, self.scene_idx_count, 1, 0, 0, 0);
+            (ctx.vk.cmd_end_render_pass)(eng.cmd);
+        }
+        barrier_write_to_read(eng.cmd, self.main_col.image);
+
+        // Pass 2: Downsample MAIN -> HALF (240×136)
+        run_post_pass(
+            eng,
+            self.rp_col_write,
+            self.fb_half,
+            hw,
+            hh,
+            self.post_pipe,
+            self.ds_main,
+            0.0,
+            [0.5 / mw as f32, 0.5 / mh as f32],
+        );
+        barrier_write_to_read(eng.cmd, self.half_col.image);
+
+        // Pass 3: Bright-pass downsample HALF -> Q0 (120×68)
+        run_post_pass(
+            eng,
+            self.rp_col_write,
+            self.fb_q0,
+            qw,
+            qh,
+            self.post_pipe,
+            self.ds_half,
+            1.0,
+            [0.5 / hw as f32, 0.5 / hh as f32],
+        );
+        barrier_write_to_read(eng.cmd, self.q0_col.image);
+
+        // Passes 4–7: 4-pass separable 5-tap Gaussian ping-pong blur
+        run_post_pass(
+            eng,
+            self.rp_col_write,
+            self.fb_q1,
+            qw,
+            qh,
+            self.post_pipe,
+            self.ds_q0,
+            2.0,
+            [1.0 / qw as f32, 0.0],
+        );
+        barrier_write_to_read(eng.cmd, self.q1_col.image);
+        run_post_pass(
+            eng,
+            self.rp_col_write,
+            self.fb_q0,
+            qw,
+            qh,
+            self.post_pipe,
+            self.ds_q1,
+            2.0,
+            [0.0, 1.0 / qh as f32],
+        );
+        barrier_write_to_read(eng.cmd, self.q0_col.image);
+        run_post_pass(
+            eng,
+            self.rp_col_write,
+            self.fb_q1,
+            qw,
+            qh,
+            self.post_pipe,
+            self.ds_q0,
+            2.0,
+            [2.0 / qw as f32, 0.0],
+        );
+        barrier_write_to_read(eng.cmd, self.q1_col.image);
+        run_post_pass(
+            eng,
+            self.rp_col_write,
+            self.fb_q0,
+            qw,
+            qh,
+            self.post_pipe,
+            self.ds_q1,
+            2.0,
+            [0.0, 2.0 / qh as f32],
+        );
+        barrier_write_to_read(eng.cmd, self.q0_col.image);
+
+        // Pass 8: Keep-Load additive bloom upsample Q0 -> HALF (NO clear!)
+        barrier_read_to_keep(eng.cmd, self.half_col.image);
+        run_post_pass(eng, self.rp_col_load, self.fb_half, hw, hh, self.bloom_add_pipe, self.ds_q0, 3.0, [0.0, 0.0]);
+        barrier_write_to_read(eng.cmd, self.half_col.image);
+
+        // Pass 9: Keep-Load depth-tested overlay into MAIN (NO clear! Keeps Color + Depth!)
+        barrier_read_to_keep(eng.cmd, self.main_col.image);
+        cmd_barrier_image(
+            ctx,
+            eng.cmd,
+            self.main_dep.image,
+            VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+            1,
+            1,
+            VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+        );
+        let rpbi9 = VkRenderPassBeginInfo {
+            sType: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            pNext: std::ptr::null(),
+            renderPass: self.rp_main_load,
+            framebuffer: self.fb_main,
+            renderArea: VkRect2D {
+                offset: VkOffset2D { x: 0, y: 0 },
+                extent: VkExtent2D { width: mw as u32, height: mh as u32 },
+            },
+            clearValueCount: 0,
+            pClearValues: std::ptr::null(),
+        };
+        unsafe { (ctx.vk.cmd_begin_render_pass)(eng.cmd, &rpbi9, VK_SUBPASS_CONTENTS_INLINE) };
+        eng.set_full_viewport_scissor(ctx, mw, mh);
+        unsafe {
+            (ctx.vk.cmd_bind_pipeline)(eng.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, self.ov_pipe);
+            (ctx.vk.cmd_bind_vertex_buffers)(eng.cmd, 0, 1, &self.ov_vb.buf, &zero);
+            (ctx.vk.cmd_bind_index_buffer)(eng.cmd, eng.quad_ib.buf, 0, VK_INDEX_TYPE_UINT16);
+            (ctx.vk.cmd_draw_indexed)(eng.cmd, 6, 1, 0, 0, 0);
+            (ctx.vk.cmd_end_render_pass)(eng.cmd);
+        }
+        barrier_write_to_read(eng.cmd, self.main_col.image);
+
+        // Pass 10: Composite MAIN + HALF -> POST (480×272)
+        run_post_pass(eng, self.rp_col_write, self.fb_post, mw, mh, self.post_pipe, self.ds_comp, 4.0, [0.0, 0.0]);
+
+        // Pass 11: Scissored partial sub-rect color-grade overlay on POST (Keep-Load!)
+        barrier_read_to_keep(eng.cmd, self.post_col.image);
+        let rpbi11 = VkRenderPassBeginInfo {
+            sType: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            pNext: std::ptr::null(),
+            renderPass: self.rp_col_load,
+            framebuffer: self.fb_post,
+            renderArea: VkRect2D {
+                offset: VkOffset2D { x: 0, y: 0 },
+                extent: VkExtent2D { width: mw as u32, height: mh as u32 },
+            },
+            clearValueCount: 0,
+            pClearValues: std::ptr::null(),
+        };
+        unsafe { (ctx.vk.cmd_begin_render_pass)(eng.cmd, &rpbi11, VK_SUBPASS_CONTENTS_INLINE) };
+        let vp11 = VkViewport { x: 0.0, y: 0.0, width: mw as f32, height: mh as f32, minDepth: 0.0, maxDepth: 1.0 };
+        let sc11 = VkRect2D { offset: VkOffset2D { x: 120, y: 68 }, extent: VkExtent2D { width: 240, height: 136 } };
+        unsafe {
+            (ctx.vk.cmd_set_viewport)(eng.cmd, 0, 1, &vp11);
+            (ctx.vk.cmd_set_scissor)(eng.cmd, 0, 1, &sc11);
+            (ctx.vk.cmd_bind_pipeline)(eng.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, self.grade_pipe);
+            (ctx.vk.cmd_bind_vertex_buffers)(eng.cmd, 0, 1, &self.grade_vb.buf, &zero);
+            (ctx.vk.cmd_bind_index_buffer)(eng.cmd, eng.quad_ib.buf, 0, VK_INDEX_TYPE_UINT16);
+            (ctx.vk.cmd_draw_indexed)(eng.cmd, 6, 1, 0, 0, 0);
+            (ctx.vk.cmd_end_render_pass)(eng.cmd);
+        }
+        barrier_write_to_read(eng.cmd, self.post_col.image);
+
+        // Pass 12: Final upscale POST (480×272) -> ring target (640×480), leaving ring RP open!
+        let ubo12: [f32; 24] = [
+            1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 5.0, ph, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0,
+        ];
+        let off12 = eng.alloc_ubo_f32(&ubo12);
+        eng.begin_ring_pass(ctx, slot, true, clear_col_f32(cpu_ref::CLEAR_BG));
+        unsafe {
+            (ctx.vk.cmd_bind_pipeline)(eng.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, self.upscale_pipe);
+            (ctx.vk.cmd_bind_descriptor_sets)(
+                eng.cmd,
+                VK_PIPELINE_BIND_POINT_GRAPHICS,
+                self.post_layout,
+                0,
+                1,
+                &self.ds_post,
+                1,
+                &off12,
+            );
+        }
+        eng.cmd_draw_unit_quad(ctx);
+    }
+    fn probes(&self) -> Vec<Probe> {
+        cpu_ref::g11_multipass_probes()
+    }
+    fn destroy(&mut self, ctx: &VkContext) {
+        let vk = &ctx.vk;
+        unsafe {
+            for p in
+                [self.scene_pipe, self.post_pipe, self.bloom_add_pipe, self.upscale_pipe, self.ov_pipe, self.grade_pipe]
+            {
+                (vk.destroy_pipeline)(ctx.device, p, std::ptr::null());
+            }
+            (vk.destroy_pipeline_layout)(ctx.device, self.scene_layout, std::ptr::null());
+            (vk.destroy_pipeline_layout)(ctx.device, self.post_layout, std::ptr::null());
+            (vk.destroy_pipeline_layout)(ctx.device, self.solid_layout, std::ptr::null());
+            (vk.destroy_descriptor_set_layout)(ctx.device, self.scene_dsl, std::ptr::null());
+            (vk.destroy_descriptor_set_layout)(ctx.device, self.post_dsl, std::ptr::null());
+            (vk.destroy_sampler)(ctx.device, self.sampler, std::ptr::null());
+            for fb in [self.fb_main, self.fb_half, self.fb_q0, self.fb_q1, self.fb_post] {
+                (vk.destroy_framebuffer)(ctx.device, fb, std::ptr::null());
+            }
+            for rp in [self.rp_main_clear, self.rp_main_load, self.rp_col_write, self.rp_col_load] {
+                (vk.destroy_render_pass)(ctx.device, rp, std::ptr::null());
+            }
+        }
+        self.main_col.destroy(ctx);
+        self.main_dep.destroy(ctx);
+        self.half_col.destroy(ctx);
+        self.q0_col.destroy(ctx);
+        self.q1_col.destroy(ctx);
+        self.post_col.destroy(ctx);
+        self.scene_vb.destroy(ctx);
+        self.scene_ib.destroy(ctx);
+        self.ov_vb.destroy(ctx);
+        self.grade_vb.destroy(ctx);
+    }
+}
+
+// ============================================================================
+// G11.2: Streaming Dynamic Compact VBO + 32 Separate Draws
+// ============================================================================
+
+const STREAM_RING_SLOTS: usize = 32;
+const STREAM_SLOT_BYTES: usize = 40_448; // >= 1440 * 28 = 40320, 256-byte aligned
+
+struct VkG11StreamDraw {
+    dsl: VkDescriptorSetLayout,
+    layout: VkPipelineLayout,
+    pipe: VkPipeline,
+    texs: Vec<VkTex>,
+    sampler: VkSampler,
+    dsets: [VkDescriptorSet; 4],
+    stream_vb: VkBuf,
+    ib: VkBuf,
+    cpu_verts: Vec<cpu_ref::CompactVert>,
+    ring_cursor: usize,
+}
+
+impl VkG11StreamDraw {
+    fn new(ctx: &VkContext, eng: &mut VkEngine) -> Result<Self, String> {
+        let mut texs = Vec::with_capacity(4);
+        for tid in 0..4u32 {
+            let mut data = Vec::with_capacity(64 * 64 * 4);
+            for y in 0..64 {
+                for x in 0..64 {
+                    data.extend_from_slice(&cpu_ref::g11_stream_texel(tid, x, y));
+                }
+            }
+            let t = VkTex::new(
+                ctx,
+                64,
+                64,
+                VK_FORMAT_R8G8B8A8_UNORM,
+                1,
+                1,
+                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                0,
+                VK_IMAGE_VIEW_TYPE_2D,
+                VK_IMAGE_ASPECT_COLOR_BIT,
+                identity_swizzle(),
+            )?;
+            eng.upload_image_2d(ctx, &t, 0, 0, 64, 64, &data)?;
+            texs.push(t);
+        }
+        let sampler = make_sampler(
+            ctx,
+            VK_FILTER_NEAREST,
+            VK_SAMPLER_MIPMAP_MODE_NEAREST,
+            VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            0.0,
+        )?;
+        let dsl = VkEngine::make_dsl(ctx, 1, 1)?;
+        let layout = VkEngine::make_pipe_layout(ctx, dsl)?;
+        let desc = PipelineDesc {
+            vs: spv::G11_STREAM_VERT,
+            fs: spv::G11_STREAM_FRAG,
+            bindings: vec![VkVertexInputBindingDescription {
+                binding: 0,
+                stride: 28,
+                inputRate: VK_VERTEX_INPUT_RATE_VERTEX,
+            }],
+            attribs: vec![
+                VkVertexInputAttributeDescription {
+                    location: 0,
+                    binding: 0,
+                    format: VK_FORMAT_R32G32B32_SFLOAT,
+                    offset: 0,
+                },
+                VkVertexInputAttributeDescription {
+                    location: 1,
+                    binding: 0,
+                    format: VK_FORMAT_R8G8B8A8_SNORM,
+                    offset: 12,
+                },
+                VkVertexInputAttributeDescription {
+                    location: 2,
+                    binding: 0,
+                    format: VK_FORMAT_R32G32_SFLOAT,
+                    offset: 16,
+                },
+                VkVertexInputAttributeDescription {
+                    location: 3,
+                    binding: 0,
+                    format: VK_FORMAT_R8G8B8A8_UNORM,
+                    offset: 24,
+                },
+            ],
+            divisors: Vec::new(),
+            topology: VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+            primitive_restart: false,
+            cull_mode: VK_CULL_MODE_NONE,
+            front_face: VK_FRONT_FACE_CLOCKWISE,
+            depth_test: false,
+            depth_write: false,
+            depth_op: VK_COMPARE_OP_LESS,
+            stencil_test: false,
+            stencil_front: VkStencilOpState::default(),
+            stencil_back: VkStencilOpState::default(),
+            blends: vec![VkPipelineColorBlendAttachmentState::default()],
+            blend_constants: [0.0; 4],
+        };
+        let pipe = create_pipeline(ctx, eng.rp_clear, layout, &desc)?;
+        let mut dsets = [VK_NULL_HANDLE; 4];
+        for (i, ds_slot) in dsets.iter_mut().enumerate() {
+            *ds_slot = VkEngine::alloc_ds(ctx, eng.desc_pool, dsl)?;
+            VkEngine::write_ds(ctx, *ds_slot, eng.ubo_ring.buf, 256, &[(1, texs[i].view)], &[(9, sampler)]);
+        }
+
+        let stream_vb =
+            VkBuf::new(ctx, (STREAM_RING_SLOTS * STREAM_SLOT_BYTES) as u64, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, true)?;
+        let ib = VkBuf::from_slice(ctx, &cpu_ref::g11_stream_indices(), VK_BUFFER_USAGE_INDEX_BUFFER_BIT)?;
+        Ok(Self {
+            dsl,
+            layout,
+            pipe,
+            texs,
+            sampler,
+            dsets,
+            stream_vb,
+            ib,
+            cpu_verts: Vec::with_capacity(cpu_ref::STREAM_TOTAL_VERTS),
+            ring_cursor: 0,
+        })
+    }
+}
+
+impl VkWorkload for VkG11StreamDraw {
+    fn per_pass(&self) -> f64 {
+        cpu_ref::STREAM_TOTAL_TRIS as f64 / 1e6
+    }
+    fn max_chunk(&self) -> u32 {
+        STREAM_RING_SLOTS as u32
+    }
+    fn record_pass(&mut self, ctx: &VkContext, eng: &mut VkEngine, slot: usize, seq: u64, probe: bool) {
+        let ph = if probe { 0.0 } else { (seq % 256) as f32 * 0.04 };
+        cpu_ref::g11_stream_fill_verts(ph, &mut self.cpu_verts);
+        let bytes = std::mem::size_of_val(self.cpu_verts.as_slice());
+        let vb_off = ((self.ring_cursor % STREAM_RING_SLOTS) * STREAM_SLOT_BYTES) as u64;
+        self.ring_cursor = self.ring_cursor.wrapping_add(1);
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                self.cpu_verts.as_ptr() as *const u8,
+                self.stream_vb.mapped.add(vb_off as usize),
+                bytes,
+            );
+        }
+
+        eng.begin_ring_pass(ctx, slot, true, clear_col_f32(cpu_ref::CLEAR_BG));
+        unsafe {
+            (ctx.vk.cmd_bind_pipeline)(eng.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, self.pipe);
+            (ctx.vk.cmd_bind_vertex_buffers)(eng.cmd, 0, 1, &self.stream_vb.buf, &vb_off);
+            (ctx.vk.cmd_bind_index_buffer)(eng.cmd, self.ib.buf, 0, VK_INDEX_TYPE_UINT16);
+        }
+        for d in 0..cpu_ref::STREAM_DRAWS {
+            let (xform, lskin) = cpu_ref::g11_stream_draw_uniforms(d, ph);
+            let mut ubo = [0.0f32; 20];
+            ubo[0..4].copy_from_slice(&xform);
+            for i in 0..4 {
+                ubo[4 + i * 4..8 + i * 4].copy_from_slice(&lskin[i]);
+            }
+            let uoff = eng.alloc_ubo_f32(&ubo);
+            unsafe {
+                (ctx.vk.cmd_bind_descriptor_sets)(
+                    eng.cmd,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    self.layout,
+                    0,
+                    1,
+                    &self.dsets[d % 4],
+                    1,
+                    &uoff,
+                );
+                (ctx.vk.cmd_draw_indexed)(
+                    eng.cmd,
+                    cpu_ref::STREAM_IDX_PER_DRAW as u32,
+                    1,
+                    (d * cpu_ref::STREAM_IDX_PER_DRAW) as u32,
+                    0,
+                    0,
+                );
+            }
+        }
+    }
+    fn probes(&self) -> Vec<Probe> {
+        cpu_ref::g11_stream_draw_probes()
+    }
+    fn destroy(&mut self, ctx: &VkContext) {
+        let vk = &ctx.vk;
+        unsafe {
+            (vk.destroy_pipeline)(ctx.device, self.pipe, std::ptr::null());
+            (vk.destroy_pipeline_layout)(ctx.device, self.layout, std::ptr::null());
+            (vk.destroy_descriptor_set_layout)(ctx.device, self.dsl, std::ptr::null());
+            (vk.destroy_sampler)(ctx.device, self.sampler, std::ptr::null());
+        }
+        for t in &self.texs {
+            t.destroy(ctx);
+        }
+        self.stream_vb.destroy(ctx);
+        self.ib.destroy(ctx);
+    }
+}
+
+// ============================================================================
+// G11.3: High-Register-Pressure Ubershader (16 Tiles × 384 Tris, 4 Bitmask Modes)
+// ============================================================================
+
+struct VkG11Ubershader {
+    dsl: VkDescriptorSetLayout,
+    layout: VkPipelineLayout,
+    pipe: VkPipeline,
+    ds: VkDescriptorSet,
+    vbs: Vec<VkBuf>,
+    ib: VkBuf,
+    idx_count: u32,
+    tex_albedo: VkTex,
+    tex_detail: VkTex,
+    sampler: VkSampler,
+}
+
+impl VkG11Ubershader {
+    fn new(ctx: &VkContext, eng: &mut VkEngine) -> Result<Self, String> {
+        let mesh = cpu_ref::g11_uber_mesh();
+        let vbs = vec![
+            VkBuf::from_slice(ctx, &mesh.pos, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)?,
+            VkBuf::from_slice(ctx, &mesh.nrm, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)?,
+            VkBuf::from_slice(ctx, &mesh.uv, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)?,
+            VkBuf::from_slice(ctx, &mesh.bone_idx, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)?,
+            VkBuf::from_slice(ctx, &mesh.bone_w, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)?,
+        ];
+        let ib = VkBuf::from_slice(ctx, &mesh.indices, VK_BUFFER_USAGE_INDEX_BUFFER_BIT)?;
+
+        let mut da = Vec::with_capacity(64 * 64 * 4);
+        let mut dd = Vec::with_capacity(64 * 64 * 4);
+        for y in 0..64 {
+            for x in 0..64 {
+                da.extend_from_slice(&cpu_ref::g11_uber_albedo_texel(x, y));
+                dd.extend_from_slice(&cpu_ref::g11_uber_detail_texel(x, y));
+            }
+        }
+        let tex_albedo = VkTex::new(
+            ctx,
+            64,
+            64,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            1,
+            1,
+            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            0,
+            VK_IMAGE_VIEW_TYPE_2D,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            identity_swizzle(),
+        )?;
+        eng.upload_image_2d(ctx, &tex_albedo, 0, 0, 64, 64, &da)?;
+        let tex_detail = VkTex::new(
+            ctx,
+            64,
+            64,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            1,
+            1,
+            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            0,
+            VK_IMAGE_VIEW_TYPE_2D,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            identity_swizzle(),
+        )?;
+        eng.upload_image_2d(ctx, &tex_detail, 0, 0, 64, 64, &dd)?;
+        let sampler = make_sampler(
+            ctx,
+            VK_FILTER_NEAREST,
+            VK_SAMPLER_MIPMAP_MODE_NEAREST,
+            VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            0.0,
+        )?;
+
+        let dsl = VkEngine::make_dsl(ctx, 2, 1)?;
+        let layout = VkEngine::make_pipe_layout(ctx, dsl)?;
+        let desc = PipelineDesc {
+            vs: spv::G11_UBER_VERT,
+            fs: spv::G11_UBER_FRAG,
+            bindings: vec![
+                VkVertexInputBindingDescription { binding: 0, stride: 12, inputRate: VK_VERTEX_INPUT_RATE_VERTEX },
+                VkVertexInputBindingDescription { binding: 1, stride: 12, inputRate: VK_VERTEX_INPUT_RATE_VERTEX },
+                VkVertexInputBindingDescription { binding: 2, stride: 8, inputRate: VK_VERTEX_INPUT_RATE_VERTEX },
+                VkVertexInputBindingDescription { binding: 3, stride: 16, inputRate: VK_VERTEX_INPUT_RATE_VERTEX },
+                VkVertexInputBindingDescription { binding: 4, stride: 16, inputRate: VK_VERTEX_INPUT_RATE_VERTEX },
+            ],
+            attribs: vec![
+                VkVertexInputAttributeDescription {
+                    location: 0,
+                    binding: 0,
+                    format: VK_FORMAT_R32G32B32_SFLOAT,
+                    offset: 0,
+                },
+                VkVertexInputAttributeDescription {
+                    location: 1,
+                    binding: 1,
+                    format: VK_FORMAT_R32G32B32_SFLOAT,
+                    offset: 0,
+                },
+                VkVertexInputAttributeDescription {
+                    location: 2,
+                    binding: 2,
+                    format: VK_FORMAT_R32G32_SFLOAT,
+                    offset: 0,
+                },
+                VkVertexInputAttributeDescription {
+                    location: 3,
+                    binding: 3,
+                    format: VK_FORMAT_R32G32B32A32_SFLOAT,
+                    offset: 0,
+                },
+                VkVertexInputAttributeDescription {
+                    location: 4,
+                    binding: 4,
+                    format: VK_FORMAT_R32G32B32A32_SFLOAT,
+                    offset: 0,
+                },
+            ],
+            divisors: Vec::new(),
+            topology: VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+            primitive_restart: false,
+            cull_mode: VK_CULL_MODE_NONE,
+            front_face: VK_FRONT_FACE_CLOCKWISE,
+            depth_test: true,
+            depth_write: true,
+            depth_op: VK_COMPARE_OP_LESS,
+            stencil_test: false,
+            stencil_front: VkStencilOpState::default(),
+            stencil_back: VkStencilOpState::default(),
+            blends: vec![VkPipelineColorBlendAttachmentState::default()],
+            blend_constants: [0.0; 4],
+        };
+        let pipe = create_pipeline(ctx, eng.rp_clear, layout, &desc)?;
+        let ds = VkEngine::alloc_ds(ctx, eng.desc_pool, dsl)?;
+        VkEngine::write_ds(
+            ctx,
+            ds,
+            eng.ubo_ring.buf,
+            1280,
+            &[(1, tex_albedo.view), (2, tex_detail.view)],
+            &[(9, sampler)],
+        );
+
+        Ok(Self {
+            dsl,
+            layout,
+            pipe,
+            ds,
+            vbs,
+            ib,
+            idx_count: mesh.indices.len() as u32,
+            tex_albedo,
+            tex_detail,
+            sampler,
+        })
+    }
+}
+
+impl VkWorkload for VkG11Ubershader {
+    fn per_pass(&self) -> f64 {
+        (W * H) as f64 / 1e6
+    }
+    fn max_chunk(&self) -> u32 {
+        32
+    }
+    fn record_pass(&mut self, ctx: &VkContext, eng: &mut VkEngine, slot: usize, seq: u64, probe: bool) {
+        let ph = if probe { 0.0 } else { (seq % 256) as f32 * 0.02 };
+        let bones = cpu_ref::g11_uber_bones(ph);
+
+        // Prepare std140 UBO buffer (1168 bytes = 292 u32 words)
+        let mut ubo_words = [0u32; 292];
+        for (bi, mat) in bones.iter().enumerate() {
+            for (k, &v) in mat.iter().enumerate() {
+                ubo_words[bi * 16 + k] = v.to_bits();
+            }
+        }
+        for (li, lp) in cpu_ref::UBER_LIGHT_POS.iter().enumerate() {
+            for c in 0..4 {
+                ubo_words[268 + li * 4 + c] = lp[c].to_bits();
+            }
+        }
+        for (li, lc) in cpu_ref::UBER_LIGHT_COL.iter().enumerate() {
+            for c in 0..4 {
+                ubo_words[280 + li * 4 + c] = lc[c].to_bits();
+            }
+        }
+
+        eng.begin_ring_pass(ctx, slot, true, clear_col_f32(cpu_ref::CLEAR_BG));
+        let vbs: Vec<VkBuffer> = self.vbs.iter().map(|b| b.buf).collect();
+        let voffs = [0u64; 5];
+        unsafe {
+            (ctx.vk.cmd_bind_pipeline)(eng.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, self.pipe);
+            (ctx.vk.cmd_bind_vertex_buffers)(eng.cmd, 0, 5, vbs.as_ptr(), voffs.as_ptr());
+            (ctx.vk.cmd_bind_index_buffer)(eng.cmd, self.ib.buf, 0, VK_INDEX_TYPE_UINT16);
+        }
+
+        for tile in 0..cpu_ref::UBER_TILES {
+            let col = tile % 4;
+            let row = tile / 4;
+            let flags = cpu_ref::UBER_FLAGS[(col + row) % 4];
+            let cx = -1.0 + (col as f32 + 0.5) * 0.5;
+            let cy = -1.0 + (row as f32 + 0.5) * 0.5;
+            ubo_words[256] = cx.to_bits();
+            ubo_words[257] = cy.to_bits();
+            ubo_words[258] = 0.25f32.to_bits();
+            ubo_words[259] = 0.25f32.to_bits();
+            ubo_words[260] = ph.to_bits();
+            ubo_words[261] = (tile as f32).to_bits();
+            ubo_words[262] = 0.28f32.to_bits();
+            ubo_words[263] = (0.85 + 0.02 * tile as f32).to_bits();
+            ubo_words[264] = flags as u32;
+            ubo_words[265] = 0;
+            ubo_words[266] = 0;
+            ubo_words[267] = 0;
+            let bytes = unsafe {
+                std::slice::from_raw_parts(ubo_words.as_ptr() as *const u8, std::mem::size_of_val(&ubo_words))
+            };
+            let uoff = eng.alloc_ubo(bytes);
+            unsafe {
+                (ctx.vk.cmd_bind_descriptor_sets)(
+                    eng.cmd,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    self.layout,
+                    0,
+                    1,
+                    &self.ds,
+                    1,
+                    &uoff,
+                );
+                (ctx.vk.cmd_draw_indexed)(eng.cmd, self.idx_count, 1, 0, 0, 0);
+            }
+        }
+    }
+    fn probes(&self) -> Vec<Probe> {
+        cpu_ref::g11_ubershader_probes()
+    }
+    fn destroy(&mut self, ctx: &VkContext) {
+        let vk = &ctx.vk;
+        unsafe {
+            (vk.destroy_pipeline)(ctx.device, self.pipe, std::ptr::null());
+            (vk.destroy_pipeline_layout)(ctx.device, self.layout, std::ptr::null());
+            (vk.destroy_descriptor_set_layout)(ctx.device, self.dsl, std::ptr::null());
+            (vk.destroy_sampler)(ctx.device, self.sampler, std::ptr::null());
+        }
+        for b in &self.vbs {
+            b.destroy(ctx);
+        }
+        self.ib.destroy(ctx);
+        self.tex_albedo.destroy(ctx);
+        self.tex_detail.destroy(ctx);
     }
 }

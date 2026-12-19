@@ -66,17 +66,24 @@ fn main() {
             _ => unreachable!(),
         };
         let mut frontend = naga::front::glsl::Frontend::default();
-        let module = frontend
+        let mut module = frontend
             .parse(&naga::front::glsl::Options::from(stage), &src)
             .unwrap_or_else(|e| panic!("GLSL parse failed in {}: {e:?}", path.display()));
+        if src.contains("// @subpass_input") {
+            naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
+        }
         let mut validator =
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
         let info = validator
             .validate(&module)
             .unwrap_or_else(|e| panic!("Naga validation failed in {}: {e:?}", path.display()));
         let pipeline = naga::back::spv::PipelineOptions { shader_stage: stage, entry_point: "main".into() };
-        let words = naga::back::spv::write_vec(&module, &info, &spv_opts, Some(&pipeline))
+        let mut words = naga::back::spv::write_vec(&module, &info, &spv_opts, Some(&pipeline))
             .unwrap_or_else(|e| panic!("SPIR-V emit failed in {}: {e:?}", path.display()));
+        if src.contains("// @subpass_input") {
+            words = patch_spv_subpass_input(&words, 1, 0)
+                .unwrap_or_else(|e| panic!("subpassInput SPIR-V patch failed in {}: {e}", path.display()));
+        }
 
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap();
         let ident = format!("{}_{}", stem.to_ascii_uppercase(), ext.to_ascii_uppercase());
@@ -92,4 +99,150 @@ fn main() {
     }
 
     fs::write(&out_file, generated).expect("write vulkan_spv.rs");
+}
+
+/// Converts a `naga`-emitted `readonly uniform image2D` (`binding = target_binding`)
+/// `imageLoad(..., ivec2(0, 0))` fragment shader into a spec-compliant SPIR-V 1.0
+/// `subpassInput` (`DimSubpassData`, `InputAttachmentIndex = input_att_idx`,
+/// `OpCapability InputAttachment`, `OpImageRead`) shader with zero external tools.
+fn patch_spv_subpass_input(words: &[u32], target_binding: u32, input_att_idx: u32) -> Result<Vec<u32>, String> {
+    const SPV_MAGIC: u32 = 0x0723_0203;
+    const OP_CAPABILITY: u32 = 17;
+    const OP_TYPE_IMAGE: u32 = 25;
+    const OP_TYPE_POINTER: u32 = 32;
+    const OP_VARIABLE: u32 = 59;
+    const OP_DECORATE: u32 = 71;
+    const OP_IMAGE_READ: u32 = 98;
+    const OP_IMAGE_QUERY_SIZE: u32 = 104;
+    const CAP_SHADER: u32 = 1;
+    const CAP_INPUT_ATTACHMENT: u32 = 40;
+    const DIM_2D: u32 = 1;
+    const DIM_SUBPASS_DATA: u32 = 6;
+    const DEC_NON_WRITABLE: u32 = 24;
+    const DEC_BINDING: u32 = 33;
+    const DEC_INPUT_ATT_INDEX: u32 = 43;
+    const SC_UNIFORM_CONSTANT: u32 = 0;
+
+    if words.len() < 5 || words[0] != SPV_MAGIC {
+        return Err("invalid SPIR-V header".into());
+    }
+
+    // Pass 1: discover target variable -> pointer type -> image type
+    let mut var_id: Option<u32> = None;
+    let mut vars: Vec<(u32, u32, u32)> = Vec::new(); // (result_id, ptr_type, storage_class)
+    let mut ptrs: Vec<(u32, u32, u32)> = Vec::new(); // (result_id, storage_class, pointee)
+    let mut has_image_read = false;
+    let mut has_input_cap = false;
+
+    let mut i = 5usize;
+    while i < words.len() {
+        let head = words[i];
+        let wc = (head >> 16) as usize;
+        let op = head & 0xFFFF;
+        if wc == 0 || i + wc > words.len() {
+            return Err(format!("truncated SPIR-V instruction at word {i}"));
+        }
+        let inst = &words[i..i + wc];
+        match op {
+            OP_CAPABILITY if wc >= 2 => {
+                if inst[1] == CAP_INPUT_ATTACHMENT {
+                    has_input_cap = true;
+                } else if inst[1] != CAP_SHADER {
+                    return Err(format!("unexpected SPIR-V capability {} in subpassInput shader", inst[1]));
+                }
+            }
+            OP_DECORATE if wc >= 4 && inst[2] == DEC_BINDING && inst[3] == target_binding => {
+                var_id = Some(inst[1]);
+            }
+            OP_VARIABLE if wc >= 4 => {
+                vars.push((inst[2], inst[1], inst[3]));
+            }
+            OP_TYPE_POINTER if wc >= 4 => {
+                ptrs.push((inst[1], inst[2], inst[3]));
+            }
+            OP_IMAGE_READ => {
+                has_image_read = true;
+            }
+            OP_IMAGE_QUERY_SIZE => {
+                return Err("unexpected OpImageQuerySize on subpassInput shader".into());
+            }
+            _ => {}
+        }
+        i += wc;
+    }
+
+    let var_id = var_id.ok_or_else(|| format!("no OpVariable decorated with Binding {target_binding}"))?;
+    let &(_, ptr_ty, sc) =
+        vars.iter().find(|&&(id, _, _)| id == var_id).ok_or_else(|| format!("OpVariable %{var_id} not found"))?;
+    if sc != SC_UNIFORM_CONSTANT {
+        return Err(format!("OpVariable %{var_id} storage class {sc} != UniformConstant"));
+    }
+    let &(_, psc, img_ty) =
+        ptrs.iter().find(|&&(id, _, _)| id == ptr_ty).ok_or_else(|| format!("OpTypePointer %{ptr_ty} not found"))?;
+    if psc != SC_UNIFORM_CONSTANT {
+        return Err(format!("OpTypePointer %{ptr_ty} storage class {psc} != UniformConstant"));
+    }
+    if !has_image_read {
+        return Err("expected OpImageRead in subpass shader".into());
+    }
+
+    // Pass 2: rewrite capability, decorations, and OpTypeImage
+    let mut out = Vec::with_capacity(words.len() + 8);
+    out.extend_from_slice(&words[..5]);
+    let mut inserted_cap = has_input_cap;
+    let mut patched_img_type = false;
+    let mut inserted_att_idx = false;
+
+    i = 5;
+    while i < words.len() {
+        let head = words[i];
+        let wc = (head >> 16) as usize;
+        let op = head & 0xFFFF;
+        let inst = &words[i..i + wc];
+
+        if op == OP_DECORATE && wc >= 3 && inst[1] == var_id && inst[2] == DEC_NON_WRITABLE {
+            // NonWritable is invalid on DimSubpassData input attachments in SPIR-V 1.0
+            i += wc;
+            continue;
+        }
+
+        if op == OP_TYPE_IMAGE && wc >= 9 && inst[1] == img_ty {
+            if inst[3] != DIM_2D || inst[4] != 0 || inst[5] != 0 || inst[6] != 0 || inst[7] != 2 {
+                return Err(format!("unexpected OpTypeImage operands: {inst:?}"));
+            }
+            let mut copy = inst.to_vec();
+            copy[3] = DIM_SUBPASS_DATA;
+            copy[8] = 0; // ImageFormat::Unknown (required for SubpassData)
+            out.extend_from_slice(&copy);
+            patched_img_type = true;
+            i += wc;
+            continue;
+        }
+
+        out.extend_from_slice(inst);
+
+        if op == OP_CAPABILITY && !inserted_cap {
+            out.push((2 << 16) | OP_CAPABILITY);
+            out.push(CAP_INPUT_ATTACHMENT);
+            inserted_cap = true;
+        } else if op == OP_DECORATE
+            && wc >= 4
+            && inst[1] == var_id
+            && inst[2] == DEC_BINDING
+            && inst[3] == target_binding
+        {
+            out.push((4 << 16) | OP_DECORATE);
+            out.push(var_id);
+            out.push(DEC_INPUT_ATT_INDEX);
+            out.push(input_att_idx);
+            inserted_att_idx = true;
+        }
+
+        i += wc;
+    }
+
+    if !inserted_cap || !patched_img_type || !inserted_att_idx {
+        return Err(format!("incomplete patch: cap={inserted_cap} img={patched_img_type} att_idx={inserted_att_idx}"));
+    }
+    Ok(out)
 }

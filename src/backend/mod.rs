@@ -278,3 +278,54 @@ pub fn build_pass_or_fail_result(
         native: None,
     }
 }
+
+#[cfg(all(test, not(target_os = "emscripten")))]
+mod tests {
+    use super::spv;
+
+    #[test]
+    fn vulkan_subpass_and_dual_src_spirv_modules_are_valid_1_0() {
+        // 1. G10_FBFETCH_SUBPASS_FRAG: SPIR-V 1.0, InputAttachment cap, DimSubpassData, InputAttachmentIndex=0, OpImageRead
+        let w = spv::G10_FBFETCH_SUBPASS_FRAG;
+        assert!(w.len() >= 5 && w[0] == 0x0723_0203 && w[1] == 0x0001_0000);
+        let (mut caps, mut has_subpass_img, mut has_att_idx, mut has_img_read) = (Vec::new(), false, false, false);
+        let mut i = 5;
+        while i < w.len() {
+            let wc = (w[i] >> 16) as usize;
+            let op = w[i] & 0xFFFF;
+            assert!(wc > 0 && i + wc <= w.len());
+            match op {
+                17 => caps.push(w[i + 1]),
+                25 if wc >= 9 && w[i + 3] == 6 && w[i + 7] == 2 && w[i + 8] == 0 => has_subpass_img = true,
+                71 if wc >= 4 && w[i + 2] == 43 && w[i + 3] == 0 => has_att_idx = true,
+                98 => has_img_read = true,
+                _ => {}
+            }
+            i += wc;
+        }
+        assert_eq!(caps, vec![1, 40], "only Shader + InputAttachment capabilities allowed");
+        assert!(has_subpass_img, "missing DimSubpassData OpTypeImage");
+        assert!(has_att_idx, "missing InputAttachmentIndex 0 decoration");
+        assert!(has_img_read, "missing OpImageRead");
+
+        // 2. G10_BLEND_EXT_DUAL_FRAG: SPIR-V 1.0 with dual-source Index 0 and Index 1 decorations
+        let d = spv::G10_BLEND_EXT_DUAL_FRAG;
+        assert!(d.len() >= 5 && d[0] == 0x0723_0203 && d[1] == 0x0001_0000);
+        let (mut has_idx0, mut has_idx1) = (false, false);
+        let mut j = 5;
+        while j < d.len() {
+            let wc = (d[j] >> 16) as usize;
+            let op = d[j] & 0xFFFF;
+            assert!(wc > 0 && j + wc <= d.len());
+            if op == 71 && wc >= 4 && d[j + 2] == 32 {
+                if d[j + 3] == 0 {
+                    has_idx0 = true;
+                } else if d[j + 3] == 1 {
+                    has_idx1 = true;
+                }
+            }
+            j += wc;
+        }
+        assert!(has_idx0 && has_idx1, "dual-source shader must decorate outputs with Index 0 and Index 1");
+    }
+}

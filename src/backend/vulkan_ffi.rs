@@ -103,6 +103,7 @@ pub const VK_PHYSICAL_DEVICE_TYPE_CPU: u32 = 4;
 pub const VK_FORMAT_R8_UNORM: u32 = 9;
 pub const VK_FORMAT_R8G8_UNORM: u32 = 16;
 pub const VK_FORMAT_R8G8B8A8_UNORM: u32 = 37;
+pub const VK_FORMAT_R8G8B8A8_SNORM: u32 = 38;
 pub const VK_FORMAT_R8G8B8A8_SRGB: u32 = 43;
 pub const VK_FORMAT_R16G16_SFLOAT: u32 = 83;
 pub const VK_FORMAT_R16G16B16A16_SFLOAT: u32 = 97;
@@ -137,6 +138,7 @@ pub const VK_IMAGE_USAGE_TRANSFER_DST_BIT: VkFlags = 0x02;
 pub const VK_IMAGE_USAGE_SAMPLED_BIT: VkFlags = 0x04;
 pub const VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT: VkFlags = 0x10;
 pub const VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT: VkFlags = 0x20;
+pub const VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT: VkFlags = 0x80;
 pub const VK_SAMPLE_COUNT_1_BIT: VkFlags = 0x01;
 pub const VK_SHARING_MODE_EXCLUSIVE: u32 = 0;
 
@@ -199,11 +201,22 @@ pub const VK_STENCIL_OP_INVERT: u32 = 5;
 
 pub const VK_BLEND_FACTOR_ZERO: u32 = 0;
 pub const VK_BLEND_FACTOR_ONE: u32 = 1;
+pub const VK_BLEND_FACTOR_SRC_COLOR: u32 = 2;
+pub const VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR: u32 = 3;
 pub const VK_BLEND_FACTOR_DST_COLOR: u32 = 4;
 pub const VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR: u32 = 5;
 pub const VK_BLEND_FACTOR_SRC_ALPHA: u32 = 6;
 pub const VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA: u32 = 7;
 pub const VK_BLEND_FACTOR_DST_ALPHA: u32 = 8;
+pub const VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA: u32 = 9;
+pub const VK_BLEND_FACTOR_CONSTANT_COLOR: u32 = 10;
+pub const VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR: u32 = 11;
+pub const VK_BLEND_FACTOR_CONSTANT_ALPHA: u32 = 12;
+pub const VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA: u32 = 13;
+pub const VK_BLEND_FACTOR_SRC1_COLOR: u32 = 15;
+pub const VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR: u32 = 16;
+pub const VK_BLEND_FACTOR_SRC1_ALPHA: u32 = 17;
+pub const VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA: u32 = 18;
 
 pub const VK_BLEND_OP_ADD: u32 = 0;
 pub const VK_BLEND_OP_SUBTRACT: u32 = 1;
@@ -223,6 +236,7 @@ pub const VK_DYNAMIC_STATE_SCISSOR: u32 = 1;
 pub const VK_DESCRIPTOR_TYPE_SAMPLER: u32 = 0;
 pub const VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE: u32 = 2;
 pub const VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: u32 = 6;
+pub const VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: u32 = 10;
 pub const VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT: VkFlags = 0x01;
 
 pub const VK_ATTACHMENT_LOAD_OP_LOAD: u32 = 0;
@@ -247,6 +261,7 @@ pub const VK_PIPELINE_STAGE_TRANSFER_BIT: VkFlags = 0x1000;
 pub const VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT: VkFlags = 0x2000;
 pub const VK_PIPELINE_STAGE_ALL_COMMANDS_BIT: VkFlags = 0x1_0000;
 
+pub const VK_ACCESS_INPUT_ATTACHMENT_READ_BIT: VkFlags = 0x0000_0010;
 pub const VK_ACCESS_SHADER_READ_BIT: VkFlags = 0x0000_0020;
 pub const VK_ACCESS_COLOR_ATTACHMENT_READ_BIT: VkFlags = 0x0000_0080;
 pub const VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT: VkFlags = 0x0000_0100;
@@ -254,6 +269,7 @@ pub const VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT: VkFlags = 0x0000_0200;
 pub const VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT: VkFlags = 0x0000_0400;
 pub const VK_ACCESS_TRANSFER_READ_BIT: VkFlags = 0x0000_0800;
 pub const VK_ACCESS_TRANSFER_WRITE_BIT: VkFlags = 0x0000_1000;
+pub const VK_DEPENDENCY_BY_REGION_BIT: VkFlags = 0x0000_0001;
 
 pub fn vk_result_name(r: VkResult) -> &'static str {
     match r {
@@ -1004,6 +1020,15 @@ pub struct VkImageBlit {
 }
 
 #[repr(C)]
+pub struct VkImageCopy {
+    pub srcSubresource: VkImageSubresourceLayers,
+    pub srcOffset: VkOffset3D,
+    pub dstSubresource: VkImageSubresourceLayers,
+    pub dstOffset: VkOffset3D,
+    pub extent: VkExtent3D,
+}
+
+#[repr(C)]
 pub struct VkFenceCreateInfo {
     pub sType: u32,
     pub pNext: *const c_void,
@@ -1145,6 +1170,7 @@ pub struct VkFns {
     pub reset_fences: unsafe extern "system" fn(VkDevice, u32, *const VkFence) -> VkResult,
 
     pub cmd_begin_render_pass: unsafe extern "system" fn(VkCommandBuffer, *const VkRenderPassBeginInfo, u32),
+    pub cmd_next_subpass: unsafe extern "system" fn(VkCommandBuffer, u32),
     pub cmd_end_render_pass: unsafe extern "system" fn(VkCommandBuffer),
     pub cmd_bind_pipeline: unsafe extern "system" fn(VkCommandBuffer, u32, VkPipeline),
     pub cmd_set_viewport: unsafe extern "system" fn(VkCommandBuffer, u32, u32, *const VkViewport),
@@ -1180,6 +1206,7 @@ pub struct VkFns {
         unsafe extern "system" fn(VkCommandBuffer, VkBuffer, VkImage, u32, u32, *const VkBufferImageCopy),
     pub cmd_copy_image_to_buffer:
         unsafe extern "system" fn(VkCommandBuffer, VkImage, u32, VkBuffer, u32, *const VkBufferImageCopy),
+    pub cmd_copy_image: unsafe extern "system" fn(VkCommandBuffer, VkImage, u32, VkImage, u32, u32, *const VkImageCopy),
     pub cmd_blit_image:
         unsafe extern "system" fn(VkCommandBuffer, VkImage, u32, VkImage, u32, u32, *const VkImageBlit, u32),
 }
@@ -1195,6 +1222,7 @@ pub struct VkContext {
     pub depth_format: u32,
     pub mrt_rg16f_format: u32,
     pub has_attrib_divisor: bool,
+    pub has_dual_src_blend: bool,
     pub info: ApiInfo,
 }
 
@@ -1536,8 +1564,11 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
         let mut avail_feats = VkPhysicalDeviceFeatures::default();
         get_phys_feats(physical, &mut avail_feats);
         let mut req_feats = VkPhysicalDeviceFeatures::default();
-        // Index 1 in VkPhysicalDeviceFeatures is `independentBlend`
+        // Indices in VkPhysicalDeviceFeatures: 1 = fullDrawIndexUint32, 3 = independentBlend, 7 = dualSrcBlend
         req_feats.raw[1] = avail_feats.raw[1];
+        req_feats.raw[3] = avail_feats.raw[3];
+        req_feats.raw[7] = avail_feats.raw[7];
+        let has_dual_src_blend = avail_feats.raw[7] != 0;
 
         let prio = 1.0f32;
         let qci = VkDeviceQueueCreateInfo {
@@ -1649,6 +1680,7 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             reset_fences: dev_fn!("vkResetFences"),
 
             cmd_begin_render_pass: dev_fn!("vkCmdBeginRenderPass"),
+            cmd_next_subpass: dev_fn!("vkCmdNextSubpass"),
             cmd_end_render_pass: dev_fn!("vkCmdEndRenderPass"),
             cmd_bind_pipeline: dev_fn!("vkCmdBindPipeline"),
             cmd_set_viewport: dev_fn!("vkCmdSetViewport"),
@@ -1661,6 +1693,7 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             cmd_pipeline_barrier: dev_fn!("vkCmdPipelineBarrier"),
             cmd_copy_buffer_to_image: dev_fn!("vkCmdCopyBufferToImage"),
             cmd_copy_image_to_buffer: dev_fn!("vkCmdCopyImageToBuffer"),
+            cmd_copy_image: dev_fn!("vkCmdCopyImage"),
             cmd_blit_image: dev_fn!("vkCmdBlitImage"),
         };
 
@@ -1710,6 +1743,7 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             depth_format,
             mrt_rg16f_format,
             has_attrib_divisor,
+            has_dual_src_blend,
             info,
         })
     }
