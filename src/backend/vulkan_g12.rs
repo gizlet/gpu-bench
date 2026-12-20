@@ -6,6 +6,25 @@
 
 use super::*;
 use crate::cpu_ref_g12::{self as g12, CAP_PREFIX};
+use crate::result::{DepthFormat, ResolveRoute, SampleFilter};
+
+fn depth_format_of(f: u32) -> Option<DepthFormat> {
+    match f {
+        VK_FORMAT_D16_UNORM => Some(DepthFormat::D16Unorm),
+        VK_FORMAT_D24_UNORM_S8_UINT => Some(DepthFormat::D24UnormS8Uint),
+        VK_FORMAT_D32_SFLOAT => Some(DepthFormat::D32Sfloat),
+        VK_FORMAT_D32_SFLOAT_S8_UINT => Some(DepthFormat::D32SfloatS8Uint),
+        _ => None,
+    }
+}
+
+fn filter_of(linear: bool) -> SampleFilter {
+    if linear {
+        SampleFilter::Linear
+    } else {
+        SampleFilter::Nearest
+    }
+}
 
 const VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT: VkFlags = 0x80;
 
@@ -366,6 +385,9 @@ impl VkG12RegP {
 }
 
 impl VkWorkload for VkG12RegP {
+    fn hw_route(&self) -> Option<HwRoute> {
+        Some(HwRoute { bands: Some(g12::regp_bands().len() as u32), ..Default::default() })
+    }
     fn per_pass(&self) -> f64 {
         (W * H) as f64 / 1e6
     }
@@ -440,6 +462,7 @@ struct VkG12Msaa {
     vb: VkBuf,
     n_opaque: u32,
     n_alpha: u32,
+    depth_format: u32,
 }
 
 impl VkG12Msaa {
@@ -591,11 +614,32 @@ impl VkG12Msaa {
             "[g12] fbo_msaa_resolve: Vulkan 4x R8G8B8A8_UNORM + 4x {} (transient), subpass resolve into ring image",
             vk_format_name(dfmt)
         );
-        Ok(Self { color, depth, rp, fbs, layout, pipe_opaque, pipe_alpha, pipe_stamp, vb, n_opaque, n_alpha })
+        Ok(Self {
+            color,
+            depth,
+            rp,
+            fbs,
+            layout,
+            pipe_opaque,
+            pipe_alpha,
+            pipe_stamp,
+            vb,
+            n_opaque,
+            n_alpha,
+            depth_format: dfmt,
+        })
     }
 }
 
 impl VkWorkload for VkG12Msaa {
+    fn hw_route(&self) -> Option<HwRoute> {
+        Some(HwRoute {
+            resolve: Some(ResolveRoute::SubpassResolve),
+            samples: Some(4),
+            depth_format: depth_format_of(self.depth_format),
+            ..Default::default()
+        })
+    }
     fn per_pass(&self) -> f64 {
         (W * H) as f64 / 1e6
     }
@@ -663,6 +707,7 @@ struct VkG12TexC {
     layout: VkPipelineLayout,
     pipe: VkPipeline,
     ds: VkDescriptorSet,
+    linear: bool,
 }
 
 impl VkG12TexC {
@@ -716,11 +761,14 @@ impl VkG12TexC {
             g12::TEXC_SIZE,
             if linear { "LINEAR" } else { "NEAREST" }
         );
-        Ok(Self { texs: [etc, astc], sampler, dsl, layout, pipe, ds })
+        Ok(Self { texs: [etc, astc], sampler, dsl, layout, pipe, ds, linear })
     }
 }
 
 impl VkWorkload for VkG12TexC {
+    fn hw_route(&self) -> Option<HwRoute> {
+        Some(HwRoute { filter: Some(filter_of(self.linear)), ..Default::default() })
+    }
     fn per_pass(&self) -> f64 {
         g12::texc_taps_per_pass() / 1e6
     }
@@ -764,7 +812,8 @@ struct VkG12Tex3d {
     arr: VkTex,
     cube: VkTex,
     shadow: G12Img,
-    shadow_aspect: VkFlags,
+    shadow_format: u32,
+    shadow_linear: bool,
     shadow_rp: VkRenderPass,
     shadow_fb: VkFramebuffer,
     caster_layout: VkPipelineLayout,
@@ -1004,7 +1053,8 @@ impl VkG12Tex3d {
             arr,
             cube,
             shadow,
-            shadow_aspect,
+            shadow_format: sfmt,
+            shadow_linear: s_linear,
             shadow_rp,
             shadow_fb,
             caster_layout,
@@ -1078,6 +1128,13 @@ fn upload_3d(
 }
 
 impl VkWorkload for VkG12Tex3d {
+    fn hw_route(&self) -> Option<HwRoute> {
+        Some(HwRoute {
+            depth_format: depth_format_of(self.shadow_format),
+            filter: Some(filter_of(self.shadow_linear)),
+            ..Default::default()
+        })
+    }
     fn per_pass(&self) -> f64 {
         g12::t3d_taps_per_pass() / 1e6
     }
@@ -1139,7 +1196,6 @@ impl VkWorkload for VkG12Tex3d {
         g12::g12_t3d_probes()
     }
     fn destroy(&mut self, ctx: &VkContext) {
-        let _ = self.shadow_aspect;
         destroy_pipe_objs(ctx, &[self.pipe], self.layout, self.dsl);
         destroy_pipe_objs(ctx, &[self.caster_pipe], self.caster_layout, VK_NULL_HANDLE);
         unsafe {

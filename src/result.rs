@@ -160,6 +160,91 @@ impl RenderPath {
     }
 }
 
+/// How a multisampled image was resolved (both are native hardware paths).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResolveRoute {
+    /// `glBlitFramebuffer` from a multisampled FBO.
+    Blit,
+    /// Vulkan subpass `pResolveAttachments`.
+    SubpassResolve,
+}
+
+/// Depth storage format actually requested from the driver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DepthFormat {
+    D16Unorm,
+    D24UnormS8Uint,
+    D32Sfloat,
+    D32SfloatS8Uint,
+}
+
+impl DepthFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::D16Unorm => "D16",
+            Self::D24UnormS8Uint => "D24S8",
+            Self::D32Sfloat => "D32F",
+            Self::D32SfloatS8Uint => "D32FS8",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SampleFilter {
+    Linear,
+    Nearest,
+}
+
+/// Hardware route selected at runtime (G12): formats, filter, resolve and
+/// submission shape. Every combination is a native path that renders the same
+/// verified pixels, so it never changes the test mode; it is recorded so
+/// comparisons can flag runs that took different routes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HwRoute {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolve: Option<ResolveRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_format: Option<DepthFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<SampleFilter>,
+    /// Number of separately submitted scissor bands per frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bands: Option<u32>,
+}
+
+impl HwRoute {
+    pub fn label(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(r) = self.resolve {
+            let n = self.samples.map(|n| format!("{n}x ")).unwrap_or_default();
+            parts.push(match r {
+                ResolveRoute::Blit => format!("{n}blit resolve"),
+                ResolveRoute::SubpassResolve => format!("{n}subpass resolve"),
+            });
+        } else if let Some(n) = self.samples {
+            parts.push(format!("{n}x"));
+        }
+        if let Some(d) = self.depth_format {
+            parts.push(d.label().into());
+        }
+        if let Some(f) = self.filter {
+            parts.push(match f {
+                SampleFilter::Linear => "linear".into(),
+                SampleFilter::Nearest => "nearest".into(),
+            });
+        }
+        if let Some(b) = self.bands {
+            parts.push(format!("{b} bands"));
+        }
+        parts.join(" ")
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TestResult {
     #[serde(default)]
@@ -170,6 +255,8 @@ pub struct TestResult {
     pub mode: TestMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render_path: Option<RenderPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hw_route: Option<HwRoute>,
     pub value: f64,
     pub unit: String,
     pub score: f64,
@@ -197,9 +284,35 @@ impl TestResult {
         self
     }
 
+    /// Records the selected hardware route; never changes the mode.
+    pub fn with_hw_route(mut self, route: Option<HwRoute>) -> Self {
+        self.hw_route = route;
+        self
+    }
+
+    /// Whether two results took the same render path and hardware route.
+    pub fn same_route(&self, other: &TestResult) -> bool {
+        self.render_path == other.render_path && self.hw_route == other.hw_route
+    }
+
+    pub fn has_route(&self) -> bool {
+        self.render_path.is_some() || self.hw_route.is_some()
+    }
+
+    /// Route without the mode, e.g. `"Dual source"` or `"4x blit resolve D24S8"`.
+    pub fn route_detail(&self) -> Option<String> {
+        let parts: Vec<String> = self
+            .render_path
+            .map(|p| p.label().to_string())
+            .into_iter()
+            .chain(self.hw_route.as_ref().map(HwRoute::label).filter(|l| !l.is_empty()))
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+
     pub fn route_label(&self) -> String {
-        match self.render_path {
-            Some(path) => format!("{} · {}", self.mode.label(), path.label()),
+        match self.route_detail() {
+            Some(detail) => format!("{} · {}", self.mode.label(), detail),
             None => self.mode.label().into(),
         }
     }
@@ -622,9 +735,10 @@ impl BenchResult {
 
     pub fn different_paths(&self, other: &Self) -> bool {
         self.tests.iter().any(|(key, a)| {
-            other.tests.get(key).is_some_and(|b| {
-                a.status == TestStatus::Pass && b.status == TestStatus::Pass && a.render_path != b.render_path
-            })
+            other
+                .tests
+                .get(key)
+                .is_some_and(|b| a.status == TestStatus::Pass && b.status == TestStatus::Pass && !a.same_route(b))
         })
     }
 
@@ -699,7 +813,7 @@ pub fn compare_test_delta(ta: Option<&TestResult>, tb: Option<&TestResult>) -> S
     };
     match (ta, tb) {
         (Some(a), Some(b)) => match (a.status, b.status) {
-            (TestStatus::Pass, TestStatus::Pass) if a.render_path != b.render_path => "PATH DIFF".into(),
+            (TestStatus::Pass, TestStatus::Pass) if !a.same_route(b) => "PATH DIFF".into(),
             (TestStatus::Pass, TestStatus::Pass) => score::percent(a.value, b.value),
             (TestStatus::Pass, TestStatus::Fail | TestStatus::Crash | TestStatus::Timeout) => {
                 format!("{}→PASS", short(b.status))
@@ -813,8 +927,9 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
         }
         let delta = compare_test_delta(ta, tb);
         let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", bt.key(), cell(bt, ta), cell(bt, tb), delta);
-        if ta.and_then(|t| t.render_path).is_some() || tb.and_then(|t| t.render_path).is_some() {
-            let route = |test: Option<&TestResult>| test.and_then(|t| t.render_path).map_or("—", RenderPath::label);
+        if ta.is_some_and(TestResult::has_route) || tb.is_some_and(TestResult::has_route) {
+            let route =
+                |test: Option<&TestResult>| test.and_then(TestResult::route_detail).unwrap_or_else(|| "—".into());
             let _ = writeln!(out, "{:<22} {:>18} {:>18}", "  render path", route(ta), route(tb));
         }
         if let BenchTest::Basic(TestId::Scene) = bt {
@@ -1007,6 +1122,54 @@ mod tests {
         let text = compare_table(&a, &b);
         for label in ["PATH DIFF", "Dual source", "Two draws"] {
             assert!(text.contains(label));
+        }
+    }
+
+    #[test]
+    fn hw_routes_round_trip_stay_core_and_flag_different_routes() {
+        let mut a = sample_full(1.0, GraphicsApi::Gles3, "first");
+        let mut b = a.clone();
+        let key = FullTestId::FboMsaaResolve.key();
+        let old = a.tests[key].clone();
+        assert!(!serde_json::to_string(&old).unwrap().contains("hw_route"));
+        let blit = HwRoute {
+            resolve: Some(ResolveRoute::Blit),
+            samples: Some(4),
+            depth_format: Some(DepthFormat::D24UnormS8Uint),
+            ..Default::default()
+        };
+        let subpass = HwRoute { resolve: Some(ResolveRoute::SubpassResolve), ..blit.clone() };
+        let ta = old.clone().with_hw_route(Some(blit.clone()));
+        let tb = old.clone().with_hw_route(Some(subpass));
+        assert_eq!(ta.mode, old.mode);
+        assert_eq!(ta.route_label(), format!("{} · 4x blit resolve D24S8", old.mode.label()));
+        let json = serde_json::to_string(&ta).unwrap();
+        assert!(
+            json.contains("\"resolve\":\"blit\"") && json.contains("\"depth_format\":\"d24_unorm_s8_uint\""),
+            "{json}"
+        );
+        let back: TestResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.hw_route, Some(blit));
+        assert_eq!(compare_test_delta(Some(&ta), Some(&tb)), "PATH DIFF");
+        assert_ne!(compare_test_delta(Some(&ta), Some(&back)), "PATH DIFF");
+        // Same filter, different depth format (D16 vs D24S8 PCF) is also a different route
+        let d16 = old.clone().with_hw_route(Some(HwRoute {
+            depth_format: Some(DepthFormat::D16Unorm),
+            filter: Some(SampleFilter::Linear),
+            ..Default::default()
+        }));
+        let d24 = old.clone().with_hw_route(Some(HwRoute {
+            depth_format: Some(DepthFormat::D24UnormS8Uint),
+            filter: Some(SampleFilter::Linear),
+            ..Default::default()
+        }));
+        assert!(!d16.same_route(&d24));
+        a.tests.insert(key.into(), ta);
+        b.tests.insert(key.into(), tb);
+        assert!(a.different_paths(&b));
+        let text = compare_table(&a, &b);
+        for label in ["PATH DIFF", "4x blit resolve D24S8", "4x subpass resolve D24S8"] {
+            assert!(text.contains(label), "{label}\n{text}");
         }
     }
 

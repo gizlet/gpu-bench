@@ -6,7 +6,7 @@
 //! ```text
 //! gpu-bench                                          interactive UI (L1/R1 API switch)
 //! gpu-bench --probe-apis [--json] [--allow-software] probe GLES 2.0 / GLES 3.0 / Vulkan 1.0+
-//! gpu-bench --list-tests [--api API] [--suite S]     list Basic (6) / Full (27) tests
+//! gpu-bench --list-tests [--api API] [--suite S]     list Basic (6) / Full (32) tests
 //! gpu-bench --run-all [--api gles2|gles3|vulkan|all] [--suite basic|full]
 //!                     [--seconds S] [--timeout T] [--no-native]
 //!                     [--json PATH | --json-dir DIR] [--allow-software]

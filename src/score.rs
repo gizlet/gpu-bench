@@ -6,7 +6,7 @@ use crate::api::{GraphicsApi, Suite, TestMode};
 /// Changes whenever any workload's geometry, pass count or anti-cheat chain changes.
 pub const BENCH_VERSION: u32 = 4;
 /// Names the reference values in effect (calibrated/targeted at R36S V30 Mali-G31).
-pub const REFERENCE: &str = "r36s-v30-v4";
+pub const REFERENCE: &str = "r36s-v30-v4.1";
 /// G1–G11 keep their v3 relative balance; G12 takes the remaining 12 % of the Full composite.
 const PRIOR_SCALE: f64 = 0.88;
 /// Every scored test renders into a 4-FBO ring of this off-screen size.
@@ -769,7 +769,9 @@ const FULL_SPECS: [FullSpec; 32] = [
         key: "shader_reg_pressure",
         group: FullGroup::G12HwFeatures,
         unit: "MPix/s",
-        reference: 4.0,
+        // v4.1 calibration: R36MAX2, Mesa 26.3.2 — Panfrost GLES 0.067–0.091 MPix/s,
+        // PanVK 0.191 MPix/s (provisional v4 value was 4.0).
+        reference: 0.10,
         tolerance: 4,
         es2_tolerance: 6,
         es2: TestMode::Core,

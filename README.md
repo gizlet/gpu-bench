@@ -71,7 +71,7 @@ Every timed test renders into a **4-FBO ring** (`640×480` off-screen) with an i
 
 G1–G11 group weights are the v3 weights × 0.88 so G12 takes 12%; raw per-test reference values are unchanged. ¹ `compute_ssbo` on GLES needs an OpenGL ES 3.1 context (OpenGL 4.3 on desktop); GLES 3.0-only drivers report it as `FAIL` (`capability_missing`). G12 never substitutes software or reduced paths: a missing feature (4× samples, ETC2/ASTC, sampled depth format, compute queue, …) fails the test with the exact missing capability, and the formats actually used are logged as `[g12] …` lines on the worker's stderr.
 
-G12 requirements and per-API differences (`bench_version: 4`, reference `r36s-v30-v4`; all five tests are `CORE` wherever they run, so results are directly comparable across APIs):
+G12 requirements and per-API differences (`bench_version: 4`, reference `r36s-v30-v4.1`). All five tests are `CORE` wherever they run and verify the same pixels, but the hardware route differs between APIs and drivers (resolve method, depth format, filter, band submission), so each result records it in `hw_route`; Compare shows `PATH DIFF` instead of a percentage when two runs took different routes. `shader_reg_pressure`'s reference (0.10 MPix/s) was calibrated on R36MAX2 with Mesa 26.3.2 (Panfrost GLES 0.067–0.091, PanVK 0.191 MPix/s); other G12 references are provisional:
 
 | Test | GLES 2.0 | GLES 3.0 / 3.1 | Vulkan 1.0 | Differences between APIs |
 | --- | --- | --- | --- | --- |
@@ -84,6 +84,8 @@ G12 requirements and per-API differences (`bench_version: 4`, reference `r36s-v3
 The worker requests an ES 3.1 context only for `compute_ssbo` (falling back to 3.0, which then reports the missing capability); every other test keeps its ES 2.0 / 3.0 context, so `api_version`/driver labels for other tests are unchanged.
 
 G10 records the actual `render_path` in the result JSON after pipeline creation. The handheld and CLI show `REDUCED` for ping-pong rendering, blits, textured quads and two-draw blending. These paths still run the GPU workload and verify its pixels. Their scores describe that route and do not certify the corresponding extension. Comparisons show `PATH DIFF` when the routes differ or only one file records a route. A GL error left by a measured batch fails verification even if the clean probe succeeds.
+
+G12 records its selected hardware route in `hw_route` (`resolve`: `blit` / `subpass_resolve`, `samples`, `depth_format`: `d16_unorm` / `d24_unorm_s8_uint` / `d32_sfloat` / `d32_sfloat_s8_uint`, `filter`: `linear` / `nearest`, `bands`). These are all native paths: the GLES `glBlitFramebuffer` 4× resolve stays `CORE` (it is not the G10 `Blit` fallback). The CLI result line, the handheld result card and Compare show the route (e.g. `CORE · 4x blit resolve D24S8`, `CORE · D16 linear`), and Compare reports `PATH DIFF` when two passing runs used different routes. Older result files without `hw_route` still load.
 
 Each applicable test runs in its own isolated `--worker` child process with a watchdog timeout (`max(seconds + 13s, 15s)` default for Full — `max(seconds + 45s, 50s)` for `shader_reg_pressure` — `seconds + 15s` for Basic, `SIGKILL` process group on timeout) and classifies outcomes into `PASS`, `FAIL`, `CRASH`, `TIMEOUT`, or `UNSUPPORTED`.
 

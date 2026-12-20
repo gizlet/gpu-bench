@@ -1251,7 +1251,7 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
 
             let sub = match t {
                 Some(tr) if tr.status == TestStatus::Pass => {
-                    let suffix = tr.render_path.map(|_| format!(" · {}", tr.route_label())).unwrap_or_default();
+                    let suffix = if tr.has_route() { format!(" · {}", tr.route_label()) } else { String::new() };
                     format!("{:.0} · {}{}", score::score_full(id, tr.value), test_value_text(bt, tr.value), suffix)
                 }
                 Some(tr) => tr.short_diagnostic().unwrap_or_else(|| tr.status.as_str().into()),
@@ -1717,7 +1717,7 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             let sb = if pb_a == 0 { "N/A".into() } else { format!("{pb_n}/{pb_a}") };
             let paths_differ = group_tests
                 .iter()
-                .any(|&id| a.full_test(id).zip(b.full_test(id)).is_some_and(|(x, y)| x.render_path != y.render_path));
+                .any(|&id| a.full_test(id).zip(b.full_test(id)).is_some_and(|(x, y)| !x.same_route(y)));
             let (delta, dc) = match (pa_m, pb_m) {
                 (Some(_), Some(_)) if paths_differ => ("PATH DIFF".into(), AMBER),
                 (Some(x), Some(y)) if pa_n == pb_n => {

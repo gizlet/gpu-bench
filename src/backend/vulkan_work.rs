@@ -14,7 +14,7 @@ use crate::backend::{
     build_pass_or_fail_result, downsample_rgba_to_rgb24_topdown, fail_result, injected_fault, RunCallbacks, WorkerStage,
 };
 use crate::cpu_ref::{self, Probe, H, W};
-use crate::result::{RenderPath, TestResult};
+use crate::result::{HwRoute, RenderPath, TestResult};
 use crate::score::{BenchTest, FullTestId, TestId};
 use std::ffi::c_void;
 use std::time::Instant;
@@ -1516,6 +1516,10 @@ trait VkWorkload {
     fn render_path(&self) -> Option<RenderPath> {
         None
     }
+    /// Hardware route (formats / filter / resolve / bands) chosen at creation.
+    fn hw_route(&self) -> Option<HwRoute> {
+        None
+    }
     fn per_pass(&self) -> f64;
     /// Maximum number of passes safely fitting in one UBO/dyn-VB command buffer submission.
     fn max_chunk(&self) -> u32 {
@@ -1562,6 +1566,7 @@ pub fn run_single(
     let skip_pass_fault = injected_fault().as_deref() == Some("skip_pass");
 
     let path = work.render_path();
+    let route = work.hw_route();
     // Warm-up
     (cb.on_stage)(WorkerStage::Warmup);
     let warm_start = Instant::now();
@@ -1576,7 +1581,12 @@ pub fn run_single(
             Err(e) => {
                 work.destroy(&ctx);
                 eng.destroy(&ctx);
-                return (Some(info), fail_result(test, mode, "api_error", "Warmup", e, None).with_path(path));
+                return (
+                    Some(info),
+                    fail_result(test, mode, "api_error", "Warmup", e, None)
+                        .with_path(path)
+                        .with_hw_route(route.clone()),
+                );
             }
         };
         if last_preview.elapsed().as_millis() >= 250 {
@@ -1609,7 +1619,12 @@ pub fn run_single(
             Err(e) => {
                 work.destroy(&ctx);
                 eng.destroy(&ctx);
-                return (Some(info), fail_result(test, mode, "api_error", "Measure", e, None).with_path(path));
+                return (
+                    Some(info),
+                    fail_result(test, mode, "api_error", "Measure", e, None)
+                        .with_path(path)
+                        .with_hw_route(route.clone()),
+                );
             }
         };
         batch_stamps.push(stamp);
@@ -1677,7 +1692,10 @@ pub fn run_single(
         Err(e) => {
             work.destroy(&ctx);
             eng.destroy(&ctx);
-            return (Some(info), fail_result(test, mode, "api_error", "Probe", e, None).with_path(path));
+            return (
+                Some(info),
+                fail_result(test, mode, "api_error", "Probe", e, None).with_path(path).with_hw_route(route.clone()),
+            );
         }
     };
     let probes = work.probes();
@@ -1691,7 +1709,12 @@ pub fn run_single(
     work.destroy(&ctx);
     eng.destroy(&ctx);
     (cb.on_stage)(WorkerStage::Done);
-    (Some(info), build_pass_or_fail_result(test, mode, per_pass, passes, timed, &batch_ms, check).with_path(path))
+    (
+        Some(info),
+        build_pass_or_fail_result(test, mode, per_pass, passes, timed, &batch_ms, check)
+            .with_path(path)
+            .with_hw_route(route.clone()),
+    )
 }
 
 fn run_vk_batch(

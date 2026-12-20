@@ -11,7 +11,7 @@ use crate::backend::{
     build_pass_or_fail_result, downsample_rgba_to_rgb24_topdown, fail_result, injected_fault, RunCallbacks, WorkerStage,
 };
 use crate::cpu_ref::{self, Probe, H, W};
-use crate::result::{RenderPath, TestResult};
+use crate::result::{HwRoute, RenderPath, TestResult};
 use crate::score::{BenchTest, FullTestId, TestId};
 use std::ffi::c_void;
 use std::time::Instant;
@@ -358,6 +358,10 @@ trait GlesWorkload {
     fn render_path(&self) -> Option<RenderPath> {
         None
     }
+    /// Hardware route (formats / filter / resolve / bands) chosen at creation.
+    fn hw_route(&self) -> Option<HwRoute> {
+        None
+    }
     fn mode(&self) -> TestMode {
         TestMode::Core
     }
@@ -414,6 +418,7 @@ pub fn run_single(
     let skip_pass_fault = fault.as_deref() == Some("skip_pass");
 
     let path = work.render_path();
+    let route = work.hw_route();
     // Warm-up
     (cb.on_stage)(WorkerStage::Warmup);
     let warm_start = Instant::now();
@@ -501,10 +506,16 @@ pub fn run_single(
                 format!("OpenGL error 0x{err:x} reported during {stage}"),
                 Some(check),
             )
-            .with_path(path),
+            .with_path(path)
+            .with_hw_route(route.clone()),
         );
     }
-    (Some(info), build_pass_or_fail_result(test, mode, per_pass, passes, timed, &batch_ms, check).with_path(path))
+    (
+        Some(info),
+        build_pass_or_fail_result(test, mode, per_pass, passes, timed, &batch_ms, check)
+            .with_path(path)
+            .with_hw_route(route.clone()),
+    )
 }
 
 fn run_batch(

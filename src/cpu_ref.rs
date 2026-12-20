@@ -1,6 +1,6 @@
 //! Pure CPU analytical reference evaluators, deterministic procedural textures,
 //! geometry generators and 4-FBO anti-cheat chain verification for all 6 Basic
-//! and 27 Full tests. Zero GPU or window dependencies so `cargo test` verifies
+//! and the G1–G11 Full tests (G12 lives in `cpu_ref_g12.rs`). Zero GPU or window dependencies so `cargo test` verifies
 //! every formula headlessly.
 
 use crate::api::GraphicsApi;

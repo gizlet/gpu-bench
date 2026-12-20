@@ -277,6 +277,7 @@ pub fn build_pass_or_fail_result(
         diagnostic,
         native: None,
         render_path: None,
+        hw_route: None,
     }
 }
 

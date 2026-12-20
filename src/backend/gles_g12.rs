@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::cpu_ref_g12::{self as g12, CAP_PREFIX};
+use crate::result::{DepthFormat, ResolveRoute, SampleFilter};
 
 fn cap(msg: impl Into<String>) -> String {
     format!("{CAP_PREFIX}{}", msg.into())
@@ -111,6 +112,9 @@ impl G12RegP {
 }
 
 impl GlesWorkload for G12RegP {
+    fn hw_route(&self) -> Option<HwRoute> {
+        Some(HwRoute { bands: Some(g12::regp_bands().len() as u32), ..Default::default() })
+    }
     fn mode(&self) -> TestMode {
         self.inner.mode
     }
@@ -141,6 +145,7 @@ struct G12Msaa {
     vbo: GLuint,
     n_opaque: i32,
     n_alpha: i32,
+    samples: u32,
 }
 
 impl G12Msaa {
@@ -202,6 +207,7 @@ impl G12Msaa {
             vbo,
             n_opaque: n_opaque as i32,
             n_alpha: n_alpha as i32,
+            samples: if samples > 0 { samples as u32 } else { g12::MSAA_SAMPLES },
         })
     }
 
@@ -240,6 +246,14 @@ impl G12Msaa {
 }
 
 impl GlesWorkload for G12Msaa {
+    fn hw_route(&self) -> Option<HwRoute> {
+        Some(HwRoute {
+            resolve: Some(ResolveRoute::Blit),
+            samples: Some(self.samples),
+            depth_format: Some(DepthFormat::D24UnormS8Uint),
+            ..Default::default()
+        })
+    }
     fn per_pass(&self) -> f64 {
         (W * H) as f64 / 1e6
     }
@@ -386,6 +400,9 @@ impl G12TexCompressed {
 }
 
 impl GlesWorkload for G12TexCompressed {
+    fn hw_route(&self) -> Option<HwRoute> {
+        Some(HwRoute { filter: Some(SampleFilter::Linear), ..Default::default() })
+    }
     fn per_pass(&self) -> f64 {
         g12::texc_taps_per_pass() / 1e6
     }
@@ -690,6 +707,13 @@ impl G12Tex3d {
 }
 
 impl GlesWorkload for G12Tex3d {
+    fn hw_route(&self) -> Option<HwRoute> {
+        Some(HwRoute {
+            depth_format: Some(DepthFormat::D16Unorm),
+            filter: Some(SampleFilter::Linear),
+            ..Default::default()
+        })
+    }
     fn per_pass(&self) -> f64 {
         g12::t3d_taps_per_pass() / 1e6
     }
