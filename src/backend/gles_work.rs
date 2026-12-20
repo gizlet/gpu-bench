@@ -4745,7 +4745,7 @@ impl GlesWorkload for G11StreamDynamicDraw {
     }
     fn probe(&mut self, ctx: &GlContext, _fbo: GLuint) -> Vec<Probe> {
         self.draw(&ctx.gl, 0.0);
-        cpu_ref::g11_stream_draw_probes()
+        Vec::new() // The shared verifier checks the full clean frame.
     }
     fn destroy(&mut self, gl: &GlFns) {
         unsafe {

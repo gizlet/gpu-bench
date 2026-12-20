@@ -6,29 +6,9 @@
 //! Zero GPU or window dependencies.
 
 use crate::api::GraphicsApi;
-use crate::cpu_ref::{hash3, to_u8_rgb, Probe, H, W};
+use crate::cpu_ref::{check_rgb_pixels, hash3, to_u8_rgb, verify_rgb_frame, Probe, H, W};
 use crate::score::FullTestId;
 use std::sync::OnceLock;
-
-/// Compare the clean readback in framebuffer order without allocating a frame of probes.
-fn verify_rgb_frame(
-    tol: u8,
-    rgba: &[u8],
-    chain_ok: bool,
-    expected: impl Fn(i32, i32) -> [u8; 3],
-) -> crate::result::CheckSummary {
-    let expected = &expected;
-    let pixels = (0..H).flat_map(|y| (0..W).map(move |x| Probe::color(x, y, expected(x, y), tol)));
-    check_rgb_pixels(rgba, chain_ok, pixels)
-}
-
-fn check_rgb_pixels(rgba: &[u8], chain_ok: bool, pixels: impl Iterator<Item = Probe>) -> crate::result::CheckSummary {
-    assert_eq!(rgba.len(), (W * H * 4) as usize);
-    crate::cpu_ref::evaluate_pixels(pixels, chain_ok, |x, y| {
-        let i = ((y * W + x) * 4) as usize;
-        [rgba[i], rgba[i + 1], rgba[i + 2]]
-    })
-}
 
 /// Prefix of workload-creation errors caused by a missing hardware/driver
 /// capability (reported as `capability_missing`, never as PASS or Reduced).

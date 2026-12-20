@@ -326,6 +326,26 @@ pub fn evaluate_pixels(
     CheckSummary { probes_total: total, probes_passed: passed, max_delta, tolerance: max_tol, chain_ok, first_mismatch }
 }
 
+/// Compare the clean readback in framebuffer order without allocating a frame of probes.
+pub(crate) fn verify_rgb_frame(
+    tol: u8,
+    rgba: &[u8],
+    chain_ok: bool,
+    expected: impl Fn(i32, i32) -> [u8; 3],
+) -> CheckSummary {
+    let expected = &expected;
+    let pixels = (0..H).flat_map(|y| (0..W).map(move |x| Probe::color(x, y, expected(x, y), tol)));
+    check_rgb_pixels(rgba, chain_ok, pixels)
+}
+
+pub(crate) fn check_rgb_pixels(rgba: &[u8], chain_ok: bool, pixels: impl Iterator<Item = Probe>) -> CheckSummary {
+    assert_eq!(rgba.len(), (W * H * 4) as usize);
+    evaluate_pixels(pixels, chain_ok, |x, y| {
+        let i = ((y * W + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    })
+}
+
 // ============================================================================
 // 4-FBO Anti-Cheat Chain Mathematics
 // ============================================================================
@@ -2511,6 +2531,53 @@ pub fn g11_stream_draw_uniforms(d: usize, phase: f32) -> ([f32; 4], [[f32; 4]; 4
     (transform, [l0, l1, l2, l3])
 }
 
+/// At phase zero the grid is affine and each draw covers the middle 90%
+/// of its cell. Derive sample coordinates from pixel centers, independently
+/// of the uploaded vertex and index arrays. All vertices in a draw carry
+/// the same signed normal and normalized color.
+fn stream_reference() -> impl Fn(i32, i32) -> [u8; 3] {
+    const CELL_W: i32 = W / STREAM_COLS as i32;
+    const CELL_H: i32 = H / STREAM_ROWS as i32;
+    const LEFT: i32 = CELL_W / 20;
+    const BOTTOM: i32 = CELL_H / 20;
+    const WIDTH: i32 = CELL_W - 2 * LEFT;
+    const HEIGHT: i32 = CELL_H - 2 * BOTTOM;
+    const _: () = assert!(CELL_W == 80 && CELL_H == 120 && WIDTH == 72 && HEIGHT == 108);
+    let textures: Vec<_> = (0..4 * 64 * 64).map(|i| g11_stream_texel(i / 4096, i % 64, i / 64 % 64)).collect();
+    let lighting: [_; STREAM_DRAWS] = std::array::from_fn(|d| {
+        let normal = g11_stream_draw_norm(d);
+        let n = normalize3([0, 1, 2].map(|c| normal[c] as f32 / 127.0));
+        let (_, ls) = g11_stream_draw_uniforms(d, 0.0);
+        let l = normalize3([ls[0][0], ls[0][1], ls[0][2]]);
+        let diff = dot3(n, l).max(0.0);
+        let lit = ls[0][3] + (1.0 - ls[0][3]) * diff;
+        let color = g11_stream_draw_vcol(d);
+        let spec = diff.powi(8);
+        [0, 1, 2].map(|c| (color[c] as f32 / 255.0 * ls[1][c] * lit, ls[3][c] * spec))
+    });
+    move |x, y| {
+        let u = x % CELL_W - LEFT;
+        let v = y % CELL_H - BOTTOM;
+        if !(0..WIDTH).contains(&u) || !(0..HEIGHT).contains(&v) {
+            return [CLEAR_BG[0], CLEAR_BG[1], CLEAR_BG[2]];
+        }
+        let draw = (y / CELL_H) as usize * STREAM_COLS + (x / CELL_W) as usize;
+        let tx = ((2 * u + 1) * 32 / WIDTH) as usize;
+        let ty = ((2 * v + 1) * 32 / HEIGHT) as usize;
+        let tex = textures[draw % 4 * 4096 + ty * 64 + tx];
+        to_u8_rgb([0, 1, 2].map(|c| {
+            let (scale, bias) = lighting[draw][c];
+            tex[c] as f32 / 255.0 * scale + bias
+        }))
+    }
+}
+
+pub fn verify_stream_frame(rgba: &[u8], chain_ok: bool) -> CheckSummary {
+    verify_rgb_frame(FullTestId::StreamDynamicDraw.spec().tolerance, rgba, chain_ok, stream_reference())
+}
+
+// Keep the original 16 independently evaluated centers as a regression oracle.
+#[cfg(test)]
 pub fn g11_stream_draw_probes() -> Vec<Probe> {
     let tol = FullTestId::StreamDynamicDraw.spec().tolerance;
     let sample_draws = [0, 2, 5, 7, 8, 10, 13, 15, 16, 18, 21, 23, 24, 26, 29, 31];
@@ -2784,6 +2851,47 @@ mod tests {
         assert!(chain_batches_live(&[[80, 90, 100], [110, 130, 150]]));
         assert!(!chain_batches_live(&[[80, 90, 100], [80, 90, 100]]));
         assert!(!chain_batches_live(&[[0, 0, 0]]));
+    }
+
+    #[test]
+    fn stream_frame_covers_every_draw_and_the_gutters() {
+        let rgb = stream_reference();
+        for p in g11_stream_draw_probes() {
+            assert_eq!(p.expected_rgb(rgb(p.x, p.y)).1, 0);
+        }
+        let mut rgba = Vec::with_capacity((W * H * 4) as usize);
+        let bg = [CLEAR_BG[0], CLEAR_BG[1], CLEAR_BG[2]];
+        let mut drawn = 0;
+        for y in 0..H {
+            for x in 0..W {
+                let color = rgb(x, y);
+                let inside = (4..76).contains(&(x % 80)) && (6..114).contains(&(y % 120));
+                assert_eq!(color != bg, inside, "({x},{y})");
+                drawn += usize::from(inside);
+                rgba.extend_from_slice(&color);
+                rgba.push(255);
+            }
+        }
+        assert_eq!(drawn, 32 * 72 * 108);
+        let verify =
+            crate::backend::full_frame_verifier(crate::score::BenchTest::Full(FullTestId::StreamDynamicDraw)).unwrap();
+        let clean = verify(&rgba, true, GraphicsApi::Gles3);
+        assert!(clean.chain_ok && clean.first_mismatch.is_none());
+        assert_eq!((clean.probes_passed, clean.probes_total, clean.max_delta, clean.tolerance), (307200, 307200, 0, 6));
+        assert!(!verify(&rgba, false, GraphicsApi::Vulkan).chain_ok);
+        // Damage the first and last covered pixel plus one clear pixel of each draw.
+        for d in 0..32 {
+            for (dx, dy) in [(4, 6), (75, 113), (76, 113)] {
+                let i = (d / 8 * 120 + dy) * W as usize + d % 8 * 80 + dx;
+                rgba[i * 4 + d % 3] ^= 128;
+            }
+        }
+        for api in [GraphicsApi::Gles2, GraphicsApi::Gles3, GraphicsApi::Vulkan] {
+            let result = verify(&rgba, true, api);
+            assert_eq!(result.probes_total - result.probes_passed, 96);
+            let first = result.first_mismatch.unwrap();
+            assert_eq!((first.x, first.y), (4, 6));
+        }
     }
 
     #[test]

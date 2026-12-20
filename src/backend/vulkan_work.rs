@@ -7403,7 +7403,7 @@ impl VkWorkload for VkG11StreamDraw {
         }
     }
     fn probes(&self) -> Vec<Probe> {
-        cpu_ref::g11_stream_draw_probes()
+        Vec::new() // The shared verifier checks the full clean frame.
     }
     fn destroy(&mut self, ctx: &VkContext) {
         let vk = &ctx.vk;
