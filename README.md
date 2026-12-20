@@ -128,6 +128,12 @@ gpu-bench --list
 
 Exit codes: `0` all applicable `PASS`; `1` fatal I/O error; `2` invalid arguments or requested `--api` unavailable; `3` one or more tests `FAIL`; `4` one or more workers `CRASH` or `TIMEOUT`.
 
+### Reading comparisons
+
+For two hardware runs on the same API, `--compare` highlights the largest measured slowdown in A relative to B among compatible, verified tests. Check this row alongside the composite. For instance, a fast fill rate can mask slow framebuffer copies in an emulator. Small differences need repeated runs under the same conditions.
+
+The CLI and Compare screen keep raw measurements visible. `VER DIFF` means the workloads come from different benchmark versions. `SET DIFF` means the suites or sets of passing tests differ, even when the pass counts match. `PATH DIFF` covers different test modes and hardware routes. `UNIT DIFF` marks mismatched units, `UNVERIFIED` marks unusable performance samples, and `SIZE DIFF` applies to native runs at different display resolutions. These labels replace the affected performance percentage. The CLI still reports failures and status transitions.
+
 ## Schema v2 Results & Privacy
 
 Results are saved as `<suite>-<api>-<device>-<YYYYMMDD>-<HHMMSS>.json` (`schema: 2`, `bench_version: 8`, backward-compatible with `schema: 1` files in Compare). Results record hardware/driver metadata, coverage counters, per-test metrics, check summaries and crash diagnostics — never serial numbers, MAC/IP addresses, SSIDs, or usernames.

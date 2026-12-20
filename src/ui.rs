@@ -6,7 +6,7 @@ use crate::api::{GraphicsApi, Suite, TestMode, TestStatus};
 use crate::app::{App, Screen, MENU};
 use crate::bench::{Runner, Stage};
 use crate::input::{Button, Controls};
-use crate::result::{compare_test_delta, short_renderer, short_time, BenchResult, TestResult};
+use crate::result::{short_renderer, short_time, BenchResult, TestResult};
 use crate::score::{self, BenchTest, FullGroup, FullTestId, TestId};
 use crate::store;
 use crate::text::Lang;
@@ -1531,7 +1531,7 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                 tb.map(|t| if t.status == TestStatus::Pass { CYAN } else { status_color(t.status) }).unwrap_or(FAINT),
             );
 
-            let delta = compare_test_delta(ta, tb);
+            let delta = a.test_delta(b, bt);
             let dc = if delta == "REGRESSED" {
                 CORAL
             } else if delta.contains("→PASS") || delta.starts_with('+') {
@@ -1592,7 +1592,7 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             };
             p.text_center(&delta, mid, cy, 17.0, Weight::Bold, dc);
             if let (Some(va), Some(vb)) = (va, vb) {
-                if va > 0.0 && vb > 0.0 {
+                if delta.ends_with('%') && va > 0.0 && vb > 0.0 {
                     let top = va.max(vb);
                     let bw = (w - 2.0 * M) * 0.5 - 88.0;
                     let yb = y + rh * 0.78;
@@ -1602,10 +1602,7 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             }
         };
         let (ca, cb) = (a.composite_now(), b.composite_now());
-        let cdiff = match (ca, cb) {
-            (Some(x), Some(y)) => score::percent(x, y),
-            _ => "—".into(),
-        };
+        let cdiff = a.summary_delta(b, ca, cb);
         draw_row(
             p,
             0,
@@ -1626,7 +1623,7 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                 Some(t) => t.status.as_str().into(),
                 None => "—".into(),
             };
-            draw_row(p, i + 1, test_name(lang, bt), va, vb, show(ta), show(tb), compare_test_delta(ta, tb));
+            draw_row(p, i + 1, test_name(lang, bt), va, vb, show(ta), show(tb), a.test_delta(b, bt));
         }
     } else {
         // Full summary: Coverage + Official/Partial + Group rollups
@@ -1672,11 +1669,7 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             a.composite_now().or_else(|| a.partial_composite_now()),
             b.composite_now().or_else(|| b.partial_composite_now()),
         );
-        let pdiff = match (pa, pb) {
-            (Some(_), Some(_)) if a.different_paths(b) => "PATH DIFF".into(),
-            (Some(x), Some(y)) => score::percent(x, y),
-            _ => "—".into(),
-        };
+        let pdiff = a.summary_delta(b, pa, pb);
         draw_line(
             p,
             1,
@@ -1700,7 +1693,7 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                     if let Some(t) = r.full_test(id) {
                         if t.status != TestStatus::Unsupported {
                             app_cnt += 1;
-                            if t.status == TestStatus::Pass {
+                            if t.status == TestStatus::Pass && t.verified && t.value.is_finite() && t.value > 0. {
                                 pass += 1;
                                 ratios.push(score::score_full(id, t.value));
                             }
@@ -1715,12 +1708,10 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             let (pb_n, pb_a, pb_m) = stats(b);
             let sa = if pa_a == 0 { "N/A".into() } else { format!("{pa_n}/{pa_a}") };
             let sb = if pb_a == 0 { "N/A".into() } else { format!("{pb_n}/{pb_a}") };
-            let paths_differ = group_tests
-                .iter()
-                .any(|&id| a.full_test(id).zip(b.full_test(id)).is_some_and(|(x, y)| !x.same_route(y)));
-            let (delta, dc) = match (pa_m, pb_m) {
-                (Some(_), Some(_)) if paths_differ => ("PATH DIFF".into(), AMBER),
-                (Some(x), Some(y)) if pa_n == pb_n => {
+            let issue = a.comparison_issue(b, group_tests.iter().copied().map(BenchTest::Full));
+            let (delta, dc) = match (issue, pa_m, pb_m) {
+                (Some(reason), Some(_), Some(_)) if pa_n == pb_n => (reason.into(), AMBER),
+                (None, Some(x), Some(y)) if pa_n == pb_n => {
                     let s = score::percent(x, y);
                     let c = if x >= y { LIME } else { CYAN };
                     (s, c)

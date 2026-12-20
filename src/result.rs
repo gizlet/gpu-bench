@@ -295,7 +295,7 @@ impl TestResult {
 
     /// Whether two results took the same render path and hardware route.
     pub fn same_route(&self, other: &TestResult) -> bool {
-        self.render_path == other.render_path && self.hw_route == other.hw_route
+        self.mode == other.mode && self.render_path == other.render_path && self.hw_route == other.hw_route
     }
 
     pub fn has_route(&self) -> bool {
@@ -736,13 +736,80 @@ impl BenchResult {
         format!("{kind}-{}-{}-{date}-{time}.json", self.api.key(), if slug.is_empty() { "device" } else { &slug })
     }
 
-    pub fn different_paths(&self, other: &Self) -> bool {
-        self.tests.iter().any(|(key, a)| {
-            other
-                .tests
-                .get(key)
-                .is_some_and(|b| a.status == TestStatus::Pass && b.status == TestStatus::Pass && !a.same_route(b))
-        })
+    /// Percentages require the same measured work. Status transitions and
+    /// raw values remain visible even when performance cannot be compared.
+    pub fn comparison_issue(&self, other: &Self, tests: impl IntoIterator<Item = BenchTest>) -> Option<&'static str> {
+        if self.bench_version != other.bench_version {
+            return Some("VER DIFF");
+        }
+        if self.suite != other.suite {
+            return Some("SET DIFF");
+        }
+        for test in tests {
+            let passed = |r: &&TestResult| r.status == TestStatus::Pass;
+            match (self.test_any(test).filter(passed), other.test_any(test).filter(passed)) {
+                (None, None) => continue,
+                (Some(a), Some(b)) => {
+                    if !a.same_route(b) {
+                        return Some("PATH DIFF");
+                    }
+                    if a.unit != b.unit || a.unit != test.unit() {
+                        return Some("UNIT DIFF");
+                    }
+                    if [a, b]
+                        .iter()
+                        .any(|t| !t.verified || !t.mode.is_applicable() || !t.value.is_finite() || t.value <= 0.0)
+                    {
+                        return Some("UNVERIFIED");
+                    }
+                }
+                _ => return Some("SET DIFF"),
+            }
+        }
+        None
+    }
+
+    pub fn summary_issue(&self, other: &Self) -> Option<&'static str> {
+        self.comparison_issue(other, BenchTest::for_suite(self.suite))
+    }
+
+    pub fn summary_delta(&self, other: &Self, a: Option<f64>, b: Option<f64>) -> String {
+        match (self.summary_issue(other), a, b) {
+            (Some(reason), _, _) => reason.into(),
+            (None, Some(x), Some(y)) => score::percent(x, y),
+            _ => "—".into(),
+        }
+    }
+
+    pub fn test_delta(&self, other: &Self, test: BenchTest) -> String {
+        let (a, b) = (self.test_any(test), other.test_any(test));
+        if a.zip(b).is_some_and(|(x, y)| x.status == TestStatus::Pass && y.status == TestStatus::Pass) {
+            if let Some(issue) = self.comparison_issue(other, [test]) {
+                return issue.into();
+            }
+        }
+        compare_test_delta(a, b)
+    }
+
+    /// Keep a single slow workload visible even if the composite improves.
+    fn largest_loss(&self, other: &Self) -> Option<(BenchTest, f64)> {
+        if self.api != other.api || self.is_software() || other.is_software() {
+            return None;
+        }
+        BenchTest::for_suite(self.suite)
+            .into_iter()
+            .filter_map(|test| {
+                let (a, b) = self.test_any(test).zip(other.test_any(test))?;
+                if a.status != TestStatus::Pass
+                    || b.status != TestStatus::Pass
+                    || self.comparison_issue(other, [test]).is_some()
+                {
+                    return None;
+                }
+                let ratio = a.value / b.value;
+                (ratio < 1.).then_some((test, ratio))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     /// Software, API, suite, driver or version differences between two results.
@@ -809,7 +876,7 @@ pub fn short_time(ran_at: &str) -> String {
 }
 
 /// Format status transition or perf delta between two tests.
-pub fn compare_test_delta(ta: Option<&TestResult>, tb: Option<&TestResult>) -> String {
+fn compare_test_delta(ta: Option<&TestResult>, tb: Option<&TestResult>) -> String {
     let short = |s: TestStatus| match s {
         TestStatus::Unsupported => "N/A",
         other => other.as_str(),
@@ -850,6 +917,9 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
     let _ = writeln!(out);
 
     let is_full = a.suite == Suite::Full || b.suite == Suite::Full;
+    if let Some((test, ratio)) = a.largest_loss(b) {
+        let _ = writeln!(out, "Largest slowdown for A vs B   {}  {:+.1}%", test.key(), 100. * (ratio - 1.));
+    }
     let width = |r: &BenchResult| {
         r.tests.values().filter_map(TestResult::route_detail).map(|v| v.chars().count()).max().unwrap_or(0).max(18)
     };
@@ -882,29 +952,20 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
         cov_diff
     );
     let (ca, cb) = (a.composite_now(), b.composite_now());
-    let different_paths = a.different_paths(b);
-    let cdiff = match (ca, cb) {
-        (Some(_), Some(_)) if different_paths => "PATH DIFF".into(),
-        (Some(x), Some(y)) => score::percent(x, y),
-        _ => "—".into(),
-    };
+    let cdiff = a.summary_delta(b, ca, cb);
     let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", "composite", fmt_opt(ca), fmt_opt(cb), cdiff);
     if is_full {
         let (pa, pb) = (a.partial_composite_now().or(ca), b.partial_composite_now().or(cb));
-        let pdiff = match (pa, pb) {
-            (Some(_), Some(_)) if different_paths => "PATH DIFF".into(),
-            (Some(x), Some(y)) => score::percent(x, y),
-            _ => "—".into(),
-        };
+        let pdiff = a.summary_delta(b, pa, pb);
         let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", "partial_composite", fmt_opt(pa), fmt_opt(pb), pdiff);
     }
     let _ = writeln!(out);
 
     let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", "test", "status A", "status B", "A vs B perf");
-    let cell = |bt: BenchTest, t: Option<&TestResult>| match t {
+    let cell = |t: Option<&TestResult>| match t {
         None => "—".into(),
         Some(t) => match t.status {
-            TestStatus::Pass => format!("PASS {} {}", score::format_value(t.value), bt.unit()),
+            TestStatus::Pass => format!("PASS {} {}", score::format_value(t.value), t.unit),
             TestStatus::Fail => {
                 if let Some(chk) = &t.check {
                     format!("FAIL Δ={}>{}", chk.max_delta, chk.tolerance)
@@ -932,8 +993,8 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
         if ta.is_none() && tb.is_none() {
             continue;
         }
-        let delta = compare_test_delta(ta, tb);
-        let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", bt.key(), cell(bt, ta), cell(bt, tb), delta);
+        let delta = a.test_delta(b, bt);
+        let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", bt.key(), cell(ta), cell(tb), delta);
         if ta.is_some_and(TestResult::has_route) || tb.is_some_and(TestResult::has_route) {
             let route =
                 |test: Option<&TestResult>| test.and_then(TestResult::route_detail).unwrap_or_else(|| "—".into());
@@ -947,7 +1008,15 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
                     "  native avg FPS",
                     format!("{:.1} @{}x{}", na.avg_fps, na.resolution[0], na.resolution[1]),
                     format!("{:.1} @{}x{}", nb.avg_fps, nb.resolution[0], nb.resolution[1]),
-                    score::percent(na.avg_fps, nb.avg_fps)
+                    if let Some(reason) = a.comparison_issue(b, [bt]) {
+                        reason.into()
+                    } else if na.resolution != nb.resolution || na.resolution.iter().any(|&x| x <= 0) {
+                        "SIZE DIFF".into()
+                    } else if !delta.ends_with('%') || na.avg_fps <= 0. {
+                        "—".into()
+                    } else {
+                        score::percent(na.avg_fps, nb.avg_fps)
+                    }
                 );
             }
         }
@@ -1125,7 +1194,7 @@ mod tests {
         a.tests.insert(key.into(), native);
         b.tests.insert(key.into(), fallback);
         let b: BenchResult = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
-        assert!(a.different_paths(&b));
+        assert_eq!(a.summary_issue(&b), Some("PATH DIFF"));
         let text = compare_table(&a, &b);
         for label in ["PATH DIFF", "Dual source", "Two draws"] {
             assert!(text.contains(label));
@@ -1173,7 +1242,7 @@ mod tests {
         assert!(!d16.same_route(&d24));
         a.tests.insert(key.into(), ta);
         b.tests.insert(key.into(), tb);
-        assert!(a.different_paths(&b));
+        assert_eq!(a.summary_issue(&b), Some("PATH DIFF"));
         let text = compare_table(&a, &b);
         for label in ["PATH DIFF", "4x blit resolve D24S8", "4x subpass resolve D24S8"] {
             assert!(text.contains(label), "{label}\n{text}");
@@ -1272,6 +1341,56 @@ mod tests {
         assert_eq!(vk.coverage.passed, FullTestId::applicable_count(GraphicsApi::Vulkan) as u32);
         assert_eq!(vk.coverage.unsupported, 1);
         assert_eq!(vk.tests["cf_preprocessor"].status, TestStatus::Unsupported);
+    }
+
+    #[test]
+    fn compare_only_reports_losses_for_matching_verified_work() {
+        let b = sample_full(1., GraphicsApi::Gles3, "reference");
+        let mut a = sample_full(1.5, GraphicsApi::Gles3, "candidate");
+        let atlas = BenchTest::Full(FullTestId::FboFeedbackAtlas);
+        let key = atlas.key();
+        a.tests.get_mut(key).unwrap().value = b.tests[key].value * 0.5;
+        assert!(compare_table(&a, &b).contains("Largest slowdown for A vs B   fbo_feedback_atlas  -50.0%"));
+        a.bench_version -= 1;
+        assert_eq!(a.test_delta(&b, atlas), "VER DIFF");
+        assert!(!compare_table(&a, &b).contains('%'));
+        a.bench_version = b.bench_version;
+        a.tests.get_mut(key).unwrap().verified = false;
+        assert_eq!(a.test_delta(&b, atlas), "UNVERIFIED");
+        assert!(a.largest_loss(&b).is_none());
+        a.tests.get_mut(key).unwrap().verified = true;
+        a.tests.get_mut(key).unwrap().mode = TestMode::Reduced;
+        assert_eq!(a.test_delta(&b, atlas), "PATH DIFF");
+        a.tests.get_mut(key).unwrap().mode = TestMode::Core;
+        a.tests.get_mut(key).unwrap().unit = "FPS".into();
+        assert_eq!(a.test_delta(&b, atlas), "UNIT DIFF");
+        assert!(a.largest_loss(&b).is_none());
+    }
+
+    #[test]
+    fn same_pass_count_can_hide_different_partial_workloads() {
+        let mut a = sample_full(1., GraphicsApi::Gles3, "a");
+        let mut b = sample_full(2., GraphicsApi::Gles3, "b");
+        let left = BenchTest::Full(FullTestId::FboFeedbackAtlas);
+        let right = BenchTest::Full(FullTestId::FboMultipassChain);
+        a.tests.remove(left.key());
+        b.tests.remove(right.key());
+        assert_eq!(a.comparison_issue(&b, [left, right]), Some("SET DIFF"));
+        assert!(compare_table(&a, &b).lines().any(|l| l.contains("partial_composite") && l.contains("SET DIFF")));
+        a.tests.remove(right.key());
+        b.tests.remove(left.key());
+        assert_eq!(a.summary_issue(&b), None);
+    }
+
+    #[test]
+    fn native_fps_requires_the_same_resolution() {
+        let mut a = sample_basic(1., GraphicsApi::Gles3);
+        let key = TestId::Scene.key();
+        a.tests.get_mut(key).unwrap().native =
+            Some(NativeStats { resolution: [640, 480], avg_fps: 60., frames: 120, ..Default::default() });
+        let mut b = a.clone();
+        b.tests.get_mut(key).unwrap().native.as_mut().unwrap().resolution = [1024, 768];
+        assert!(compare_table(&a, &b).lines().any(|l| l.contains("native avg FPS") && l.contains("SIZE DIFF")));
     }
 
     #[test]
