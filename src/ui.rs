@@ -1480,8 +1480,10 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     }
 
     let caveats = a.caveats(b);
+    let clocks = a.clock_differences(b);
+    let show_notes = !caveats.is_empty() || !clocks.is_empty();
     let rows_top = TOP + chh + 14.0;
-    let rows_bottom = h - 80.0 - if caveats.is_empty() { 0.0 } else { 28.0 };
+    let rows_bottom = h - 80.0 - if show_notes { 28.0 } else { 0.0 };
     let mid = w / 2.0;
     let is_full = a.suite == Suite::Full || b.suite == Suite::Full;
 
@@ -1725,8 +1727,11 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         }
     }
 
-    if !caveats.is_empty() {
+    if show_notes {
         let mut notes: Vec<String> = Vec::new();
+        if !clocks.is_empty() {
+            notes.push(format!("{} {}", lang.pick("频率上限", "Clock limits"), clocks.join(" · ")));
+        }
         for c in &caveats {
             notes.push(match *c {
                 "bench" => lang.pick("测试版本不同", "different bench version").into(),

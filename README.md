@@ -130,7 +130,7 @@ Exit codes: `0` all applicable `PASS`; `1` fatal I/O error; `2` invalid argument
 
 ### Reading comparisons
 
-For two hardware runs on the same API, `--compare` highlights the largest measured slowdown in A relative to B among compatible, verified tests. Check this row alongside the composite. For instance, a fast fill rate can mask slow framebuffer copies in an emulator. Small differences need repeated runs under the same conditions.
+For two hardware runs on the same API, `--compare` highlights the largest measured slowdown in A relative to B among compatible, verified tests. Check this row alongside the composite. For instance, a fast fill rate can mask slow framebuffer copies in an emulator. Small differences need repeated runs under the same conditions. When both files record different CPU or GPU clock limits, the CLI and Compare screen display them in A/B order. A limit describes the configured maximum. Live clocks may be lower. The OS or kernel warning remains visible in the CLI even when the driver has also changed.
 
 The CLI and Compare screen keep raw measurements visible. `VER DIFF` means the workloads come from different benchmark versions. `SET DIFF` means the suites or sets of passing tests differ, even when the pass counts match. `PATH DIFF` covers different test modes and hardware routes. `UNIT DIFF` marks mismatched units, `UNVERIFIED` marks unusable performance samples, and `SIZE DIFF` applies to native runs at different display resolutions. These labels replace the affected performance percentage. The CLI still reports failures and status transitions.
 

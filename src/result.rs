@@ -812,6 +812,21 @@ impl BenchResult {
             .min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
+    /// Only compare limits that both reports actually recorded. Frequency
+    /// limits explain changes in test conditions but do not change the work.
+    pub fn clock_differences(&self, other: &Self) -> Vec<String> {
+        [
+            ("CPU", self.device.cpu_max_mhz, other.device.cpu_max_mhz),
+            ("GPU", self.device.gpu_max_mhz, other.device.gpu_max_mhz),
+        ]
+        .into_iter()
+        .filter_map(|(unit, a, b)| {
+            let (a, b) = (a?, b?);
+            (a != 0 && b != 0 && a != b).then(|| format!("{unit} {a} vs {b} MHz"))
+        })
+        .collect()
+    }
+
     /// Software, API, suite, driver or version differences between two results.
     pub fn caveats(&self, other: &BenchResult) -> Vec<&'static str> {
         let mut out = Vec::new();
@@ -837,10 +852,13 @@ impl BenchResult {
         }
         if self.device.platform != other.device.platform {
             out.push("platform");
-        } else if self.driver_version() != other.driver_version() || self.driver_renderer() != other.driver_renderer() {
-            out.push("driver");
-        } else if self.device.os != other.device.os || self.device.kernel != other.device.kernel {
-            out.push("system");
+        } else {
+            if self.driver_version() != other.driver_version() || self.driver_renderer() != other.driver_renderer() {
+                out.push("driver");
+            }
+            if self.device.os != other.device.os || self.device.kernel != other.device.kernel {
+                out.push("system");
+            }
         }
         if self.is_software() || other.is_software() {
             out.push("software");
@@ -914,6 +932,10 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
     };
     let _ = writeln!(out, "{}", header_line("A", a));
     let _ = writeln!(out, "{}", header_line("B", b));
+    let clocks = a.clock_differences(b);
+    if !clocks.is_empty() {
+        let _ = writeln!(out, "Different clock limits (A vs B)  {}", clocks.join(" · "));
+    }
     let _ = writeln!(out);
 
     let is_full = a.suite == Suite::Full || b.suite == Suite::Full;
@@ -1363,6 +1385,39 @@ mod tests {
         a.tests.get_mut(key).unwrap().unit = "FPS".into();
         assert_eq!(a.test_delta(&b, atlas), "UNIT DIFF");
         assert!(a.largest_loss(&b).is_none());
+    }
+
+    #[test]
+    fn clock_limits_preserve_driver_and_system_warnings_without_changing_scores() {
+        let mut a = sample_full(1., GraphicsApi::Gles3, "candidate");
+        let mut b = sample_full(1., GraphicsApi::Gles3, "reference");
+        a.device.cpu_max_mhz = Some(1008);
+        b.device.cpu_max_mhz = Some(1296);
+        b.device.os = "Gizlet OS vfactory".into();
+        a.device.gpu_max_mhz = Some(480);
+        b.device.gpu_max_mhz = Some(480);
+        let report = compare_table(&a, &b);
+        assert!(report.contains("Different clock limits (A vs B)  CPU 1008 vs 1296 MHz"));
+        assert!(report.contains("different GPU drivers"));
+        assert!(report.contains("different OS or kernel versions"));
+        assert_eq!(a.clock_differences(&b), ["CPU 1008 vs 1296 MHz"]);
+        b.device.gpu_max_mhz = Some(560);
+        assert_eq!(b.clock_differences(&a), ["CPU 1296 vs 1008 MHz", "GPU 560 vs 480 MHz"]);
+        assert_eq!(a.summary_issue(&b), None);
+        assert_eq!(a.composite_now(), b.composite_now());
+    }
+
+    #[test]
+    fn missing_or_zero_clock_limits_are_unknown() {
+        let mut a = sample_basic(1., GraphicsApi::Gles3);
+        let mut b = a.clone();
+        a.device.cpu_max_mhz = Some(1008);
+        b.device.gpu_max_mhz = Some(480);
+        assert!(a.clock_differences(&b).is_empty());
+        b.device.cpu_max_mhz = Some(0);
+        assert!(!compare_table(&a, &b).contains("Different clock limits"));
+        a.device.gpu_max_mhz = Some(400);
+        assert_eq!(a.clock_differences(&b), ["GPU 400 vs 480 MHz"]);
     }
 
     #[test]
