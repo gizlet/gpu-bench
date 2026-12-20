@@ -6,7 +6,7 @@ use crate::api::{GraphicsApi, Suite, TestMode};
 /// Changes whenever any workload's geometry, pass count or anti-cheat chain changes.
 pub const BENCH_VERSION: u32 = 7;
 /// Names the reference values in effect (calibrated/targeted at R36S V30 Mali-G31).
-pub const REFERENCE: &str = "r36s-v30-v4.1";
+pub const REFERENCE: &str = "r36s-v30-v4.2";
 /// G1–G11 keep their v3 relative balance; G12 takes the remaining 12 % of the Full composite.
 const PRIOR_SCALE: f64 = 0.88;
 /// Every scored test renders into a 4-FBO ring of this off-screen size.

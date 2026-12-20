@@ -17,7 +17,7 @@ Press **L1 / R1** in the UI (or pass `--api gles2|gles3|vulkan|all`) to switch A
 - **Zero link-time Vulkan dependency & crash isolation**: `libvulkan.so.1` is loaded only at runtime inside an isolated probe/worker child process. If the loader is missing, `vkCreateInstance` fails, or an ICD crashes/hangs, Vulkan cleanly reports `UNAVAILABLE` with the exact `VkResult`/signal while GLES 2.0 and GLES 3.0 continue working normally.
 - **Hardware-only by default**: Software rasterizers (`llvmpipe`, `Lavapipe`, `softpipe`, `swrast`, `SwiftShader`, `VK_PHYSICAL_DEVICE_TYPE_CPU`) are rejected by default so CPU fallbacks never masquerade as GPU scores. Pass `--allow-software` explicitly for headless CI smoke tests.
 
-## Suites: Basic (6) & Full (12 Groups / 32 Tests)
+## Suites: Basic (6) & Full (12 Groups / 33 Tests)
 
 Every timed test renders into a **4-FBO ring** (`640×480` off-screen) with an in-pass `8×8` feedback chain stamp sampling 3 pseudo-random pixels from the previous ring slot plus a batch-end pixel readback fence. Skipping passes, stalling the pipeline, or ignoring `glFinish` breaks the chain and fails the test. After timing, a clean probe pass checks deterministic CPU-predicted pixels (failing pixels record exact `(x, y)`, expected vs actual RGB, and max Δ).
 
@@ -32,7 +32,7 @@ Every timed test renders into a **4-FBO ring** (`640×480` off-screen) with an i
 | `tex_bw` | Texture bandwidth | Two mipmapped 1024² textures, 4 trilinear samples/pixel | MTexels/s | 10% |
 | `combined_scene` | Combined scene | 3D ground, 64 rocks, 320 additive sparks, HUD (+ native FPS in UI) | FPS | 15% |
 
-### Full Suite (12 groups, 32 coverage + throughput tests)
+### Full Suite (12 groups, 33 coverage + throughput tests)
 
 | Group | Weight | Test Key | ES2 | ES3 | VK 1.0 | Unit | Coverage Focus |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -63,6 +63,7 @@ Every timed test renders into a **4-FBO ring** (`640×480` off-screen) with an i
 | G11 Frame-Graph & Streaming | 9.68% | `fbo_multipass_chain` | CORE | CORE | CORE | MPix/s | 12-pass engine frame-graph: 3D scene → downsample → bright pass → 4-pass Gaussian blur → Keep-Load bloom & depth overlay → scissored grade → upscale |
 | | | `stream_dynamic_draw` | CORE | CORE | CORE | MTris/s | Per-pass 28B compact dynamic VBO streaming (`SNORM8` normals) across 32 indexed draws with 4-texture & uniform churn |
 | | | `shader_ubershader` | REDUCED | CORE | CORE | MPix/s | High-register-pressure ubershader (16 tiles / 6,144 tris) cycling 4 runtime feature bitmasks (4-bone skinning, 3 lights, dual-lobe spec/Fresnel, exp fog, 3×3 grade) |
+| | | `fbo_feedback_atlas` | CORE | CORE | CORE | MPix/s | 480×272 producer → 864×272 atlas → 6 framebuffer→texture sub-rect copies (257×137 … 129×64; `glCopyTexSubImage2D` / `vkCmdCopyImage`) each sampled straight back into the same atlas with RGB-only writes, scissor and replace / `ONE,ONE` / `ONE,CONSTANT_COLOR` blends → alpha-folding composite into the ring |
 | G12 Hardware Features | 12% | `shader_reg_pressure` | CORE | CORE | CORE | MPix/s | >64 (80) simultaneously live independent floats × 6 non-linear permuted rounds (register allocation / spill); full 640×480 frame submitted as 30 × 16-row scissor bands |
 | | | `fbo_msaa_resolve` | N/A | CORE | CORE | MPix/s | 4× MSAA RGBA8 + depth: depth-tested opaque + blended half-pixel-edge rects, hardware resolve (`glBlitFramebuffer` / subpass resolve attachment) |
 | | | `tex_compressed` | N/A | CORE | CORE | MTexels/s | Hardware ETC2 RGB8 + ASTC 4×4 LDR sampling (no CPU decode; CPU reference decoder only checks pixels) |
@@ -75,7 +76,9 @@ Version 6 restores workgroup execution scope for GLSL `barrier()` in the generat
 
 Version 5 splits each register-pressure frame into 30 full-width tile rows. Version 4 used 15 taller bands, which could exceed the scheduler timeout on a Mali-G31. The shader, resolution and probes are unchanged, and the timing includes all submissions. Vulkan MSAA now requests transient color and depth images with `VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT` (0x40). Compare runs from the same benchmark version when assessing throughput.
 
-G12 requirements and per-API differences (`bench_version: 6`, reference `r36s-v30-v4.1`). All five tests are `CORE` wherever they run and verify the same pixels, but the hardware route differs between APIs and drivers (resolve method, depth format, filter, band submission), so each result records it in `hw_route`; Compare shows `PATH DIFF` instead of a percentage when two runs took different routes. `shader_reg_pressure`'s reference (0.10 MPix/s) was calibrated on R36MAX2 with Mesa 26.3.2 (Panfrost GLES 0.067–0.091, PanVK 0.191 MPix/s); other G12 references are provisional:
+`fbo_feedback_atlas` (G11, added in `bench_version: 7`) models the post-processing pattern of emulator-style renderers: copy part of the framebuffer into a separate texture with `glCopyTexSubImage2D` (GLES 2.0 / 3.0) or `vkCmdCopyImage` (Vulkan, with explicit `TRANSFER_SRC` / `TRANSFER_DST` / `SHADER_READ_ONLY` barriers), then immediately sample it back into the same framebuffer. Each of the six rounds copies a region that the previous round just drew, the producer samples its source with a different texel shift on every timed pass (0 only on the probe frame), and the atlas alpha is never rewritten (RGB-only colour mask) and is folded into the final RGB. A skipped, misplaced or reordered copy, an ignored scissor or a colour-mask leak therefore changes the frame. Instead of probes, the whole 640×480 probe frame (307,200 pixels, tolerance 6) is compared against an independent CPU model of every copy, blend and 8-bit rounding (`src/cpu_ref_atlas.rs`); `GPU_BENCH_TEST_FAULT=skip_copy` drops one copy as a self-test of that check, and the usual `skip_pass` fault breaks the ring chain. The route is recorded as `render_path` `copy_tex_sub_image` (GLES) or `copy_image` (Vulkan); both are `CORE`. Its 45 MPix/s reference (≈1.374 MPix written and 2,148 indexed triangles per pass) is provisional and not yet calibrated on hardware; reference set `r36s-v30-v4.2` reflects the 33-test distribution, with every earlier reference unchanged.
+
+G12 requirements and per-API differences (`bench_version: 7`, reference `r36s-v30-v4.2`). All five tests are `CORE` wherever they run and verify the same pixels, but the hardware route differs between APIs and drivers (resolve method, depth format, filter, band submission), so each result records it in `hw_route`; Compare shows `PATH DIFF` instead of a percentage when two runs took different routes. `shader_reg_pressure`'s reference (0.10 MPix/s) was calibrated on R36MAX2 with Mesa 26.3.2 (Panfrost GLES 0.067–0.091, PanVK 0.191 MPix/s); other G12 references are provisional:
 
 | Test | GLES 2.0 | GLES 3.0 / 3.1 | Vulkan 1.0 | Differences between APIs |
 | --- | --- | --- | --- | --- |
@@ -127,7 +130,7 @@ Exit codes: `0` all applicable `PASS`; `1` fatal I/O error; `2` invalid argument
 
 ## Schema v2 Results & Privacy
 
-Results are saved as `<suite>-<api>-<device>-<YYYYMMDD>-<HHMMSS>.json` (`schema: 2`, `bench_version: 6`, backward-compatible with `schema: 1` files in Compare). Results record hardware/driver metadata, coverage counters, per-test metrics, check summaries and crash diagnostics — never serial numbers, MAC/IP addresses, SSIDs, or usernames.
+Results are saved as `<suite>-<api>-<device>-<YYYYMMDD>-<HHMMSS>.json` (`schema: 2`, `bench_version: 7`, backward-compatible with `schema: 1` files in Compare). Results record hardware/driver metadata, coverage counters, per-test metrics, check summaries and crash diagnostics — never serial numbers, MAC/IP addresses, SSIDs, or usernames.
 
 ## Development
 
