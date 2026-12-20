@@ -835,6 +835,25 @@ pub fn g12_t3d_probes() -> Vec<Probe> {
     out
 }
 
+/// Check all four quadrants in framebuffer order, including layer changes,
+/// cube face boundaries and the one-texel PCF transitions. The timed draws
+/// have already finished. The probe renders with zero texel shift on both APIs.
+pub fn verify_t3d_frame(rgba: &[u8], chain_ok: bool) -> crate::result::CheckSummary {
+    assert_eq!(rgba.len(), (W * H * 4) as usize);
+    let tol = FullTestId::Tex3dArrayCube.spec().tolerance;
+    let pixels = (0..H).flat_map(|y| {
+        (0..W).map(move |x| {
+            let mode = usize::from(x >= W / 2) + 2 * usize::from(y >= H / 2);
+            let (ox, oy) = T3D_ORIGINS[mode];
+            Probe::color(x, y, to_u8_rgb(t3d_local_color(mode, x - ox, y - oy, 0)), tol)
+        })
+    });
+    crate::cpu_ref::evaluate_pixels(pixels, chain_ok, |x, y| {
+        let i = ((y * W + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    })
+}
+
 /// Texel fetches per pass: 3 quadrants x 4 taps + shadow quadrant x 9 compare taps.
 pub fn t3d_taps_per_pass() -> f64 {
     (320 * 240) as f64 * (4.0 * 3.0 + 9.0)
@@ -1068,6 +1087,36 @@ mod tests {
         assert_eq!(shadow_depth(0, 0), 1.0);
         assert!((shadow_depth(60, 60) - 0.30).abs() < 1e-4);
         assert!((shadow_depth(100, 90) - 0.60).abs() < 1e-4);
+    }
+
+    #[test]
+    fn mixed_texture_frame_checks_each_quadrant_between_sparse_probes() {
+        let mut rgba = vec![0u8; (W * H * 4) as usize];
+        for (mode, &(ox, oy)) in T3D_ORIGINS.iter().enumerate() {
+            for y in 0..240 {
+                for x in 0..320 {
+                    let i = (((oy + y) * W + ox + x) * 4) as usize;
+                    let rgb = to_u8_rgb(t3d_local_color(mode, x, y, 0));
+                    rgba[i..i + 3].copy_from_slice(&rgb);
+                    rgba[i + 3] = 255;
+                }
+            }
+        }
+        let verify = crate::backend::full_frame_verifier(crate::score::BenchTest::Full(FullTestId::Tex3dArrayCube))
+            .expect("mixed textures require a full-frame check");
+        let clean = verify(&rgba, false);
+        assert_eq!((clean.probes_total, clean.probes_passed, clean.max_delta), (307200, 307200, 0));
+        assert!(!clean.chain_ok);
+        let sparse = g12_t3d_probes();
+        for (x, y) in [(319, 239), (320, 239), (39, 240), (639, 479)] {
+            assert!(!sparse.iter().any(|p| (p.x, p.y) == (x, y)));
+            rgba[((y * W + x) * 4) as usize + 2] ^= 0x80;
+        }
+        let bad = verify(&rgba, true);
+        assert!(bad.chain_ok);
+        assert_eq!((bad.probes_total, bad.probes_passed, bad.max_delta), (307200, 307196, 128));
+        let err = bad.first_mismatch.unwrap();
+        assert_eq!((err.x, err.y), (319, 239));
     }
 
     #[test]
