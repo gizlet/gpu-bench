@@ -2322,16 +2322,17 @@ fn g11_simulate_bloom_q0() -> Vec<[f32; 3]> {
     a
 }
 
-fn sample_bilinear_q(buf: &[[f32; 3]], u: f32, v: f32) -> [f32; 3] {
-    let fx = (u * FG_Q_W as f32 - 0.5).clamp(0.0, (FG_Q_W - 1) as f32);
-    let fy = (v * FG_Q_H as f32 - 0.5).clamp(0.0, (FG_Q_H - 1) as f32);
+fn fg_bilinear(buf: &[[f32; 3]], width: i32, u: f32, v: f32) -> [f32; 3] {
+    let w = width as usize;
+    let h = buf.len() / w;
+    let fx = (u * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
+    let fy = (v * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
     let x0 = fx.floor() as usize;
     let y0 = fy.floor() as usize;
-    let x1 = (x0 + 1).min(FG_Q_W as usize - 1);
-    let y1 = (y0 + 1).min(FG_Q_H as usize - 1);
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
     let tx = fx - x0 as f32;
     let ty = fy - y0 as f32;
-    let w = FG_Q_W as usize;
     let c00 = buf[y0 * w + x0];
     let c10 = buf[y0 * w + x1];
     let c01 = buf[y1 * w + x0];
@@ -2339,6 +2340,11 @@ fn sample_bilinear_q(buf: &[[f32; 3]], u: f32, v: f32) -> [f32; 3] {
     [0, 1, 2].map(|c| mix(mix(c00[c], c10[c], tx), mix(c01[c], c11[c], tx), ty))
 }
 
+mod multipass;
+pub use multipass::verify_multipass_frame;
+
+// Keep the original flat-region checks as an independent regression oracle.
+#[cfg(test)]
 pub fn g11_multipass_probes() -> Vec<Probe> {
     let tol = FullTestId::FboMultipassChain.spec().tolerance;
     let q0 = g11_simulate_bloom_q0();
@@ -2385,7 +2391,7 @@ pub fn g11_multipass_probes() -> Vec<Probe> {
                 sky
             };
             // Pass 2 + Pass 8 (Keep-Load additive bloom upsample)
-            let bloom = sample_bilinear_q(&q0, u, v);
+            let bloom = fg_bilinear(&q0, FG_Q_W, u, v);
             let half_p8 = [0, 1, 2].map(|c| quantize_u8(main_p1[c] + bloom[c] * 0.45));
             // Pass 9 (Keep-Load depth-tested overlay at depth 0.50 on y in [24..120])
             let overlay_hits = (24.0..120.0).contains(&fy) && !in_near;

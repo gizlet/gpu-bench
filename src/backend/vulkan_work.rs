@@ -7181,7 +7181,7 @@ impl VkWorkload for VkG11Multipass {
         eng.cmd_draw_unit_quad(ctx);
     }
     fn probes(&self) -> Vec<Probe> {
-        cpu_ref::g11_multipass_probes()
+        Vec::new() // The shared verifier checks the entire multipass output.
     }
     fn destroy(&mut self, ctx: &VkContext) {
         let vk = &ctx.vk;
