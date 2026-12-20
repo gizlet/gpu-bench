@@ -295,13 +295,23 @@ impl Probe {
 
 /// Evaluates all probes against a pixel reader `(x, y) -> [u8; 3]`, returning a
 /// structured `CheckSummary` including exact `max_delta` and `first_mismatch`.
-pub fn evaluate_probes(probes: &[Probe], chain_ok: bool, mut read_px: impl FnMut(i32, i32) -> [u8; 3]) -> CheckSummary {
+pub fn evaluate_probes(probes: &[Probe], chain_ok: bool, read_px: impl FnMut(i32, i32) -> [u8; 3]) -> CheckSummary {
+    evaluate_pixels(probes.iter().cloned(), chain_ok, read_px)
+}
+
+pub fn evaluate_pixels(
+    probes: impl Iterator<Item = Probe>,
+    chain_ok: bool,
+    mut read_px: impl FnMut(i32, i32) -> [u8; 3],
+) -> CheckSummary {
+    let mut total = 0u32;
     let mut passed = 0u32;
     let mut max_delta = 0u32;
     let mut max_tol = 0u32;
     let mut first_mismatch = None;
 
     for p in probes {
+        total += 1;
         let actual = read_px(p.x, p.y);
         let (expected, delta, tol) = p.expected_rgb(actual);
         max_delta = max_delta.max(delta);
@@ -313,14 +323,7 @@ pub fn evaluate_probes(probes: &[Probe], chain_ok: bool, mut read_px: impl FnMut
         }
     }
 
-    CheckSummary {
-        probes_total: probes.len() as u32,
-        probes_passed: passed,
-        max_delta,
-        tolerance: max_tol,
-        chain_ok,
-        first_mismatch,
-    }
+    CheckSummary { probes_total: total, probes_passed: passed, max_delta, tolerance: max_tol, chain_ok, first_mismatch }
 }
 
 // ============================================================================

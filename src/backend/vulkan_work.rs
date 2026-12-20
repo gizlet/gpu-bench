@@ -1698,11 +1698,15 @@ pub fn run_single(
             );
         }
     };
-    let probes = work.probes();
-    let check = cpu_ref::evaluate_probes(&probes, chain_ok, |x, y| {
-        let i = (y.clamp(0, H - 1) as usize * W as usize + x.clamp(0, W - 1) as usize) * 4;
-        [probe_img[i], probe_img[i + 1], probe_img[i + 2]]
-    });
+    let check = if test == BenchTest::Full(FullTestId::ComputeSsbo) {
+        crate::cpu_ref_g12::verify_cs_frame(&probe_img, chain_ok)
+    } else {
+        let probes = work.probes();
+        cpu_ref::evaluate_probes(&probes, chain_ok, |x, y| {
+            let i = (y.clamp(0, H - 1) as usize * W as usize + x.clamp(0, W - 1) as usize) * 4;
+            [probe_img[i], probe_img[i + 1], probe_img[i + 2]]
+        })
+    };
     (cb.on_preview)(&downsample_rgba_to_rgb24_topdown(&probe_img, W as usize, H as usize));
 
     let per_pass = work.per_pass();

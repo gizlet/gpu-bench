@@ -1532,3 +1532,42 @@ impl VkWorkload for VkG12Compute {
         self.img.destroy(ctx);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shared_exchange_synchronizes_all_workgroup_lanes_in_the_shipped_shader() {
+        // Check the emitted words. A correct initialization barrier in the
+        // entry wrapper cannot repair a subgroup-only exchange in its callee.
+        let mut words = &spv::G12_CS_GATHER_COMP[5..];
+        let mut constants = std::collections::HashMap::new();
+        let mut barriers = 0;
+        while let Some(&word) = words.first() {
+            let len = (word >> 16) as usize;
+            assert!(len != 0 && len <= words.len());
+            let (inst, tail) = words.split_at(len);
+            match word & 0xffff {
+                43 if len == 4 => {
+                    constants.insert(inst[2], inst[3]);
+                }
+                224 => {
+                    assert_eq!(len, 4);
+                    assert_eq!(constants[&inst[1]], 2, "execution scope must be Workgroup");
+                    assert_eq!(constants[&inst[2]], 2, "memory scope must be Workgroup");
+                    assert_eq!(constants[&inst[3]] & 0x108, 0x108, "AcquireRelease and WorkgroupMemory");
+                    barriers += 1;
+                }
+                _ => {}
+            }
+            words = tail;
+        }
+        assert!(barriers >= 2, "missing initialization or peer-exchange barrier");
+    }
+
+    #[test]
+    fn transient_attachment_usage_is_distinct_from_input_attachment_usage() {
+        assert_eq!(VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, 0x40);
+        assert_eq!(VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT, 0x80);
+    }
+}

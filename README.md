@@ -71,9 +71,11 @@ Every timed test renders into a **4-FBO ring** (`640×480` off-screen) with an i
 
 G1–G11 group weights are the v3 weights × 0.88 so G12 takes 12%; raw per-test reference values are unchanged. ¹ `compute_ssbo` on GLES needs an OpenGL ES 3.1 context (OpenGL 4.3 on desktop); GLES 3.0-only drivers report it as `FAIL` (`capability_missing`). G12 never substitutes software or reduced paths: a missing feature (4× samples, ETC2/ASTC, sampled depth format, compute queue, …) fails the test with the exact missing capability, and the formats actually used are logged as `[g12] …` lines on the worker's stderr.
 
+Version 6 restores workgroup execution scope for GLSL `barrier()` in the generated Vulkan compute shader. The entire 8×8 workgroup must see shared writes before the peer exchange. The older generated shader could read a zero from a neighboring invocation. After timing, GLES and Vulkan check all 307,200 pixels of the clean compute frame at the original tolerance. Re-run `compute_ssbo` and Full on both drivers to compare v6 scores.
+
 Version 5 splits each register-pressure frame into 30 full-width tile rows. Version 4 used 15 taller bands, which could exceed the scheduler timeout on a Mali-G31. The shader, resolution and probes are unchanged, and the timing includes all submissions. Vulkan MSAA now requests transient color and depth images with `VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT` (0x40). Compare runs from the same benchmark version when assessing throughput.
 
-G12 requirements and per-API differences (`bench_version: 5`, reference `r36s-v30-v4.1`). All five tests are `CORE` wherever they run and verify the same pixels, but the hardware route differs between APIs and drivers (resolve method, depth format, filter, band submission), so each result records it in `hw_route`; Compare shows `PATH DIFF` instead of a percentage when two runs took different routes. `shader_reg_pressure`'s reference (0.10 MPix/s) was calibrated on R36MAX2 with Mesa 26.3.2 (Panfrost GLES 0.067–0.091, PanVK 0.191 MPix/s); other G12 references are provisional:
+G12 requirements and per-API differences (`bench_version: 6`, reference `r36s-v30-v4.1`). All five tests are `CORE` wherever they run and verify the same pixels, but the hardware route differs between APIs and drivers (resolve method, depth format, filter, band submission), so each result records it in `hw_route`; Compare shows `PATH DIFF` instead of a percentage when two runs took different routes. `shader_reg_pressure`'s reference (0.10 MPix/s) was calibrated on R36MAX2 with Mesa 26.3.2 (Panfrost GLES 0.067–0.091, PanVK 0.191 MPix/s); other G12 references are provisional:
 
 | Test | GLES 2.0 | GLES 3.0 / 3.1 | Vulkan 1.0 | Differences between APIs |
 | --- | --- | --- | --- | --- |
@@ -125,7 +127,7 @@ Exit codes: `0` all applicable `PASS`; `1` fatal I/O error; `2` invalid argument
 
 ## Schema v2 Results & Privacy
 
-Results are saved as `<suite>-<api>-<device>-<YYYYMMDD>-<HHMMSS>.json` (`schema: 2`, `bench_version: 5`, backward-compatible with `schema: 1` files in Compare). Results record hardware/driver metadata, coverage counters, per-test metrics, check summaries and crash diagnostics — never serial numbers, MAC/IP addresses, SSIDs, or usernames.
+Results are saved as `<suite>-<api>-<device>-<YYYYMMDD>-<HHMMSS>.json` (`schema: 2`, `bench_version: 6`, backward-compatible with `schema: 1` files in Compare). Results record hardware/driver metadata, coverage counters, per-test metrics, check summaries and crash diagnostics — never serial numbers, MAC/IP addresses, SSIDs, or usernames.
 
 ## Development
 

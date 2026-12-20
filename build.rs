@@ -70,6 +70,14 @@ fn main() {
         let mut module = frontend
             .parse(&naga::front::glsl::Options::from(stage), &src)
             .unwrap_or_else(|e| panic!("GLSL parse failed in {}: {e:?}", path.display()));
+        if stage == naga::ShaderStage::Compute {
+            for (_, func) in module.functions.iter_mut() {
+                glsl_workgroup_barriers(&mut func.body);
+            }
+            for entry in &mut module.entry_points {
+                glsl_workgroup_barriers(&mut entry.function.body);
+            }
+        }
         if src.contains("// @subpass_input") || src.contains("// @compact") {
             naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
         }
@@ -246,4 +254,32 @@ fn patch_spv_subpass_input(words: &[u32], target_binding: u32, input_att_idx: u3
         return Err(format!("incomplete patch: cap={inserted_cap} img={patched_img_type} att_idx={inserted_att_idx}"));
     }
     Ok(out)
+}
+
+/// GLSL compute `barrier()` synchronizes the whole local workgroup and
+/// makes prior shared stores visible. Naga 30's GLSL frontend uses all
+/// flags, including SUB_GROUP, which selects Subgroup execution scope in
+/// its SPIR-V writer. Restore GLSL semantics before validating the IR.
+fn glsl_workgroup_barriers(body: &mut naga::Block) {
+    use naga::{Barrier, Statement};
+    for stmt in body.iter_mut() {
+        match stmt {
+            Statement::ControlBarrier(flags) if *flags == Barrier::all() => *flags = Barrier::WORK_GROUP,
+            Statement::Block(inner) => glsl_workgroup_barriers(inner),
+            Statement::If { accept, reject, .. } => {
+                glsl_workgroup_barriers(accept);
+                glsl_workgroup_barriers(reject);
+            }
+            Statement::Loop { body, continuing, .. } => {
+                glsl_workgroup_barriers(body);
+                glsl_workgroup_barriers(continuing);
+            }
+            Statement::Switch { cases, .. } => {
+                for case in cases {
+                    glsl_workgroup_barriers(&mut case.body);
+                }
+            }
+            _ => {}
+        }
+    }
 }

@@ -194,14 +194,18 @@ impl FboRing {
         [px[0], px[1], px[2]]
     }
 
-    fn read_preview(&self, gl: &GlFns, slot: usize) -> Vec<u8> {
+    fn read_frame(&self, gl: &GlFns, slot: usize) -> Vec<u8> {
         let mut rgba = vec![0u8; (W * H * 4) as usize];
         unsafe {
             (gl.bind_framebuffer)(GL_FRAMEBUFFER, self.fbos[slot % RING_LEN]);
             (gl.pixel_storei)(GL_PACK_ALIGNMENT, 1);
             (gl.read_pixels)(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, rgba.as_mut_ptr().cast());
         }
-        downsample_rgba_to_rgb24_topdown(&rgba, W as usize, H as usize)
+        rgba
+    }
+
+    fn read_preview(&self, gl: &GlFns, slot: usize) -> Vec<u8> {
+        downsample_rgba_to_rgb24_topdown(&self.read_frame(gl, slot), W as usize, H as usize)
     }
 
     fn verify_ring_link(&self, gl: &GlFns, last_slot: usize, last_seq: u64) -> bool {
@@ -482,10 +486,18 @@ pub fn run_single(
     let measured_error = drain_gl_errors(&ctx.gl);
     let probes = work.probe(&ctx, ring.fbos[probe_slot]);
     unsafe { (ctx.gl.finish)() };
-    let check = cpu_ref::evaluate_probes(&probes, chain_ok, |x, y| ring.read_pixel(&ctx.gl, probe_slot, x, y));
-
-    // Send final preview of the verification frame
-    let final_prev = ring.read_preview(&ctx.gl, probe_slot);
+    let (check, final_prev) = if test == BenchTest::Full(FullTestId::ComputeSsbo) {
+        let rgba = ring.read_frame(&ctx.gl, probe_slot);
+        (
+            crate::cpu_ref_g12::verify_cs_frame(&rgba, chain_ok),
+            downsample_rgba_to_rgb24_topdown(&rgba, W as usize, H as usize),
+        )
+    } else {
+        (
+            cpu_ref::evaluate_probes(&probes, chain_ok, |x, y| ring.read_pixel(&ctx.gl, probe_slot, x, y)),
+            ring.read_preview(&ctx.gl, probe_slot),
+        )
+    };
     (cb.on_preview)(&final_prev);
 
     let gl_err = drain_gl_errors(&ctx.gl);

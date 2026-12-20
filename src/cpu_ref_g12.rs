@@ -868,6 +868,18 @@ pub fn cs_phase(seq: u64) -> f32 {
     (seq % 16) as f32 * 0.01
 }
 
+/// An intermittent shared-memory race may hit a single lane. Stream the
+/// complete clean image through the normal verifier after timing finishes.
+pub fn verify_cs_frame(rgba: &[u8], chain_ok: bool) -> crate::result::CheckSummary {
+    assert_eq!(rgba.len(), (W * H * 4) as usize);
+    let tol = FullTestId::ComputeSsbo.spec().tolerance;
+    let pixels = (0..H).flat_map(|y| (0..W).map(move |x| Probe::color(x, y, cs_pixel(x as u32, y as u32, 0.0), tol)));
+    crate::cpu_ref::evaluate_pixels(pixels, chain_ok, |x, y| {
+        let i = ((y * W + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    })
+}
+
 pub fn g12_cs_probes() -> Vec<Probe> {
     let tol = FullTestId::ComputeSsbo.spec().tolerance;
     let mut pts: Vec<(i32, i32)> =
@@ -1056,6 +1068,26 @@ mod tests {
         assert_eq!(shadow_depth(0, 0), 1.0);
         assert!((shadow_depth(60, 60) - 0.30).abs() < 1e-4);
         assert!((shadow_depth(100, 90) - 0.60).abs() < 1e-4);
+    }
+
+    #[test]
+    fn whole_image_detects_one_bad_shared_lane_between_probes() {
+        let mut rgba = Vec::with_capacity((W * H * 4) as usize);
+        for y in 0..H {
+            for x in 0..W {
+                rgba.extend_from_slice(&cs_pixel(x as u32, y as u32, 0.0));
+                rgba.push(255);
+            }
+        }
+        let (x, y) = (316, 229);
+        assert!(!g12_cs_probes().iter().any(|p| p.x == x && p.y == y));
+        rgba[((y * W + x) * 4) as usize] ^= 0x80;
+        let c = verify_cs_frame(&rgba, true);
+        assert_eq!(c.probes_total, 307200);
+        assert_eq!(c.probes_passed, 307199);
+        let err = c.first_mismatch.unwrap();
+        assert_eq!((err.x, err.y), (x, y));
+        assert!(c.chain_ok);
     }
 
     #[test]
