@@ -78,9 +78,13 @@ pub fn linux(d: &mut DeviceInfo, root: &Path) {
     if let Some(model) = read(root, "proc/device-tree/model") {
         d.model = model.trim_end_matches('\0').trim().to_string();
     }
+    // The launcher writes `factory` when the active version comes from the
+    // factory manifest. An explicit OTA release takes precedence over it.
     let gizlet = ["run/gizlet-launcher-release", "run/gizlet-factory-version"]
         .iter()
-        .find_map(|p| read(root, p).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()));
+        .filter_map(|p| read(root, p))
+        .map(|s| s.trim().to_owned())
+        .find(|v| !v.is_empty() && v != "factory");
     let pretty = read(root, "etc/os-release").and_then(|t| {
         t.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|v| v.trim().trim_matches('"').to_string())
     });
@@ -344,6 +348,17 @@ mod tests {
         assert_eq!(d.gpu_max_mhz, Some(560));
         assert_eq!(d.memory_mib, Some(981));
         assert_eq!(hottest(&thermal_zones(&root)), Some(47900));
+        let active = root.join("run/gizlet-launcher-release");
+        let factory = root.join("run/gizlet-factory-version");
+        std::fs::write(&active, "factory\n").unwrap();
+        linux(&mut d, &root);
+        assert_eq!(d.os, "Debian GNU/Linux forky/sid");
+        std::fs::write(&factory, "0.28.1\n").unwrap();
+        linux(&mut d, &root);
+        assert_eq!(d.os, "Gizlet OS v0.28.1");
+        std::fs::write(&active, "v0.29.0\n").unwrap();
+        linux(&mut d, &root);
+        assert_eq!(d.os, "Gizlet OS v0.29.0");
         let _ = std::fs::remove_dir_all(&root);
     }
 
