@@ -26,8 +26,6 @@ fn filter_of(linear: bool) -> SampleFilter {
     }
 }
 
-const VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT: VkFlags = 0x80;
-
 fn cap(msg: impl Into<String>) -> String {
     format!("{CAP_PREFIX}{}", msg.into())
 }
@@ -336,7 +334,7 @@ fn destroy_pipe_objs(ctx: &VkContext, pipes: &[VkPipeline], layout: VkPipelineLa
 }
 
 // ============================================================================
-// G12.1 shader_reg_pressure — one render pass per 32-row band
+// G12.1 shader_reg_pressure — one render pass per 16-row band
 // ============================================================================
 
 struct VkG12RegP {
@@ -414,7 +412,7 @@ impl VkWorkload for VkG12RegP {
         self.begin_band(ctx, eng, slot, true, 0, H);
         unsafe { (ctx.vk.cmd_end_render_pass)(eng.cmd) };
         // 2) One LOAD/STORE render pass per band, bottom band first and band 0
-        //    (rows 0..32) last so the chain stamp lands inside its render area.
+        //    (rows 0..16) last so the chain stamp lands inside its render area.
         for (i, &(y0, rows)) in bands.iter().rev().enumerate() {
             if i > 0 {
                 unsafe { (ctx.vk.cmd_end_render_pass)(eng.cmd) };

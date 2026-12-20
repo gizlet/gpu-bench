@@ -193,10 +193,10 @@ pub fn regp_pixel(x: i32, y: i32, gw: f32) -> [u8; 3] {
 /// Rows per scissor band of the register-pressure pass. The identical full-frame
 /// workload (640x480 px, full viewport, same 80 values x 6 rounds) is split into
 /// non-overlapping full-width bands submitted as separate GPU jobs (GLES:
-/// `glFlush` per band; Vulkan: one render pass per band with LOAD/STORE) so no
-/// single fragment job exceeds kernel GPU-scheduler timeouts on slow GPUs. The
+/// one flush per band, Vulkan: one LOAD/STORE pass per band). One 16-pixel
+/// tile row per job leaves headroom for the GPU scheduler on Mali-G31. The
 /// per-band flush / render-pass overhead is included in the measured time.
-pub const REGP_BAND_ROWS: i32 = 32;
+pub const REGP_BAND_ROWS: i32 = 16;
 
 /// `(y0, rows)` of every band, top of the framebuffer (row 0) first.
 pub fn regp_bands() -> Vec<(i32, i32)> {
@@ -1026,7 +1026,7 @@ mod tests {
     #[test]
     fn regp_bands_cover_every_row_exactly_once() {
         let bands = regp_bands();
-        assert!(bands.len() >= 15, "{bands:?}");
+        assert_eq!(bands.len(), 30);
         let mut hits = vec![0u32; H as usize];
         for &(y0, h) in &bands {
             assert_eq!(y0 % 16, 0, "band start not 16-aligned: {y0}");

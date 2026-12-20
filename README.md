@@ -63,7 +63,7 @@ Every timed test renders into a **4-FBO ring** (`640×480` off-screen) with an i
 | G11 Frame-Graph & Streaming | 9.68% | `fbo_multipass_chain` | CORE | CORE | CORE | MPix/s | 12-pass engine frame-graph: 3D scene → downsample → bright pass → 4-pass Gaussian blur → Keep-Load bloom & depth overlay → scissored grade → upscale |
 | | | `stream_dynamic_draw` | CORE | CORE | CORE | MTris/s | Per-pass 28B compact dynamic VBO streaming (`SNORM8` normals) across 32 indexed draws with 4-texture & uniform churn |
 | | | `shader_ubershader` | REDUCED | CORE | CORE | MPix/s | High-register-pressure ubershader (16 tiles / 6,144 tris) cycling 4 runtime feature bitmasks (4-bone skinning, 3 lights, dual-lobe spec/Fresnel, exp fog, 3×3 grade) |
-| G12 Hardware Features | 12% | `shader_reg_pressure` | CORE | CORE | CORE | MPix/s | >64 (80) simultaneously live independent floats × 6 non-linear permuted rounds (register allocation / spill); full 640×480 frame submitted as 15 × 32-row scissor bands |
+| G12 Hardware Features | 12% | `shader_reg_pressure` | CORE | CORE | CORE | MPix/s | >64 (80) simultaneously live independent floats × 6 non-linear permuted rounds (register allocation / spill); full 640×480 frame submitted as 30 × 16-row scissor bands |
 | | | `fbo_msaa_resolve` | N/A | CORE | CORE | MPix/s | 4× MSAA RGBA8 + depth: depth-tested opaque + blended half-pixel-edge rects, hardware resolve (`glBlitFramebuffer` / subpass resolve attachment) |
 | | | `tex_compressed` | N/A | CORE | CORE | MTexels/s | Hardware ETC2 RGB8 + ASTC 4×4 LDR sampling (no CPU decode; CPU reference decoder only checks pixels) |
 | | | `tex_3d_array_cube` | N/A | CORE | CORE | MTexels/s | 3D trilinear, 2D array, cube, and depth-compare `sampler2DShadow` 3×3 PCF on a shadow map re-rendered every pass |
@@ -71,11 +71,13 @@ Every timed test renders into a **4-FBO ring** (`640×480` off-screen) with an i
 
 G1–G11 group weights are the v3 weights × 0.88 so G12 takes 12%; raw per-test reference values are unchanged. ¹ `compute_ssbo` on GLES needs an OpenGL ES 3.1 context (OpenGL 4.3 on desktop); GLES 3.0-only drivers report it as `FAIL` (`capability_missing`). G12 never substitutes software or reduced paths: a missing feature (4× samples, ETC2/ASTC, sampled depth format, compute queue, …) fails the test with the exact missing capability, and the formats actually used are logged as `[g12] …` lines on the worker's stderr.
 
-G12 requirements and per-API differences (`bench_version: 4`, reference `r36s-v30-v4.1`). All five tests are `CORE` wherever they run and verify the same pixels, but the hardware route differs between APIs and drivers (resolve method, depth format, filter, band submission), so each result records it in `hw_route`; Compare shows `PATH DIFF` instead of a percentage when two runs took different routes. `shader_reg_pressure`'s reference (0.10 MPix/s) was calibrated on R36MAX2 with Mesa 26.3.2 (Panfrost GLES 0.067–0.091, PanVK 0.191 MPix/s); other G12 references are provisional:
+Version 5 splits each register-pressure frame into 30 full-width tile rows. Version 4 used 15 taller bands, which could exceed the scheduler timeout on a Mali-G31. The shader, resolution and probes are unchanged, and the timing includes all submissions. Vulkan MSAA now requests transient color and depth images with `VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT` (0x40). Compare runs from the same benchmark version when assessing throughput.
+
+G12 requirements and per-API differences (`bench_version: 5`, reference `r36s-v30-v4.1`). All five tests are `CORE` wherever they run and verify the same pixels, but the hardware route differs between APIs and drivers (resolve method, depth format, filter, band submission), so each result records it in `hw_route`; Compare shows `PATH DIFF` instead of a percentage when two runs took different routes. `shader_reg_pressure`'s reference (0.10 MPix/s) was calibrated on R36MAX2 with Mesa 26.3.2 (Panfrost GLES 0.067–0.091, PanVK 0.191 MPix/s); other G12 references are provisional:
 
 | Test | GLES 2.0 | GLES 3.0 / 3.1 | Vulkan 1.0 | Differences between APIs |
 | --- | --- | --- | --- | --- |
-| `shader_reg_pressure` | ES 2.0 (GLSL ES 1.00) | ES 3.0 | 1.0 core | Same 80 values × 6 rounds and probes; ES2 uses tolerance 6 (mediump-safe), ES3/VK 4. GLES submits 15 scissored bands with `glFlush`; Vulkan uses one full-surface clear pass + 15 LOAD/STORE band render passes. |
+| `shader_reg_pressure` | ES 2.0 (GLSL ES 1.00) | ES 3.0 | 1.0 core | Same 80 values × 6 rounds and probes; ES2 uses tolerance 6 (mediump-safe), ES3/VK 4. GLES submits 30 scissored bands with `glFlush`; Vulkan uses one full-surface clear pass + 30 LOAD/STORE band render passes. |
 | `fbo_msaa_resolve` | N/A | ES 3.0, `GL_MAX_SAMPLES ≥ 4`, RGBA8 + DEPTH24_STENCIL8 renderbuffers | `framebufferColor/DepthSampleCounts` include 4× | GLES resolves with `glBlitFramebuffer` (+ `glInvalidateFramebuffer`); Vulkan resolves via the subpass resolve attachment (MSAA images transient, `DONT_CARE` store). |
 | `tex_compressed` | N/A | ES 3.0 (ETC2 core) + `GL_KHR_texture_compression_astc_ldr` | `textureCompressionETC2` + `textureCompressionASTC_LDR` features + sampled format support | Identical texel data and taps. |
 | `tex_3d_array_cube` | N/A | ES 3.0, `DEPTH_COMPONENT16` compare texture | sampled + depth-attachment format: `D16_UNORM` → `D24_UNORM_S8_UINT` (depth-only view) → `D32_SFLOAT` | Probe results are identical for every depth format (compare references are ≥ 0.05 from caster depths). |
@@ -123,7 +125,7 @@ Exit codes: `0` all applicable `PASS`; `1` fatal I/O error; `2` invalid argument
 
 ## Schema v2 Results & Privacy
 
-Results are saved as `<suite>-<api>-<device>-<YYYYMMDD>-<HHMMSS>.json` (`schema: 2`, `bench_version: 4`, backward-compatible with `schema: 1` files in Compare). Results record hardware/driver metadata, coverage counters, per-test metrics, check summaries and crash diagnostics — never serial numbers, MAC/IP addresses, SSIDs, or usernames.
+Results are saved as `<suite>-<api>-<device>-<YYYYMMDD>-<HHMMSS>.json` (`schema: 2`, `bench_version: 5`, backward-compatible with `schema: 1` files in Compare). Results record hardware/driver metadata, coverage counters, per-test metrics, check summaries and crash diagnostics — never serial numbers, MAC/IP addresses, SSIDs, or usernames.
 
 ## Development
 
