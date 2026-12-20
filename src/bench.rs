@@ -841,13 +841,13 @@ mod tests {
 
         let full_es3 = Plan::full(GraphicsApi::Gles3, 2.0, false);
         assert_eq!(full_es3.tests.len(), crate::score::FullTestId::ALL.len());
-        assert!((55.0..95.0).contains(&full_es3.estimate()), "{}", full_es3.estimate());
-
-        let full_es2 = Plan::full(GraphicsApi::Gles2, 2.0, false);
-        assert!(full_es2.estimate() < full_es3.estimate());
-
-        let full_vk = Plan::full(GraphicsApi::Vulkan, 2.0, false);
-        assert!(full_vk.estimate() < full_es3.estimate());
+        // At two measured seconds, include warmup, the 10% measurement
+        // allowance, per-worker overhead and a half-second startup cost.
+        for (api, applicable) in [(GraphicsApi::Gles3, 34), (GraphicsApi::Gles2, 25), (GraphicsApi::Vulkan, 33)] {
+            let plan = Plan::full(api, 2.0, false);
+            let seconds = 0.5 + f64::from(applicable) * 2.85;
+            assert!((plan.estimate() - seconds).abs() < 1e-9, "{api:?}: {}", plan.estimate());
+        }
 
         assert!(Plan::stress(GraphicsApi::Gles3, 180.0, false).stress);
         assert_eq!(

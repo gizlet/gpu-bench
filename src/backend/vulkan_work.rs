@@ -3,7 +3,7 @@
 //!   `COLOR_ATTACHMENT_WRITE -> FRAGMENT_SHADER_READ` image memory barriers
 //! - Same-RenderPass `8×8` feedback chain stamp + staging readback fence
 //! - Precompiled SPIR-V 1.0 modules embedded via `build.rs` (zero runtime `glslc`)
-//! - All 6 Basic and all 26 applicable Full instruction, extension & frame-graph workloads
+//! - All 6 Basic and all 33 applicable Full instruction, extension & frame-graph workloads
 
 #![allow(clippy::too_many_arguments, dead_code)]
 
@@ -24,6 +24,9 @@ mod g12;
 
 #[path = "vulkan_atlas.rs"]
 mod atlas;
+
+#[path = "vulkan_split.rs"]
+mod split;
 
 const BATCH_TARGET: f64 = 0.1;
 const MAX_BATCH: u32 = 20_000;
@@ -1943,6 +1946,7 @@ fn create_vk_workload(ctx: &VkContext, eng: &mut VkEngine, test: BenchTest) -> R
         BenchTest::Full(FullTestId::ExtCopySubrect) => Ok(Box::new(VkG10CopySubrect::new(ctx, eng)?)),
         BenchTest::Full(FullTestId::RopBlendExtended) => Ok(Box::new(VkG10BlendExtended::new(ctx, eng)?)),
         BenchTest::Full(FullTestId::FboMultipassChain) => Ok(Box::new(VkG11Multipass::new(ctx, eng)?)),
+        BenchTest::Full(FullTestId::StreamSplitIndexed) => Ok(Box::new(split::VkSplit::new(ctx, eng)?)),
         BenchTest::Full(FullTestId::StreamDynamicDraw) => Ok(Box::new(VkG11StreamDraw::new(ctx, eng)?)),
         BenchTest::Full(FullTestId::ShaderUbershader) => Ok(Box::new(VkG11Ubershader::new(ctx, eng)?)),
         BenchTest::Full(

@@ -1,6 +1,6 @@
 //! Complete GLES 2.0 / GLES 3.0 / Desktop GL 3.3 off-screen benchmark engine:
 //! 4-FBO anti-cheat ring + same-RenderPass 8×8 feedback chain + all 6 Basic
-//! and 33 Full instruction/pipeline/extension/frame-graph/hardware-feature workloads.
+//! and 34 Full instruction/pipeline/extension/frame-graph/hardware-feature workloads.
 
 #![allow(clippy::too_many_arguments)]
 
@@ -21,6 +21,9 @@ mod g12;
 
 #[path = "gles_atlas.rs"]
 mod atlas;
+
+#[path = "gles_split.rs"]
+mod split;
 
 const BATCH_TARGET: f64 = 0.1;
 const MAX_BATCH: u32 = 20_000;
@@ -738,6 +741,7 @@ fn create_workload(ctx: &GlContext, test: BenchTest) -> Result<Box<dyn GlesWorkl
         BenchTest::Full(FullTestId::ExtCopySubrect) => Ok(Box::new(G10CopySubrect::new(ctx)?)),
         BenchTest::Full(FullTestId::RopBlendExtended) => Ok(Box::new(G10BlendExtended::new(ctx)?)),
         BenchTest::Full(FullTestId::FboMultipassChain) => Ok(Box::new(G11MultipassChain::new(ctx)?)),
+        BenchTest::Full(FullTestId::StreamSplitIndexed) => Ok(Box::new(split::GlesSplit::new(ctx)?)),
         BenchTest::Full(FullTestId::StreamDynamicDraw) => Ok(Box::new(G11StreamDynamicDraw::new(ctx)?)),
         BenchTest::Full(FullTestId::ShaderUbershader) => Ok(Box::new(G11Ubershader::new(ctx)?)),
         BenchTest::Full(

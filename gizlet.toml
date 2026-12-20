@@ -4,7 +4,7 @@ name = "GPU Bench"
 kind = "app"
 category = "app"
 subcategories = ["utility", "developer"]
-description = "Multi-API (GLES 2.0, GLES 3.0, Vulkan 1.0) GPU benchmark and instruction-coverage suite: 6 core throughput tests + 33 full conformance, extension, frame-graph & hardware-feature (MSAA, ETC2/ASTC, 3D/shadow, compute) throughput tests in isolated workers with 4-FBO anti-cheat verification, side-by-side cross-API and cross-driver comparisons."
+description = "Multi-API (GLES 2.0, GLES 3.0, Vulkan 1.0) GPU benchmark and instruction-coverage suite: 6 core throughput tests + 34 full conformance, extension, frame-graph & hardware-feature (MSAA, ETC2/ASTC, 3D/shadow, compute) throughput tests in isolated workers with 4-FBO anti-cheat verification, side-by-side cross-API and cross-driver comparisons."
 color = "#121A24"
 license = "MIT"
 runtime = 1
@@ -22,7 +22,7 @@ screenshots = [
 zh-CN = "显卡跑分"
 
 [descriptions]
-zh-CN = "支持 GLES 2.0 / GLES 3.0 / Vulkan 1.0 多接口的掌机显卡跑分与指令覆盖测试套件：包含 Basic 6 项核心吞吐与 Full 12 组 33 项完整覆盖、真实引擎帧图与硬件特性（MSAA、ETC2/ASTC、3D/阴影、计算着色器）测试，独立子进程隔离防崩溃、4-FBO 环链防作弊校验，支持跨 API 与跨驱动逐项对比。"
+zh-CN = "支持 GLES 2.0 / GLES 3.0 / Vulkan 1.0 多接口的掌机显卡跑分与指令覆盖测试套件：包含 Basic 6 项核心吞吐与 Full 12 组 34 项完整覆盖、真实引擎帧图与硬件特性（MSAA、ETC2/ASTC、3D/阴影、计算着色器）测试，独立子进程隔离防崩溃、4-FBO 环链防作弊校验，支持跨 API 与跨驱动逐项对比。"
 
 [about]
 en = "store/about.en.md"

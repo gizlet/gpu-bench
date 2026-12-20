@@ -73,6 +73,9 @@ pub fn full_frame_verifier(test: BenchTest) -> Option<FrameVerifier> {
         BenchTest::Full(score::FullTestId::StreamDynamicDraw) => {
             Some(|rgba, chain, _| crate::cpu_ref::verify_stream_frame(rgba, chain))
         }
+        BenchTest::Full(score::FullTestId::StreamSplitIndexed) => {
+            Some(|rgba, chain, _| crate::split_indexed::verify(rgba, chain))
+        }
         BenchTest::Full(score::FullTestId::FboFeedbackAtlas) => {
             Some(|rgba, chain, _| crate::cpu_ref_atlas::verify_atlas_frame(rgba, chain))
         }

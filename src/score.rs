@@ -1,12 +1,12 @@
-//! Basic (6) and Full (12 groups, 33 tests) test definitions, per-API
+//! Basic (6) and Full (12 groups, 34 tests) test definitions, per-API
 //! applicability matrices, reference values and weighted geometric scoring.
 
 use crate::api::{GraphicsApi, Suite, TestMode};
 
 /// Changes whenever any workload's geometry, pass count or anti-cheat chain changes.
-pub const BENCH_VERSION: u32 = 8;
+pub const BENCH_VERSION: u32 = 10;
 /// Names the reference values in effect (calibrated/targeted at R36S V30 Mali-G31).
-pub const REFERENCE: &str = "r36s-v30-v4.2";
+pub const REFERENCE: &str = "r36s-v30-v4.3";
 /// G1–G11 keep their v3 relative balance; G12 takes the remaining 12 % of the Full composite.
 const PRIOR_SCALE: f64 = 0.88;
 /// Every scored test renders into a 4-FBO ring of this off-screen size.
@@ -187,6 +187,7 @@ pub enum FullTestId {
     StreamDynamicDraw,
     ShaderUbershader,
     FboFeedbackAtlas,
+    StreamSplitIndexed,
     ShaderRegPressure,
     FboMsaaResolve,
     TexCompressed,
@@ -194,7 +195,7 @@ pub enum FullTestId {
     ComputeSsbo,
 }
 
-/// Any benchmark test across Basic (6) and Full (33).
+/// Any benchmark test across Basic (6) and Full (34).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BenchTest {
     Basic(TestId),
@@ -302,7 +303,7 @@ const SPECS: [Spec; 6] = [
     },
 ];
 
-const FULL_SPECS: [FullSpec; 33] = [
+const FULL_SPECS: [FullSpec; 34] = [
     FullSpec {
         key: "alu_fp32_trans",
         group: FullGroup::G1Fp32Math,
@@ -785,6 +786,24 @@ const FULL_SPECS: [FullSpec; 33] = [
         en_about: "480x272 producer, 864x272 atlas, 6 sub-rect copies sampled straight back (RGB-only, scissor, add/const blend), composite",
     },
     FullSpec {
+        key: "stream_split_indexed",
+        group: FullGroup::G11EngineFramegraph,
+        unit: "MTris/s",
+        // Provisional v10 target, pending calibration on the reference board.
+        reference: 1.0,
+        tolerance: 3,
+        es2_tolerance: 3,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "双流顶点与变长索引",
+        en: "Split Vertex Streams & Dynamic Indices",
+        zh_about: "32 次绘制交替上传 28B/36B 和 8B 双流顶点，切换连续与稀疏的 16 位索引",
+        en_about: "32 draws streaming 28B/36B + 8B vertex records and variable dense and sparse 16-bit indices",
+    },
+    FullSpec {
         key: "shader_reg_pressure",
         group: FullGroup::G12HwFeatures,
         unit: "MPix/s",
@@ -890,7 +909,7 @@ impl TestId {
 }
 
 impl FullTestId {
-    pub const ALL: [FullTestId; 33] = [
+    pub const ALL: [FullTestId; 34] = [
         FullTestId::AluFp32Trans,
         FullTestId::AluFp32Special,
         FullTestId::CfBranchDiv,
@@ -919,6 +938,7 @@ impl FullTestId {
         FullTestId::StreamDynamicDraw,
         FullTestId::ShaderUbershader,
         FullTestId::FboFeedbackAtlas,
+        FullTestId::StreamSplitIndexed,
         FullTestId::ShaderRegPressure,
         FullTestId::FboMsaaResolve,
         FullTestId::TexCompressed,
@@ -1207,14 +1227,14 @@ mod tests {
     #[test]
     fn full_applicability_matches_spec() {
         assert_eq!(FullGroup::ALL.len(), 12);
-        assert_eq!(FullTestId::ALL.len(), 33);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 33);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 32);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 24);
+        assert_eq!(FullTestId::ALL.len(), 34);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 34);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 33);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 25);
         let es2_core = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Core).count();
         let es2_red = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Reduced).count();
         let es2_na = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Na).count();
-        assert_eq!((es2_core, es2_red, es2_na), (16, 8, 9));
+        assert_eq!((es2_core, es2_red, es2_na), (17, 8, 9));
         assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Gles2), TestMode::Core);
         assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Gles3), TestMode::Core);
         assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Vulkan), TestMode::Na);
@@ -1225,6 +1245,7 @@ mod tests {
             FullTestId::FboMultipassChain,
             FullTestId::StreamDynamicDraw,
             FullTestId::FboFeedbackAtlas,
+            FullTestId::StreamSplitIndexed,
         ] {
             assert_eq!(id.mode_for(GraphicsApi::Gles2), TestMode::Core);
             assert_eq!(id.mode_for(GraphicsApi::Gles3), TestMode::Core);
