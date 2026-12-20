@@ -22,6 +22,7 @@ mod app;
 mod backend;
 mod bench;
 mod cpu_ref;
+mod cpu_ref_atlas;
 mod cpu_ref_g12;
 mod device;
 mod gl;

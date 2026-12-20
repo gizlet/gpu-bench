@@ -22,6 +22,9 @@ use std::time::Instant;
 #[path = "vulkan_g12.rs"]
 mod g12;
 
+#[path = "vulkan_atlas.rs"]
+mod atlas;
+
 const BATCH_TARGET: f64 = 0.1;
 const MAX_BATCH: u32 = 20_000;
 const RING_LEN: usize = 4;
@@ -1698,8 +1701,8 @@ pub fn run_single(
             );
         }
     };
-    let check = if test == BenchTest::Full(FullTestId::ComputeSsbo) {
-        crate::cpu_ref_g12::verify_cs_frame(&probe_img, chain_ok)
+    let check = if let Some(verify) = crate::backend::full_frame_verifier(test) {
+        verify(&probe_img, chain_ok)
     } else {
         let probes = work.probes();
         cpu_ref::evaluate_probes(&probes, chain_ok, |x, y| {
@@ -1949,6 +1952,7 @@ fn create_vk_workload(ctx: &VkContext, eng: &mut VkEngine, test: BenchTest) -> R
             | FullTestId::Tex3dArrayCube
             | FullTestId::ComputeSsbo),
         ) => g12::create(ctx, eng, id),
+        BenchTest::Full(FullTestId::FboFeedbackAtlas) => Ok(Box::new(atlas::VkFeedbackAtlas::new(ctx, eng)?)),
     }
 }
 

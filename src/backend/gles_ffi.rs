@@ -227,6 +227,8 @@ pub struct GlFns {
     pub cull_face: unsafe extern "system" fn(GLenum),
     pub front_face: unsafe extern "system" fn(GLenum),
     pub blend_color: unsafe extern "system" fn(GLfloat, GLfloat, GLfloat, GLfloat),
+    /// Core since GLES 2.0: framebuffer → bound texture sub-rect copy.
+    pub copy_tex_sub_image_2d: unsafe extern "system" fn(GLenum, GLint, GLint, GLint, GLint, GLint, GLsizei, GLsizei),
     pub blend_func_separate: unsafe extern "system" fn(GLenum, GLenum, GLenum, GLenum),
     pub blend_equation_separate: unsafe extern "system" fn(GLenum, GLenum),
     pub stencil_func_separate: unsafe extern "system" fn(GLenum, GLenum, GLint, GLuint),
@@ -396,6 +398,7 @@ impl GlFns {
             cull_face: req!("glCullFace"),
             front_face: req!("glFrontFace"),
             blend_color: req!("glBlendColor"),
+            copy_tex_sub_image_2d: req!("glCopyTexSubImage2D"),
             blend_func_separate: req!("glBlendFuncSeparate"),
             blend_equation_separate: req!("glBlendEquationSeparate"),
             stencil_func_separate: req!("glStencilFuncSeparate"),

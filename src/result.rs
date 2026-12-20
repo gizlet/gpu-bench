@@ -138,6 +138,8 @@ pub enum RenderPath {
     TexturedQuad,
     DualSource,
     TwoDraws,
+    /// `glCopyTexSubImage2D` framebuffer → texture copies (native GLES path).
+    CopyTexSubImage,
 }
 
 impl RenderPath {
@@ -152,6 +154,7 @@ impl RenderPath {
             Self::TexturedQuad => "Quad",
             Self::DualSource => "Dual source",
             Self::TwoDraws => "Two draws",
+            Self::CopyTexSubImage => "CopyTexSubImage",
         }
     }
 

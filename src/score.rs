@@ -1,10 +1,10 @@
-//! Basic (6) and Full (12 groups, 32 tests) test definitions, per-API
+//! Basic (6) and Full (12 groups, 33 tests) test definitions, per-API
 //! applicability matrices, reference values and weighted geometric scoring.
 
 use crate::api::{GraphicsApi, Suite, TestMode};
 
 /// Changes whenever any workload's geometry, pass count or anti-cheat chain changes.
-pub const BENCH_VERSION: u32 = 6;
+pub const BENCH_VERSION: u32 = 7;
 /// Names the reference values in effect (calibrated/targeted at R36S V30 Mali-G31).
 pub const REFERENCE: &str = "r36s-v30-v4.1";
 /// G1–G11 keep their v3 relative balance; G12 takes the remaining 12 % of the Full composite.
@@ -186,6 +186,7 @@ pub enum FullTestId {
     FboMultipassChain,
     StreamDynamicDraw,
     ShaderUbershader,
+    FboFeedbackAtlas,
     ShaderRegPressure,
     FboMsaaResolve,
     TexCompressed,
@@ -193,7 +194,7 @@ pub enum FullTestId {
     ComputeSsbo,
 }
 
-/// Any benchmark test across Basic (6) and Full (32).
+/// Any benchmark test across Basic (6) and Full (33).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BenchTest {
     Basic(TestId),
@@ -301,7 +302,7 @@ const SPECS: [Spec; 6] = [
     },
 ];
 
-const FULL_SPECS: [FullSpec; 32] = [
+const FULL_SPECS: [FullSpec; 33] = [
     FullSpec {
         key: "alu_fp32_trans",
         group: FullGroup::G1Fp32Math,
@@ -766,6 +767,24 @@ const FULL_SPECS: [FullSpec; 32] = [
             "16 tiles (6,144 tris) cycling 4 feature masks: 4-bone skinning, 3 lights, spec/Fresnel, fog & 3x3 grade",
     },
     FullSpec {
+        key: "fbo_feedback_atlas",
+        group: FullGroup::G11EngineFramegraph,
+        unit: "MPix/s",
+        // Provisional raw target (v7); not yet calibrated on hardware.
+        reference: 45.0,
+        tolerance: 6,
+        es2_tolerance: 6,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "帧缓冲回拷图集",
+        en: "Feedback Atlas Copies",
+        zh_about: "480×272 生成 → 864×272 图集，6 次子矩形拷贝到独立纹理后立即采样回同一 FBO（仅写 RGB、裁剪、相加/常量色混合），最后合成",
+        en_about: "480x272 producer, 864x272 atlas, 6 sub-rect copies sampled straight back (RGB-only, scissor, add/const blend), composite",
+    },
+    FullSpec {
         key: "shader_reg_pressure",
         group: FullGroup::G12HwFeatures,
         unit: "MPix/s",
@@ -871,7 +890,7 @@ impl TestId {
 }
 
 impl FullTestId {
-    pub const ALL: [FullTestId; 32] = [
+    pub const ALL: [FullTestId; 33] = [
         FullTestId::AluFp32Trans,
         FullTestId::AluFp32Special,
         FullTestId::CfBranchDiv,
@@ -899,6 +918,7 @@ impl FullTestId {
         FullTestId::FboMultipassChain,
         FullTestId::StreamDynamicDraw,
         FullTestId::ShaderUbershader,
+        FullTestId::FboFeedbackAtlas,
         FullTestId::ShaderRegPressure,
         FullTestId::FboMsaaResolve,
         FullTestId::TexCompressed,
@@ -1187,14 +1207,14 @@ mod tests {
     #[test]
     fn full_applicability_matches_spec() {
         assert_eq!(FullGroup::ALL.len(), 12);
-        assert_eq!(FullTestId::ALL.len(), 32);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 32);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 31);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 23);
+        assert_eq!(FullTestId::ALL.len(), 33);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 33);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 32);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 24);
         let es2_core = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Core).count();
         let es2_red = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Reduced).count();
         let es2_na = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Na).count();
-        assert_eq!((es2_core, es2_red, es2_na), (15, 8, 9));
+        assert_eq!((es2_core, es2_red, es2_na), (16, 8, 9));
         assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Gles2), TestMode::Core);
         assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Gles3), TestMode::Core);
         assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Vulkan), TestMode::Na);
@@ -1204,6 +1224,7 @@ mod tests {
             FullTestId::RopBlendExtended,
             FullTestId::FboMultipassChain,
             FullTestId::StreamDynamicDraw,
+            FullTestId::FboFeedbackAtlas,
         ] {
             assert_eq!(id.mode_for(GraphicsApi::Gles2), TestMode::Core);
             assert_eq!(id.mode_for(GraphicsApi::Gles3), TestMode::Core);

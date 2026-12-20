@@ -51,6 +51,15 @@ pub struct RunCallbacks<'a> {
 
 /// Optional fault-injection mode controlled by `GPU_BENCH_TEST_FAULT` for automated
 /// isolation and anti-cheat verification tests.
+/// Tests whose clean probe frame is checked pixel-by-pixel against a full CPU frame.
+pub fn full_frame_verifier(test: BenchTest) -> Option<fn(&[u8], bool) -> CheckSummary> {
+    match test {
+        BenchTest::Full(score::FullTestId::ComputeSsbo) => Some(crate::cpu_ref_g12::verify_cs_frame),
+        BenchTest::Full(score::FullTestId::FboFeedbackAtlas) => Some(crate::cpu_ref_atlas::verify_atlas_frame),
+        _ => None,
+    }
+}
+
 pub fn injected_fault() -> Option<String> {
     std::env::var("GPU_BENCH_TEST_FAULT").ok().filter(|v| !v.is_empty())
 }

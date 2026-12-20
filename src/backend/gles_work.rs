@@ -19,6 +19,9 @@ use std::time::Instant;
 #[path = "gles_g12.rs"]
 mod g12;
 
+#[path = "gles_atlas.rs"]
+mod atlas;
+
 const BATCH_TARGET: f64 = 0.1;
 const MAX_BATCH: u32 = 20_000;
 const RING_LEN: usize = 4;
@@ -486,12 +489,9 @@ pub fn run_single(
     let measured_error = drain_gl_errors(&ctx.gl);
     let probes = work.probe(&ctx, ring.fbos[probe_slot]);
     unsafe { (ctx.gl.finish)() };
-    let (check, final_prev) = if test == BenchTest::Full(FullTestId::ComputeSsbo) {
+    let (check, final_prev) = if let Some(verify) = crate::backend::full_frame_verifier(test) {
         let rgba = ring.read_frame(&ctx.gl, probe_slot);
-        (
-            crate::cpu_ref_g12::verify_cs_frame(&rgba, chain_ok),
-            downsample_rgba_to_rgb24_topdown(&rgba, W as usize, H as usize),
-        )
+        (verify(&rgba, chain_ok), downsample_rgba_to_rgb24_topdown(&rgba, W as usize, H as usize))
     } else {
         (
             cpu_ref::evaluate_probes(&probes, chain_ok, |x, y| ring.read_pixel(&ctx.gl, probe_slot, x, y)),
@@ -747,6 +747,7 @@ fn create_workload(ctx: &GlContext, test: BenchTest) -> Result<Box<dyn GlesWorkl
             | FullTestId::Tex3dArrayCube
             | FullTestId::ComputeSsbo),
         ) => g12::create(ctx, id),
+        BenchTest::Full(FullTestId::FboFeedbackAtlas) => Ok(Box::new(atlas::G11FeedbackAtlas::new(ctx)?)),
     }
 }
 
