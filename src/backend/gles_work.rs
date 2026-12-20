@@ -491,7 +491,7 @@ pub fn run_single(
     unsafe { (ctx.gl.finish)() };
     let (check, final_prev) = if let Some(verify) = crate::backend::full_frame_verifier(test) {
         let rgba = ring.read_frame(&ctx.gl, probe_slot);
-        (verify(&rgba, chain_ok), downsample_rgba_to_rgb24_topdown(&rgba, W as usize, H as usize))
+        (verify(&rgba, chain_ok, api), downsample_rgba_to_rgb24_topdown(&rgba, W as usize, H as usize))
     } else {
         (
             cpu_ref::evaluate_probes(&probes, chain_ok, |x, y| ring.read_pixel(&ctx.gl, probe_slot, x, y)),

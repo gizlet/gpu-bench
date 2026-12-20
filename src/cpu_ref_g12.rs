@@ -12,15 +12,18 @@ use std::sync::OnceLock;
 
 /// Compare the clean readback in framebuffer order without allocating a frame of probes.
 fn verify_rgb_frame(
-    test: FullTestId,
+    tol: u8,
     rgba: &[u8],
     chain_ok: bool,
     expected: impl Fn(i32, i32) -> [u8; 3],
 ) -> crate::result::CheckSummary {
-    assert_eq!(rgba.len(), (W * H * 4) as usize);
-    let tol = test.spec().tolerance;
     let expected = &expected;
     let pixels = (0..H).flat_map(|y| (0..W).map(move |x| Probe::color(x, y, expected(x, y), tol)));
+    check_rgb_pixels(rgba, chain_ok, pixels)
+}
+
+fn check_rgb_pixels(rgba: &[u8], chain_ok: bool, pixels: impl Iterator<Item = Probe>) -> crate::result::CheckSummary {
+    assert_eq!(rgba.len(), (W * H * 4) as usize);
     crate::cpu_ref::evaluate_pixels(pixels, chain_ok, |x, y| {
         let i = ((y * W + x) * 4) as usize;
         [rgba[i], rgba[i + 1], rgba[i + 2]]
@@ -222,6 +225,63 @@ pub fn regp_bands() -> Vec<(i32, i32)> {
 
 pub fn regp_phase(seq: u64) -> f32 {
     (seq % 61) as f32 / 61.0
+}
+
+// Keep neighboring pixels in contiguous lanes so the CPU can vectorize
+// each operation. Coefficients, indices and the addition order are shared
+// with the scalar oracle. No partial sums cross a pixel boundary.
+const REGP_LANES: usize = 16;
+const _: () = assert!((W as usize).is_multiple_of(REGP_LANES));
+
+fn regp_strip(x: i32, y: i32) -> [[u8; 3]; REGP_LANES] {
+    let plan = regp_plan();
+    let mut left = [[0f32; REGP_LANES]; REGP_N];
+    let mut right = [[0f32; REGP_LANES]; REGP_N];
+    let (mut v, mut next) = (&mut left, &mut right);
+    let u: [f32; REGP_LANES] = std::array::from_fn(|j| ((x + j as i32) as f32 + 0.5) / W as f32);
+    let t = (y as f32 + 0.5) / H as f32;
+    let scale = |k: u32| k as f32 / 64.0;
+    for (dst, coeff) in v.iter_mut().zip(plan.init.iter()) {
+        let [a, b, _, d] = coeff.map(scale);
+        // The clean frame always uses phase zero.
+        for (lane, &s) in dst.iter_mut().zip(&u) {
+            *lane = a * s + b * t + d;
+        }
+    }
+    for mixes in &plan.rounds {
+        for (i, m) in mixes.iter().enumerate() {
+            let (p, q) = (&v[m.p], &v[m.q]);
+            let [a, b, c, d] = [m.ka, m.kb, m.kc, m.kd].map(scale);
+            for j in 0..REGP_LANES {
+                next[i][j] = c * v[i][j] + a * p[j] + b * q[j] + d * p[j] * q[j];
+            }
+        }
+        std::mem::swap(&mut v, &mut next);
+    }
+    let mut out = [[0f32; REGP_LANES]; 3];
+    for (acc, selectors) in out.iter_mut().zip(&plan.sel) {
+        for (&sign, src) in selectors.iter().zip(v.iter()) {
+            for (dst, &value) in acc.iter_mut().zip(src) {
+                *dst += sign as f32 * value;
+            }
+        }
+        let bias = selectors.iter().sum::<i32>() as f32 * 0.5;
+        for dst in acc {
+            *dst = 0.5 + (*dst - bias) * 0.0625;
+        }
+    }
+    std::array::from_fn(|j| to_u8_rgb([out[0][j], out[1][j], out[2][j]]))
+}
+
+/// Check every band, including both sides of each scissor boundary.
+pub fn verify_regp_frame(rgba: &[u8], chain_ok: bool, api: GraphicsApi) -> crate::result::CheckSummary {
+    let tol = FullTestId::ShaderRegPressure.tolerance_for(api);
+    let pixels = (0..H).flat_map(|y| {
+        (0..W).step_by(REGP_LANES).flat_map(move |x| {
+            regp_strip(x, y).into_iter().enumerate().map(move |(i, c)| Probe::color(x + i as i32, y, c, tol))
+        })
+    });
+    check_rgb_pixels(rgba, chain_ok, pixels)
 }
 
 pub fn g12_regp_probes(api: GraphicsApi) -> Vec<Probe> {
@@ -437,7 +497,9 @@ fn msaa_pixel(opaque: &[G12Rect], alpha: &[G12Rect], x: i32, y: i32) -> [u8; 3] 
 
 pub fn verify_msaa_frame(rgba: &[u8], chain_ok: bool) -> crate::result::CheckSummary {
     let (opaque, alpha) = g12_msaa_rects();
-    verify_rgb_frame(FullTestId::FboMsaaResolve, rgba, chain_ok, |x, y| msaa_pixel(&opaque, &alpha, x, y))
+    verify_rgb_frame(FullTestId::FboMsaaResolve.spec().tolerance, rgba, chain_ok, |x, y| {
+        msaa_pixel(&opaque, &alpha, x, y)
+    })
 }
 
 pub fn g12_msaa_probes() -> Vec<Probe> {
@@ -708,7 +770,9 @@ pub fn texc_taps_per_pass() -> f64 {
 pub fn verify_texc_frame(rgba: &[u8], chain_ok: bool) -> crate::result::CheckSummary {
     let side = TEXC_SIZE as i32;
     let tile: Vec<_> = (0..side).flat_map(|y| (0..side).map(move |x| texc_pixel(x, y, 0))).collect();
-    verify_rgb_frame(FullTestId::TexCompressed, rgba, chain_ok, |x, y| tile[((y % side) * side + x % side) as usize])
+    verify_rgb_frame(FullTestId::TexCompressed.spec().tolerance, rgba, chain_ok, |x, y| {
+        tile[((y % side) * side + x % side) as usize]
+    })
 }
 
 pub fn g12_texc_probes() -> Vec<Probe> {
@@ -883,7 +947,7 @@ pub fn g12_t3d_probes() -> Vec<Probe> {
 /// cube face boundaries and the one-texel PCF transitions. The timed draws
 /// have already finished. The probe renders with zero texel shift on both APIs.
 pub fn verify_t3d_frame(rgba: &[u8], chain_ok: bool) -> crate::result::CheckSummary {
-    verify_rgb_frame(FullTestId::Tex3dArrayCube, rgba, chain_ok, |x, y| {
+    verify_rgb_frame(FullTestId::Tex3dArrayCube.spec().tolerance, rgba, chain_ok, |x, y| {
         let mode = usize::from(x >= W / 2) + 2 * usize::from(y >= H / 2);
         let (ox, oy) = T3D_ORIGINS[mode];
         to_u8_rgb(t3d_local_color(mode, x - ox, y - oy, 0))
@@ -926,7 +990,7 @@ pub fn cs_phase(seq: u64) -> f32 {
 /// An intermittent shared-memory race may hit a single lane. Stream the
 /// complete clean image through the normal verifier after timing finishes.
 pub fn verify_cs_frame(rgba: &[u8], chain_ok: bool) -> crate::result::CheckSummary {
-    verify_rgb_frame(FullTestId::ComputeSsbo, rgba, chain_ok, |x, y| cs_pixel(x as u32, y as u32, 0.0))
+    verify_rgb_frame(FullTestId::ComputeSsbo.spec().tolerance, rgba, chain_ok, |x, y| cs_pixel(x as u32, y as u32, 0.0))
 }
 
 pub fn g12_cs_probes() -> Vec<Probe> {
@@ -1006,6 +1070,37 @@ mod tests {
     }
 
     #[test]
+    fn register_pressure_checks_both_ends_of_every_band() {
+        let id = FullTestId::ShaderRegPressure;
+        let verify = crate::backend::full_frame_verifier(crate::score::BenchTest::Full(id)).unwrap();
+        let mut rgba = Vec::with_capacity((W * H * 4) as usize);
+        for y in 0..H {
+            for x in (0..W).step_by(REGP_LANES) {
+                for (i, pixel) in regp_strip(x, y).into_iter().enumerate() {
+                    let scalar = regp_pixel(x + i as i32, y, 0.0);
+                    assert_eq!(pixel, scalar, "x={} y={y}", x + i as i32);
+                    rgba.extend_from_slice(&scalar);
+                    rgba.push(255);
+                }
+            }
+        }
+        let mut changed = 0;
+        for (y, rows) in regp_bands() {
+            for (px, py) in [(0, y), (W - 1, y + rows - 1)] {
+                assert!(!regp_probe_points().contains(&(px, py)));
+                rgba[((py * W + px) * 4) as usize] ^= 0x80;
+                changed += 1;
+            }
+        }
+        let result = verify(&rgba, false, GraphicsApi::Gles2);
+        assert_eq!((result.probes_total, result.probes_passed), (307200, 307200 - changed));
+        assert_eq!((changed, result.max_delta, result.tolerance), (60, 128, 6));
+        assert!(!result.chain_ok);
+        let mismatch = result.first_mismatch.unwrap();
+        assert_eq!((mismatch.x, mismatch.y), (0, 0));
+    }
+
+    #[test]
     fn msaa_probes_are_half_covered_edges_and_interiors() {
         let set = g12_msaa_probe_set();
         assert_eq!(set.len(), 16, "need 8 edge + 8 interior probes");
@@ -1057,7 +1152,7 @@ mod tests {
                 let (_, delta, _) = probe.expected_rgb(rgba[i..i + 3].try_into().unwrap());
                 assert!(delta <= 1);
             }
-            let good = verify(&rgba, false);
+            let good = verify(&rgba, false, GraphicsApi::Gles3);
             assert_eq!((good.probes_total, good.probes_passed, good.max_delta), (307200, 307200, 0));
             assert!(!good.chain_ok);
             let corner = alpha[0];
@@ -1070,7 +1165,7 @@ mod tests {
                 assert!(!probes.iter().any(|p| (p.x, p.y) == (x, y)));
                 rgba[((y * W + x) * 4) as usize + 1] ^= 0x80;
             }
-            let bad = verify(&rgba, true);
+            let bad = verify(&rgba, true, GraphicsApi::Gles3);
             assert!(bad.chain_ok);
             assert_eq!((bad.probes_total, bad.probes_passed, bad.max_delta), (307200, 307197, 128));
             let err = bad.first_mismatch.unwrap();
@@ -1186,7 +1281,7 @@ mod tests {
         }
         let verify = crate::backend::full_frame_verifier(crate::score::BenchTest::Full(FullTestId::Tex3dArrayCube))
             .expect("mixed textures require a full-frame check");
-        let clean = verify(&rgba, false);
+        let clean = verify(&rgba, false, GraphicsApi::Vulkan);
         assert_eq!((clean.probes_total, clean.probes_passed, clean.max_delta), (307200, 307200, 0));
         assert!(!clean.chain_ok);
         let sparse = g12_t3d_probes();
@@ -1194,7 +1289,7 @@ mod tests {
             assert!(!sparse.iter().any(|p| (p.x, p.y) == (x, y)));
             rgba[((y * W + x) * 4) as usize + 2] ^= 0x80;
         }
-        let bad = verify(&rgba, true);
+        let bad = verify(&rgba, true, GraphicsApi::Gles3);
         assert!(bad.chain_ok);
         assert_eq!((bad.probes_total, bad.probes_passed, bad.max_delta), (307200, 307196, 128));
         let err = bad.first_mismatch.unwrap();

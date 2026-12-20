@@ -1702,7 +1702,7 @@ pub fn run_single(
         }
     };
     let check = if let Some(verify) = crate::backend::full_frame_verifier(test) {
-        verify(&probe_img, chain_ok)
+        verify(&probe_img, chain_ok, GraphicsApi::Vulkan)
     } else {
         let probes = work.probes();
         cpu_ref::evaluate_probes(&probes, chain_ok, |x, y| {
