@@ -154,6 +154,28 @@ pub const GL_PRIMITIVE_RESTART_FIXED_INDEX: GLenum = 0x8D69;
 pub const GL_MAJOR_VERSION: GLenum = 0x821B;
 pub const GL_NUM_EXTENSIONS: GLenum = 0x821D;
 pub const GL_INVALID_INDEX: GLuint = 0xFFFF_FFFF;
+// G12 (MSAA, compressed, 3D/array/shadow, compute) constants
+pub const GL_NONE: GLenum = 0;
+pub const GL_TEXTURE_3D: GLenum = 0x806F;
+pub const GL_TEXTURE_WRAP_R: GLenum = 0x8072;
+pub const GL_TEXTURE_COMPARE_MODE: GLenum = 0x884C;
+pub const GL_TEXTURE_COMPARE_FUNC: GLenum = 0x884D;
+pub const GL_COMPARE_REF_TO_TEXTURE: GLenum = 0x884E;
+pub const GL_DEPTH_COMPONENT: GLenum = 0x1902;
+pub const GL_DEPTH_COMPONENT24: GLenum = 0x81A6;
+pub const GL_MAX_SAMPLES: GLenum = 0x8D57;
+pub const GL_RENDERBUFFER_SAMPLES: GLenum = 0x8CAB;
+pub const GL_COMPRESSED_RGB8_ETC2: GLenum = 0x9274;
+pub const GL_COMPRESSED_RGBA_ASTC_4X4_KHR: GLenum = 0x93B0;
+pub const GL_NUM_COMPRESSED_TEXTURE_FORMATS: GLenum = 0x86A2;
+pub const GL_COMPRESSED_TEXTURE_FORMATS: GLenum = 0x86A3;
+pub const GL_COMPUTE_SHADER: GLenum = 0x91B9;
+pub const GL_SHADER_STORAGE_BUFFER: GLenum = 0x90D2;
+pub const GL_SHADER_STORAGE_BARRIER_BIT: GLbitfield = 0x2000;
+pub const GL_TEXTURE_FETCH_BARRIER_BIT: GLbitfield = 0x0008;
+pub const GL_SHADER_IMAGE_ACCESS_BARRIER_BIT: GLbitfield = 0x0020;
+pub const GL_WRITE_ONLY: GLenum = 0x88B9;
+pub const GL_DYNAMIC_COPY: GLenum = 0x88EA;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlDialect {
@@ -299,6 +321,17 @@ pub struct GlFns {
     pub unmap_buffer: Option<unsafe extern "system" fn(GLenum) -> GLboolean>,
     pub framebuffer_fetch_barrier_ext: Option<unsafe extern "system" fn()>,
     pub copy_image_sub_data: Option<CopyImageSubDataFn>,
+    // G12 (all optional; capability-checked per test)
+    pub renderbuffer_storage_multisample: Option<unsafe extern "system" fn(GLenum, GLsizei, GLenum, GLsizei, GLsizei)>,
+    pub get_renderbuffer_parameteriv: Option<unsafe extern "system" fn(GLenum, GLenum, *mut GLint)>,
+    pub compressed_tex_image_2d:
+        Option<unsafe extern "system" fn(GLenum, GLint, GLenum, GLsizei, GLsizei, GLint, GLsizei, *const c_void)>,
+    pub tex_storage_2d: Option<unsafe extern "system" fn(GLenum, GLsizei, GLenum, GLsizei, GLsizei)>,
+    pub dispatch_compute: Option<unsafe extern "system" fn(GLuint, GLuint, GLuint)>,
+    pub memory_barrier: Option<unsafe extern "system" fn(GLbitfield)>,
+    pub bind_image_texture: Option<unsafe extern "system" fn(GLuint, GLuint, GLint, GLboolean, GLint, GLenum, GLenum)>,
+    pub invalidate_framebuffer: Option<unsafe extern "system" fn(GLenum, GLsizei, *const GLenum)>,
+    pub read_buffer: Option<unsafe extern "system" fn(GLenum)>,
 }
 
 pub type CopyImageSubDataFn = unsafe extern "system" fn(
@@ -449,6 +482,15 @@ impl GlFns {
             unmap_buffer: opt!("glUnmapBuffer", "glUnmapBufferOES"),
             framebuffer_fetch_barrier_ext: opt!("glFramebufferFetchBarrierEXT"),
             copy_image_sub_data: opt!("glCopyImageSubDataEXT", "glCopyImageSubDataOES", "glCopyImageSubData"),
+            renderbuffer_storage_multisample: opt!("glRenderbufferStorageMultisample"),
+            get_renderbuffer_parameteriv: opt!("glGetRenderbufferParameteriv"),
+            compressed_tex_image_2d: opt!("glCompressedTexImage2D"),
+            tex_storage_2d: opt!("glTexStorage2D", "glTexStorage2DEXT"),
+            dispatch_compute: opt!("glDispatchCompute"),
+            memory_barrier: opt!("glMemoryBarrier"),
+            bind_image_texture: opt!("glBindImageTexture"),
+            invalidate_framebuffer: opt!("glInvalidateFramebuffer"),
+            read_buffer: opt!("glReadBuffer"),
         })
     }
 
@@ -534,6 +576,34 @@ impl GlFns {
         Ok(prog)
     }
 
+    /// Compiles and links a compute-only program (GLES 3.1 / GL 4.3).
+    pub fn compile_compute_program(&self, cs_src: &str) -> Result<GLuint, String> {
+        let cs = self.compile_shader(GL_COMPUTE_SHADER, cs_src)?;
+        unsafe {
+            let prog = (self.create_program)();
+            if prog == 0 {
+                (self.delete_shader)(cs);
+                return Err("glCreateProgram returned 0".into());
+            }
+            (self.attach_shader)(prog, cs);
+            (self.link_program)(prog);
+            (self.delete_shader)(cs);
+            let mut ok = 0;
+            (self.get_programiv)(prog, GL_LINK_STATUS, &mut ok);
+            if ok == 0 {
+                let mut len = 0;
+                (self.get_programiv)(prog, GL_INFO_LOG_LENGTH, &mut len);
+                let mut buf = vec![0u8; len.clamp(1, 4096) as usize];
+                let mut out_len = 0;
+                (self.get_program_info_log)(prog, buf.len() as GLsizei, &mut out_len, buf.as_mut_ptr().cast());
+                buf.truncate(out_len.max(0) as usize);
+                (self.delete_program)(prog);
+                return Err(format!("compute program link failed: {}", String::from_utf8_lossy(&buf).trim()));
+            }
+            Ok(prog)
+        }
+    }
+
     fn compile_shader(&self, kind: GLenum, src: &str) -> Result<GLuint, String> {
         let csrc = CString::new(src).map_err(|_| "shader source contains NUL byte".to_string())?;
         let sh = unsafe { (self.create_shader)(kind) };
@@ -554,7 +624,11 @@ impl GlFns {
                 (self.get_shader_info_log)(sh, buf.len() as GLsizei, &mut out_len, buf.as_mut_ptr().cast());
                 buf.truncate(out_len.max(0) as usize);
                 (self.delete_shader)(sh);
-                let stage = if kind == GL_VERTEX_SHADER { "vertex" } else { "fragment" };
+                let stage = match kind {
+                    GL_VERTEX_SHADER => "vertex",
+                    GL_COMPUTE_SHADER => "compute",
+                    _ => "fragment",
+                };
                 return Err(format!("{stage} shader compile failed: {}", String::from_utf8_lossy(&buf).trim()));
             }
         }
@@ -582,6 +656,10 @@ pub struct GlContext {
     pub has_ext_fbfetch_non_coherent: bool,
     pub has_ext_copy_image: bool,
     pub has_ext_blend_func_extended: bool,
+    /// Context `(major, minor)` parsed from `GL_VERSION` (ES or desktop).
+    pub gl_version: (u32, u32),
+    /// Space-separated extension list (via `glGetStringi` on desktop core profiles).
+    pub extensions: String,
     pub default_vao: GLuint,
     _guard: PlatformGuard,
 }
@@ -604,7 +682,43 @@ pub fn probe(api: GraphicsApi, allow_software: bool) -> ApiAvailability {
 }
 
 pub fn create_context(api: GraphicsApi, allow_software: bool) -> Result<GlContext, (String, String)> {
-    platform::create_context(api, allow_software)
+    platform::create_context(api, allow_software, 0).map(finish_context)
+}
+
+/// Like `create_context`, but requests an ES 3.1 context (for compute) when `api` is GLES 3,
+/// falling back to the regular ES 3.0 request so the caller can report the exposed version.
+pub fn create_context_es31(api: GraphicsApi, allow_software: bool) -> Result<GlContext, (String, String)> {
+    if api == GraphicsApi::Gles3 {
+        if let Ok(c) = platform::create_context(api, allow_software, 1) {
+            return Ok(finish_context(c));
+        }
+    }
+    create_context(api, allow_software)
+}
+
+fn finish_context(mut c: GlContext) -> GlContext {
+    c.gl_version = parse_gl_version(&c.info.driver_version);
+    c.extensions = if c.dialect.is_gl33() { c.gl.extensions_core() } else { c.gl.string(GL_EXTENSIONS) };
+    c
+}
+
+/// Parses `(major, minor)` from `"OpenGL ES 3.2 Mesa ..."`, `"4.1 Metal - 90.5"`, `"WebGL 1.0"`.
+pub fn parse_gl_version(s: &str) -> (u32, u32) {
+    let b = s.as_bytes();
+    for i in 0..b.len() {
+        if b[i].is_ascii_digit() && (i == 0 || !b[i - 1].is_ascii_alphanumeric()) {
+            let rest = &s[i..];
+            let mut it = rest.split(|c: char| !c.is_ascii_digit());
+            if let (Some(maj), Some(min)) = (it.next(), it.next()) {
+                if rest.as_bytes().get(maj.len()) == Some(&b'.') {
+                    if let (Ok(a), Ok(m)) = (maj.parse(), min.parse()) {
+                        return (a, m);
+                    }
+                }
+            }
+        }
+    }
+    (0, 0)
 }
 
 fn check_software_policy(renderer: &str, allow_software: bool) -> Result<bool, (String, String)> {
@@ -716,7 +830,11 @@ mod platform {
         std::ptr::null_mut()
     }
 
-    pub fn create_context(api: GraphicsApi, allow_software: bool) -> Result<GlContext, (String, String)> {
+    pub fn create_context(
+        api: GraphicsApi,
+        allow_software: bool,
+        es_minor: i32,
+    ) -> Result<GlContext, (String, String)> {
         unsafe {
             let egl_lib = dlopen_any(&[c"libEGL.so.1", c"libEGL.so"]);
             if egl_lib.is_null() {
@@ -894,11 +1012,8 @@ mod platform {
                 config = std::ptr::null_mut();
             }
 
-            let ctx_attrs: &[EGLint] = if want_es3 {
-                &[EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 0, EGL_NONE]
-            } else {
-                &[EGL_CONTEXT_MAJOR_VERSION, 2, EGL_NONE]
-            };
+            let es3_attrs = [EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, es_minor, EGL_NONE];
+            let ctx_attrs: &[EGLint] = if want_es3 { &es3_attrs } else { &[EGL_CONTEXT_MAJOR_VERSION, 2, EGL_NONE] };
             let ctx = egl_create_context(display, config, std::ptr::null_mut(), ctx_attrs.as_ptr());
             if ctx.is_null() {
                 let err = egl_get_error();
@@ -1000,6 +1115,8 @@ mod platform {
                 has_ext_fbfetch_non_coherent,
                 has_ext_copy_image,
                 has_ext_blend_func_extended,
+                gl_version: (0, 0),
+                extensions: String::new(),
                 default_vao,
                 _guard: guard,
             })
@@ -1063,7 +1180,11 @@ mod platform {
         fn wglGetProcAddress(name: *const c_char) -> *const c_void;
     }
 
-    pub fn create_context(api: GraphicsApi, allow_software: bool) -> Result<GlContext, (String, String)> {
+    pub fn create_context(
+        api: GraphicsApi,
+        allow_software: bool,
+        _es_minor: i32,
+    ) -> Result<GlContext, (String, String)> {
         unsafe {
             let opened = if !ffi::IsWindowReady() {
                 ffi::SetTraceLogLevel(ffi::TraceLogLevel::LOG_NONE as i32);
@@ -1169,6 +1290,8 @@ mod platform {
                 has_ext_fbfetch_non_coherent: false,
                 has_ext_copy_image,
                 has_ext_blend_func_extended: true,
+                gl_version: (0, 0),
+                extensions: String::new(),
                 default_vao,
                 _guard: guard,
             })
@@ -1191,7 +1314,11 @@ mod platform {
         fn emscripten_GetProcAddress(name: *const c_char) -> *const c_void;
     }
 
-    pub fn create_context(api: GraphicsApi, _allow_software: bool) -> Result<GlContext, (String, String)> {
+    pub fn create_context(
+        api: GraphicsApi,
+        _allow_software: bool,
+        _es_minor: i32,
+    ) -> Result<GlContext, (String, String)> {
         if api != GraphicsApi::Gles2 {
             return Err((
                 format!("{} is not available in WebGL 1 browser mode", api.label()),
@@ -1231,6 +1358,8 @@ mod platform {
             has_ext_fbfetch_non_coherent: false,
             has_ext_copy_image: false,
             has_ext_blend_func_extended: false,
+            gl_version: (0, 0),
+            extensions: String::new(),
             default_vao: 0,
             _guard: (),
         })

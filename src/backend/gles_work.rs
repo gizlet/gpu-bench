@@ -16,6 +16,9 @@ use crate::score::{BenchTest, FullTestId, TestId};
 use std::ffi::c_void;
 use std::time::Instant;
 
+#[path = "gles_g12.rs"]
+mod g12;
+
 const BATCH_TARGET: f64 = 0.1;
 const MAX_BATCH: u32 = 20_000;
 const RING_LEN: usize = 4;
@@ -377,7 +380,14 @@ pub fn run_single(
 ) -> (Option<ApiInfo>, TestResult) {
     (cb.on_stage)(WorkerStage::Load);
     let mode_default = test.mode_for(api);
-    let ctx = match gles_ffi::create_context(api, allow_software) {
+    // GLES 3.1 compute needs an ES 3.1 context; every other test keeps the
+    // original context request (create_context_es31 falls back to 3.0).
+    let ctx_res = if matches!(test, BenchTest::Full(FullTestId::ComputeSsbo)) {
+        gles_ffi::create_context_es31(api, allow_software)
+    } else {
+        gles_ffi::create_context(api, allow_software)
+    };
+    let ctx = match ctx_res {
         Ok(c) => c,
         Err((en, _)) => {
             return (None, fail_result(test, mode_default, "api_error", "Load", en, None));
@@ -394,7 +404,9 @@ pub fn run_single(
         Ok(w) => w,
         Err(e) => {
             ring.destroy(&ctx.gl);
-            return (Some(info), fail_result(test, mode_default, "shader_error", "Load", e, None));
+            let kind =
+                if e.starts_with(crate::cpu_ref_g12::CAP_PREFIX) { "capability_missing" } else { "shader_error" };
+            return (Some(info), fail_result(test, mode_default, kind, "Load", e, None));
         }
     };
     let mode = work.mode();
@@ -705,6 +717,13 @@ fn create_workload(ctx: &GlContext, test: BenchTest) -> Result<Box<dyn GlesWorkl
         BenchTest::Full(FullTestId::FboMultipassChain) => Ok(Box::new(G11MultipassChain::new(ctx)?)),
         BenchTest::Full(FullTestId::StreamDynamicDraw) => Ok(Box::new(G11StreamDynamicDraw::new(ctx)?)),
         BenchTest::Full(FullTestId::ShaderUbershader) => Ok(Box::new(G11Ubershader::new(ctx)?)),
+        BenchTest::Full(
+            id @ (FullTestId::ShaderRegPressure
+            | FullTestId::FboMsaaResolve
+            | FullTestId::TexCompressed
+            | FullTestId::Tex3dArrayCube
+            | FullTestId::ComputeSsbo),
+        ) => g12::create(ctx, id),
     }
 }
 

@@ -19,6 +19,9 @@ use crate::score::{BenchTest, FullTestId, TestId};
 use std::ffi::c_void;
 use std::time::Instant;
 
+#[path = "vulkan_g12.rs"]
+mod g12;
+
 const BATCH_TARGET: f64 = 0.1;
 const MAX_BATCH: u32 = 20_000;
 const RING_LEN: usize = 4;
@@ -1540,7 +1543,9 @@ pub fn run_single(
         Ok(w) => w,
         Err(e) => {
             eng.destroy(&ctx);
-            return (Some(info), fail_result(test, mode, "shader_error", "Load", e, None));
+            let kind =
+                if e.starts_with(crate::cpu_ref_g12::CAP_PREFIX) { "capability_missing" } else { "shader_error" };
+            return (Some(info), fail_result(test, mode, kind, "Load", e, None));
         }
     };
     let skip_pass_fault = injected_fault().as_deref() == Some("skip_pass");
@@ -1899,6 +1904,13 @@ fn create_vk_workload(ctx: &VkContext, eng: &mut VkEngine, test: BenchTest) -> R
         BenchTest::Full(FullTestId::FboMultipassChain) => Ok(Box::new(VkG11Multipass::new(ctx, eng)?)),
         BenchTest::Full(FullTestId::StreamDynamicDraw) => Ok(Box::new(VkG11StreamDraw::new(ctx, eng)?)),
         BenchTest::Full(FullTestId::ShaderUbershader) => Ok(Box::new(VkG11Ubershader::new(ctx, eng)?)),
+        BenchTest::Full(
+            id @ (FullTestId::ShaderRegPressure
+            | FullTestId::FboMsaaResolve
+            | FullTestId::TexCompressed
+            | FullTestId::Tex3dArrayCube
+            | FullTestId::ComputeSsbo),
+        ) => g12::create(ctx, eng, id),
     }
 }
 

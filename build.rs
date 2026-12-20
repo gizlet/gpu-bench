@@ -34,7 +34,7 @@ fn main() {
     let mut entries: Vec<PathBuf> = fs::read_dir(shader_dir)
         .expect("read shaders/vk")
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("vert" | "frag")))
+        .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("vert" | "frag" | "comp")))
         .collect();
     entries.sort();
 
@@ -63,13 +63,14 @@ fn main() {
         let stage = match ext {
             "vert" => naga::ShaderStage::Vertex,
             "frag" => naga::ShaderStage::Fragment,
+            "comp" => naga::ShaderStage::Compute,
             _ => unreachable!(),
         };
         let mut frontend = naga::front::glsl::Frontend::default();
         let mut module = frontend
             .parse(&naga::front::glsl::Options::from(stage), &src)
             .unwrap_or_else(|e| panic!("GLSL parse failed in {}: {e:?}", path.display()));
-        if src.contains("// @subpass_input") {
+        if src.contains("// @subpass_input") || src.contains("// @compact") {
             naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
         }
         let mut validator =

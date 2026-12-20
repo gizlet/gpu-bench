@@ -1,12 +1,14 @@
-//! Basic (6) and Full (11 groups, 27 tests) test definitions, per-API
+//! Basic (6) and Full (12 groups, 32 tests) test definitions, per-API
 //! applicability matrices, reference values and weighted geometric scoring.
 
 use crate::api::{GraphicsApi, Suite, TestMode};
 
 /// Changes whenever any workload's geometry, pass count or anti-cheat chain changes.
-pub const BENCH_VERSION: u32 = 3;
+pub const BENCH_VERSION: u32 = 4;
 /// Names the reference values in effect (calibrated/targeted at R36S V30 Mali-G31).
-pub const REFERENCE: &str = "r36s-v30-v3";
+pub const REFERENCE: &str = "r36s-v30-v4";
+/// G1–G11 keep their v3 relative balance; G12 takes the remaining 12 % of the Full composite.
+const PRIOR_SCALE: f64 = 0.88;
 /// Every scored test renders into a 4-FBO ring of this off-screen size.
 pub const OFFSCREEN: (i32, i32) = (640, 480);
 
@@ -21,7 +23,7 @@ pub enum TestId {
     Scene,
 }
 
-/// Full suite: the eleven instruction, extension & frame-graph coverage groups.
+/// Full suite: the twelve instruction, extension, frame-graph & hardware-feature coverage groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FullGroup {
     G1Fp32Math,
@@ -35,6 +37,7 @@ pub enum FullGroup {
     G9GeomInstancing,
     G10ExtAccel,
     G11EngineFramegraph,
+    G12HwFeatures,
 }
 
 pub struct GroupSpec {
@@ -45,54 +48,95 @@ pub struct GroupSpec {
     pub en: &'static str,
 }
 
-const GROUP_SPECS: [GroupSpec; 11] = [
-    GroupSpec { id: "G1_fp32_math", code: "G1", weight: 0.09, zh: "FP32 数学与超越函数", en: "FP32 Math" },
-    GroupSpec { id: "G2_branch_loop", code: "G2", weight: 0.09, zh: "动态分支与循环", en: "Branch & Loop" },
+const GROUP_SPECS: [GroupSpec; 12] = [
     GroupSpec {
-        id: "G3_func_ternary", code: "G3", weight: 0.07, zh: "函数、三目与预处理", en: "Funcs, Ternary & PP"
-    },
-    GroupSpec { id: "G4_int_bitwise", code: "G4", weight: 0.08, zh: "整数与位运算 ALU", en: "Int & Bitwise" },
-    GroupSpec {
-        id: "G5_ubo_skinning", code: "G5", weight: 0.09, zh: "大 Uniform/UBO 与蒙皮", en: "UBO & Skinning"
+        id: "G1_fp32_math",
+        code: "G1",
+        weight: 0.09 * PRIOR_SCALE,
+        zh: "FP32 数学与超越函数",
+        en: "FP32 Math",
     },
     GroupSpec {
-        id: "G6_tex_formats", code: "G6", weight: 0.11, zh: "多采样器、格式与 Mipmap", en: "Textures & Mips"
+        id: "G2_branch_loop",
+        code: "G2",
+        weight: 0.09 * PRIOR_SCALE,
+        zh: "动态分支与循环",
+        en: "Branch & Loop",
     },
     GroupSpec {
-        id: "G7_rop_deriv", code: "G7", weight: 0.10, zh: "混合、模板、裁剪与导数", en: "ROP & Derivatives"
+        id: "G3_func_ternary",
+        code: "G3",
+        weight: 0.07 * PRIOR_SCALE,
+        zh: "函数、三目与预处理",
+        en: "Funcs, Ternary & PP",
+    },
+    GroupSpec {
+        id: "G4_int_bitwise",
+        code: "G4",
+        weight: 0.08 * PRIOR_SCALE,
+        zh: "整数与位运算 ALU",
+        en: "Int & Bitwise",
+    },
+    GroupSpec {
+        id: "G5_ubo_skinning",
+        code: "G5",
+        weight: 0.09 * PRIOR_SCALE,
+        zh: "大 Uniform/UBO 与蒙皮",
+        en: "UBO & Skinning",
+    },
+    GroupSpec {
+        id: "G6_tex_formats",
+        code: "G6",
+        weight: 0.11 * PRIOR_SCALE,
+        zh: "多采样器、格式与 Mipmap",
+        en: "Textures & Mips",
+    },
+    GroupSpec {
+        id: "G7_rop_deriv",
+        code: "G7",
+        weight: 0.10 * PRIOR_SCALE,
+        zh: "混合、模板、裁剪与导数",
+        en: "ROP & Derivatives",
     },
     GroupSpec {
         id: "G8_fbo_mrt",
         code: "G8",
-        weight: 0.09,
+        weight: 0.09 * PRIOR_SCALE,
         zh: "多 Pass FBO、MRT 与 Keep-Load",
         en: "FBO/MRT/KeepLoad",
     },
     GroupSpec {
         id: "G9_geom_instancing",
         code: "G9",
-        weight: 0.06,
+        weight: 0.06 * PRIOR_SCALE,
         zh: "实例化与索引几何管线",
         en: "Instancing & Geom",
     },
     GroupSpec {
         id: "G10_ext_accel",
         code: "G10",
-        weight: 0.11,
+        weight: 0.11 * PRIOR_SCALE,
         zh: "扩展加速与真实回退",
         en: "Extensions & Fallbacks",
     },
     GroupSpec {
         id: "G11_engine_framegraph",
         code: "G11",
-        weight: 0.11,
+        weight: 0.11 * PRIOR_SCALE,
         zh: "真实引擎帧图与流式管线",
         en: "Frame-Graph & Streaming",
+    },
+    GroupSpec {
+        id: "G12_hw_features",
+        code: "G12",
+        weight: 0.12,
+        zh: "寄存器压力、MSAA、压缩/3D 纹理与计算",
+        en: "RegPressure, MSAA, Tex & Compute",
     },
 ];
 
 impl FullGroup {
-    pub const ALL: [FullGroup; 11] = [
+    pub const ALL: [FullGroup; 12] = [
         FullGroup::G1Fp32Math,
         FullGroup::G2BranchLoop,
         FullGroup::G3FuncTernary,
@@ -104,6 +148,7 @@ impl FullGroup {
         FullGroup::G9GeomInstancing,
         FullGroup::G10ExtAccel,
         FullGroup::G11EngineFramegraph,
+        FullGroup::G12HwFeatures,
     ];
 
     pub fn spec(self) -> &'static GroupSpec {
@@ -111,7 +156,7 @@ impl FullGroup {
     }
 }
 
-/// Full suite: all 27 deterministic coverage + throughput tests.
+/// Full suite: all 32 deterministic coverage + throughput tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FullTestId {
     AluFp32Trans,
@@ -141,9 +186,14 @@ pub enum FullTestId {
     FboMultipassChain,
     StreamDynamicDraw,
     ShaderUbershader,
+    ShaderRegPressure,
+    FboMsaaResolve,
+    TexCompressed,
+    Tex3dArrayCube,
+    ComputeSsbo,
 }
 
-/// Any benchmark test across Basic (6) and Full (27).
+/// Any benchmark test across Basic (6) and Full (32).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BenchTest {
     Basic(TestId),
@@ -251,7 +301,7 @@ const SPECS: [Spec; 6] = [
     },
 ];
 
-const FULL_SPECS: [FullSpec; 27] = [
+const FULL_SPECS: [FullSpec; 32] = [
     FullSpec {
         key: "alu_fp32_trans",
         group: FullGroup::G1Fp32Math,
@@ -715,6 +765,91 @@ const FULL_SPECS: [FullSpec; 27] = [
         en_about:
             "16 tiles (6,144 tris) cycling 4 feature masks: 4-bone skinning, 3 lights, spec/Fresnel, fog & 3x3 grade",
     },
+    FullSpec {
+        key: "shader_reg_pressure",
+        group: FullGroup::G12HwFeatures,
+        unit: "MPix/s",
+        reference: 4.0,
+        tolerance: 4,
+        es2_tolerance: 6,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "超高寄存器压力",
+        en: "Register Pressure",
+        zh_about: "80 个独立浮点值同时存活 × 6 轮非线性置换混合，逼出寄存器溢出与调度瓶颈",
+        en_about: "80 independent live floats x 6 non-linear permuted rounds: register spill & scheduling",
+    },
+    FullSpec {
+        key: "fbo_msaa_resolve",
+        group: FullGroup::G12HwFeatures,
+        unit: "MPix/s",
+        reference: 45.0,
+        tolerance: 3,
+        es2_tolerance: 3,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需要 GLES 3.0 多重采样渲染缓冲",
+        es2_note_en: "needs GLES 3.0 multisample renderbuffers",
+        zh: "4x MSAA 深度混合与解析",
+        en: "4x MSAA Resolve",
+        zh_about: "4x 多重采样颜色+深度：不透明深度测试与半透明混合，半像素边缘校验真实解析（Blit / Resolve 附件）",
+        en_about: "4x MSAA color+depth, depth-tested opaque + blended layers, half-pixel edges verify real resolve",
+    },
+    FullSpec {
+        key: "tex_compressed",
+        group: FullGroup::G12HwFeatures,
+        unit: "MTexels/s",
+        reference: 160.0,
+        tolerance: 3,
+        es2_tolerance: 3,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需要 GLES 3.0 ETC2 与 ASTC LDR",
+        es2_note_en: "needs GLES 3.0 ETC2 + ASTC LDR",
+        zh: "ETC2 / ASTC 压缩纹理",
+        en: "ETC2 & ASTC Textures",
+        zh_about: "硬件解码 ETC2 RGB8（平面+差分块）与 ASTC 4×4 LDR，每像素 8 次采样；无软件解码回退",
+        en_about: "Hardware ETC2 RGB8 (planar + differential) and ASTC 4x4 LDR, 8 taps/pixel, no software decode",
+    },
+    FullSpec {
+        key: "tex_3d_array_cube",
+        group: FullGroup::G12HwFeatures,
+        unit: "MTexels/s",
+        reference: 90.0,
+        tolerance: 3,
+        es2_tolerance: 3,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需要 GLES 3.0 3D/数组/阴影纹理",
+        es2_note_en: "needs GLES 3.0 3D/array/shadow textures",
+        zh: "3D/数组/立方体与阴影 PCF",
+        en: "3D, Array, Cube & PCF",
+        zh_about: "3D 三线性、2D 数组、立方体贴图与每 Pass 重绘深度图 3×3 比较采样 PCF",
+        en_about: "3D trilinear, 2D array, cubemap and per-pass shadow map with 3x3 compare-sampler PCF",
+    },
+    FullSpec {
+        key: "compute_ssbo",
+        group: FullGroup::G12HwFeatures,
+        unit: "MPix/s",
+        reference: 25.0,
+        tolerance: 3,
+        es2_tolerance: 3,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需要 GLES 3.1 计算着色器",
+        es2_note_en: "needs GLES 3.1 compute shaders",
+        zh: "计算着色器与 SSBO",
+        en: "Compute & SSBO",
+        zh_about: "两级计算着色器：SSBO 写入 → 屏障 → 跨工作组/共享内存读取 → 图像存储 → 片元读取（需 GLES 3.1）",
+        en_about: "2-stage compute: SSBO write, barrier, cross-group + shared-memory gather, image store (GLES 3.1)",
+    },
 ];
 
 impl TestId {
@@ -734,7 +869,7 @@ impl TestId {
 }
 
 impl FullTestId {
-    pub const ALL: [FullTestId; 27] = [
+    pub const ALL: [FullTestId; 32] = [
         FullTestId::AluFp32Trans,
         FullTestId::AluFp32Special,
         FullTestId::CfBranchDiv,
@@ -762,6 +897,11 @@ impl FullTestId {
         FullTestId::FboMultipassChain,
         FullTestId::StreamDynamicDraw,
         FullTestId::ShaderUbershader,
+        FullTestId::ShaderRegPressure,
+        FullTestId::FboMsaaResolve,
+        FullTestId::TexCompressed,
+        FullTestId::Tex3dArrayCube,
+        FullTestId::ComputeSsbo,
     ];
 
     pub fn spec(self) -> &'static FullSpec {
@@ -1044,15 +1184,15 @@ mod tests {
 
     #[test]
     fn full_applicability_matches_spec() {
-        assert_eq!(FullGroup::ALL.len(), 11);
-        assert_eq!(FullTestId::ALL.len(), 27);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 27);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 26);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 22);
+        assert_eq!(FullGroup::ALL.len(), 12);
+        assert_eq!(FullTestId::ALL.len(), 32);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 32);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 31);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 23);
         let es2_core = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Core).count();
         let es2_red = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Reduced).count();
         let es2_na = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Na).count();
-        assert_eq!((es2_core, es2_red, es2_na), (14, 8, 5));
+        assert_eq!((es2_core, es2_red, es2_na), (15, 8, 9));
         assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Gles2), TestMode::Core);
         assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Gles3), TestMode::Core);
         assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Vulkan), TestMode::Na);
