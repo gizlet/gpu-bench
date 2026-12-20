@@ -364,6 +364,7 @@ const TEX3D_FS: &str = "
 precision highp sampler3D;
 precision highp sampler2DShadow;
 precision highp samplerCube;
+precision highp sampler2DArray;
 VARY vec2 vUv;
 uniform sampler3D u3d;
 uniform sampler2DArray uArr;
