@@ -1163,7 +1163,7 @@ fn summary(r: &result::BenchResult) -> String {
                     score::format_value(t.value),
                     bt.unit(),
                     score::score_test(bt, t.value),
-                    t.mode.label()
+                    t.route_label()
                 );
             }
             TestStatus::Unsupported => {

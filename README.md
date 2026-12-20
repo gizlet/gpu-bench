@@ -64,6 +64,8 @@ Every timed test renders into a **4-FBO ring** (`640×480` off-screen) with an i
 | | | `stream_dynamic_draw` | CORE | CORE | CORE | MTris/s | Per-pass 28B compact dynamic VBO streaming (`SNORM8` normals) across 32 indexed draws with 4-texture & uniform churn |
 | | | `shader_ubershader` | REDUCED | CORE | CORE | MPix/s | High-register-pressure ubershader (16 tiles / 6,144 tris) cycling 4 runtime feature bitmasks (4-bone skinning, 3 lights, dual-lobe spec/Fresnel, exp fog, 3×3 grade) |
 
+G10 records the actual `render_path` in the result JSON after pipeline creation. The handheld and CLI show `REDUCED` for ping-pong rendering, blits, textured quads and two-draw blending. These paths still run the GPU workload and verify its pixels. Their scores describe that route and do not certify the corresponding extension. Comparisons show `PATH DIFF` when the routes differ or only one file records a route. A GL error left by a measured batch fails verification even if the clean probe succeeds.
+
 Each applicable test runs in its own isolated `--worker` child process with a watchdog timeout (`15s` default for Full, `seconds + 15s` for Basic, `SIGKILL` process group on timeout) and classifies outcomes into `PASS`, `FAIL`, `CRASH`, `TIMEOUT`, or `UNSUPPORTED`.
 
 - Official `composite` is computed only when 100% of applicable tests `PASS`.

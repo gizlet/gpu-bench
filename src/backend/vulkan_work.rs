@@ -14,7 +14,7 @@ use crate::backend::{
     build_pass_or_fail_result, downsample_rgba_to_rgb24_topdown, fail_result, injected_fault, RunCallbacks, WorkerStage,
 };
 use crate::cpu_ref::{self, Probe, H, W};
-use crate::result::TestResult;
+use crate::result::{RenderPath, TestResult};
 use crate::score::{BenchTest, FullTestId, TestId};
 use std::ffi::c_void;
 use std::time::Instant;
@@ -1499,6 +1499,9 @@ impl VkEngine {
 // ============================================================================
 
 trait VkWorkload {
+    fn render_path(&self) -> Option<RenderPath> {
+        None
+    }
     fn per_pass(&self) -> f64;
     /// Maximum number of passes safely fitting in one UBO/dyn-VB command buffer submission.
     fn max_chunk(&self) -> u32 {
@@ -1542,6 +1545,7 @@ pub fn run_single(
     };
     let skip_pass_fault = injected_fault().as_deref() == Some("skip_pass");
 
+    let path = work.render_path();
     // Warm-up
     (cb.on_stage)(WorkerStage::Warmup);
     let warm_start = Instant::now();
@@ -1556,7 +1560,7 @@ pub fn run_single(
             Err(e) => {
                 work.destroy(&ctx);
                 eng.destroy(&ctx);
-                return (Some(info), fail_result(test, mode, "api_error", "Warmup", e, None));
+                return (Some(info), fail_result(test, mode, "api_error", "Warmup", e, None).with_path(path));
             }
         };
         if last_preview.elapsed().as_millis() >= 250 {
@@ -1589,7 +1593,7 @@ pub fn run_single(
             Err(e) => {
                 work.destroy(&ctx);
                 eng.destroy(&ctx);
-                return (Some(info), fail_result(test, mode, "api_error", "Measure", e, None));
+                return (Some(info), fail_result(test, mode, "api_error", "Measure", e, None).with_path(path));
             }
         };
         batch_stamps.push(stamp);
@@ -1657,7 +1661,7 @@ pub fn run_single(
         Err(e) => {
             work.destroy(&ctx);
             eng.destroy(&ctx);
-            return (Some(info), fail_result(test, mode, "api_error", "Probe", e, None));
+            return (Some(info), fail_result(test, mode, "api_error", "Probe", e, None).with_path(path));
         }
     };
     let probes = work.probes();
@@ -1671,7 +1675,7 @@ pub fn run_single(
     work.destroy(&ctx);
     eng.destroy(&ctx);
     (cb.on_stage)(WorkerStage::Done);
-    (Some(info), build_pass_or_fail_result(test, mode, per_pass, passes, timed, &batch_ms, check))
+    (Some(info), build_pass_or_fail_result(test, mode, per_pass, passes, timed, &batch_ms, check).with_path(path))
 }
 
 fn run_vk_batch(
@@ -5527,6 +5531,12 @@ impl VkG10Fbfetch {
 }
 
 impl VkWorkload for VkG10Fbfetch {
+    fn render_path(&self) -> Option<RenderPath> {
+        Some(match &self.inner {
+            VkFbfetchImpl::Subpass(_) => RenderPath::InputAttachment,
+            VkFbfetchImpl::Fallback(_) => RenderPath::PingPong,
+        })
+    }
     fn per_pass(&self) -> f64 {
         (W * H) as f64 / 1e6
     }
@@ -5886,6 +5896,9 @@ impl VkG10CopySubrect {
 }
 
 impl VkWorkload for VkG10CopySubrect {
+    fn render_path(&self) -> Option<RenderPath> {
+        Some(RenderPath::CopyImage)
+    }
     fn per_pass(&self) -> f64 {
         cpu_ref::g10_copy_total_pixels() / 1e6
     }
@@ -6255,6 +6268,9 @@ impl VkG10BlendExtended {
 }
 
 impl VkWorkload for VkG10BlendExtended {
+    fn render_path(&self) -> Option<RenderPath> {
+        Some(if self.q3_dual_pipe.is_some() { RenderPath::DualSource } else { RenderPath::TwoDraws })
+    }
     fn per_pass(&self) -> f64 {
         cpu_ref::BLEND_EXT_LAYERS as f64 * (W * H) as f64 / 1e6
     }

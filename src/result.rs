@@ -124,6 +124,42 @@ pub struct Diagnostic {
     pub stderr_tail: Vec<String>,
 }
 
+/// Executed route, chosen after extension lookup and pipeline creation.
+/// An equivalent multi-draw result does not prove single-draw support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderPath {
+    FramebufferFetch,
+    NonCoherentFetch,
+    InputAttachment,
+    PingPong,
+    CopyImage,
+    Blit,
+    TexturedQuad,
+    DualSource,
+    TwoDraws,
+}
+
+impl RenderPath {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FramebufferFetch => "FB fetch",
+            Self::NonCoherentFetch => "FB fetch + barrier",
+            Self::InputAttachment => "Subpass",
+            Self::PingPong => "Ping-pong",
+            Self::CopyImage => "CopyImage",
+            Self::Blit => "Blit",
+            Self::TexturedQuad => "Quad",
+            Self::DualSource => "Dual source",
+            Self::TwoDraws => "Two draws",
+        }
+    }
+
+    pub fn fallback(self) -> bool {
+        matches!(self, Self::PingPong | Self::Blit | Self::TexturedQuad | Self::TwoDraws)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TestResult {
     #[serde(default)]
@@ -132,6 +168,8 @@ pub struct TestResult {
     pub status: TestStatus,
     #[serde(default)]
     pub mode: TestMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render_path: Option<RenderPath>,
     pub value: f64,
     pub unit: String,
     pub score: f64,
@@ -151,6 +189,21 @@ pub struct TestResult {
 }
 
 impl TestResult {
+    pub fn with_path(mut self, path: Option<RenderPath>) -> Self {
+        self.render_path = path;
+        if path.is_some_and(RenderPath::fallback) {
+            self.mode = TestMode::Reduced;
+        }
+        self
+    }
+
+    pub fn route_label(&self) -> String {
+        match self.render_path {
+            Some(path) => format!("{} · {}", self.mode.label(), path.label()),
+            None => self.mode.label().into(),
+        }
+    }
+
     /// Short one-line failure/crash summary for UI detail cards and compare rows.
     pub fn short_diagnostic(&self) -> Option<String> {
         if self.status == TestStatus::Pass {
@@ -567,6 +620,14 @@ impl BenchResult {
         format!("{kind}-{}-{}-{date}-{time}.json", self.api.key(), if slug.is_empty() { "device" } else { &slug })
     }
 
+    pub fn different_paths(&self, other: &Self) -> bool {
+        self.tests.iter().any(|(key, a)| {
+            other.tests.get(key).is_some_and(|b| {
+                a.status == TestStatus::Pass && b.status == TestStatus::Pass && a.render_path != b.render_path
+            })
+        })
+    }
+
     /// Software, API, suite, driver or version differences between two results.
     pub fn caveats(&self, other: &BenchResult) -> Vec<&'static str> {
         let mut out = Vec::new();
@@ -638,6 +699,7 @@ pub fn compare_test_delta(ta: Option<&TestResult>, tb: Option<&TestResult>) -> S
     };
     match (ta, tb) {
         (Some(a), Some(b)) => match (a.status, b.status) {
+            (TestStatus::Pass, TestStatus::Pass) if a.render_path != b.render_path => "PATH DIFF".into(),
             (TestStatus::Pass, TestStatus::Pass) => score::percent(a.value, b.value),
             (TestStatus::Pass, TestStatus::Fail | TestStatus::Crash | TestStatus::Timeout) => {
                 format!("{}→PASS", short(b.status))
@@ -699,7 +761,9 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
         cov_diff
     );
     let (ca, cb) = (a.composite_now(), b.composite_now());
+    let different_paths = a.different_paths(b);
     let cdiff = match (ca, cb) {
+        (Some(_), Some(_)) if different_paths => "PATH DIFF".into(),
         (Some(x), Some(y)) => score::percent(x, y),
         _ => "—".into(),
     };
@@ -707,6 +771,7 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
     if is_full {
         let (pa, pb) = (a.partial_composite_now().or(ca), b.partial_composite_now().or(cb));
         let pdiff = match (pa, pb) {
+            (Some(_), Some(_)) if different_paths => "PATH DIFF".into(),
             (Some(x), Some(y)) => score::percent(x, y),
             _ => "—".into(),
         };
@@ -748,6 +813,10 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
         }
         let delta = compare_test_delta(ta, tb);
         let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", bt.key(), cell(bt, ta), cell(bt, tb), delta);
+        if ta.and_then(|t| t.render_path).is_some() || tb.and_then(|t| t.render_path).is_some() {
+            let route = |test: Option<&TestResult>| test.and_then(|t| t.render_path).map_or("—", RenderPath::label);
+            let _ = writeln!(out, "{:<22} {:>18} {:>18}", "  render path", route(ta), route(tb));
+        }
         if let BenchTest::Basic(TestId::Scene) = bt {
             if let (Some(na), Some(nb)) = (ta.and_then(|t| t.native.as_ref()), tb.and_then(|t| t.native.as_ref())) {
                 let _ = writeln!(
@@ -913,6 +982,32 @@ mod tests {
         }
         r.finish();
         r
+    }
+
+    #[test]
+    fn effective_routes_survive_json_and_prevent_misleading_extension_deltas() {
+        let mut a = sample_full(1.0, GraphicsApi::Vulkan, "first");
+        let mut b = a.clone();
+        let key = FullTestId::RopBlendExtended.key();
+        let old = a.tests[key].clone();
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("render_path"));
+        let legacy: TestResult = serde_json::from_str(&json).unwrap();
+        let native = old.clone().with_path(Some(RenderPath::DualSource));
+        assert_eq!(compare_test_delta(Some(&native), Some(&legacy)), "PATH DIFF");
+        assert_ne!(compare_test_delta(Some(&native), Some(&native)), "PATH DIFF");
+        let fallback = old.clone().with_path(Some(RenderPath::TwoDraws));
+        assert_eq!(fallback.value, old.value);
+        assert_eq!(fallback.mode, TestMode::Reduced);
+        assert_eq!(native.mode, TestMode::Core);
+        a.tests.insert(key.into(), native);
+        b.tests.insert(key.into(), fallback);
+        let b: BenchResult = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert!(a.different_paths(&b));
+        let text = compare_table(&a, &b);
+        for label in ["PATH DIFF", "Dual source", "Two draws"] {
+            assert!(text.contains(label));
+        }
     }
 
     #[test]

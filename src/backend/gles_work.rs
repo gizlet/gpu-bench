@@ -11,7 +11,7 @@ use crate::backend::{
     build_pass_or_fail_result, downsample_rgba_to_rgb24_topdown, fail_result, injected_fault, RunCallbacks, WorkerStage,
 };
 use crate::cpu_ref::{self, Probe, H, W};
-use crate::result::TestResult;
+use crate::result::{RenderPath, TestResult};
 use crate::score::{BenchTest, FullTestId, TestId};
 use std::ffi::c_void;
 use std::time::Instant;
@@ -352,6 +352,9 @@ fn drain_gl_errors(gl: &GlFns) -> Option<GLenum> {
 // ============================================================================
 
 trait GlesWorkload {
+    fn render_path(&self) -> Option<RenderPath> {
+        None
+    }
     fn mode(&self) -> TestMode {
         TestMode::Core
     }
@@ -398,6 +401,7 @@ pub fn run_single(
     let fault = injected_fault();
     let skip_pass_fault = fault.as_deref() == Some("skip_pass");
 
+    let path = work.render_path();
     // Warm-up
     (cb.on_stage)(WorkerStage::Warmup);
     let warm_start = Instant::now();
@@ -458,35 +462,37 @@ pub fn run_single(
     let probe_slot = (last_slot + 1) % RING_LEN;
     ring.bind_slot(&ctx.gl, probe_slot);
     reset_state(&ctx.gl);
-    let _ = drain_gl_errors(&ctx.gl);
+    let measured_error = drain_gl_errors(&ctx.gl);
     let probes = work.probe(&ctx, ring.fbos[probe_slot]);
     unsafe { (ctx.gl.finish)() };
-    let gl_err = drain_gl_errors(&ctx.gl);
     let check = cpu_ref::evaluate_probes(&probes, chain_ok, |x, y| ring.read_pixel(&ctx.gl, probe_slot, x, y));
 
     // Send final preview of the verification frame
     let final_prev = ring.read_preview(&ctx.gl, probe_slot);
     (cb.on_preview)(&final_prev);
 
+    let gl_err = drain_gl_errors(&ctx.gl);
     let per_pass = work.per_pass();
     work.destroy(&ctx.gl);
     ring.destroy(&ctx.gl);
 
     (cb.on_stage)(WorkerStage::Done);
-    if let Some(err) = gl_err {
+    if let Some(err) = measured_error.or(gl_err) {
+        let stage = if measured_error.is_some() { "Measure" } else { "Probe" };
         return (
             Some(info),
             fail_result(
                 test,
                 mode,
                 "api_error",
-                "Probe",
-                format!("OpenGL error 0x{err:x} reported during probe"),
+                stage,
+                format!("OpenGL error 0x{err:x} reported during {stage}"),
                 Some(check),
-            ),
+            )
+            .with_path(path),
         );
     }
-    (Some(info), build_pass_or_fail_result(test, mode, per_pass, passes, timed, &batch_ms, check))
+    (Some(info), build_pass_or_fail_result(test, mode, per_pass, passes, timed, &batch_ms, check).with_path(path))
 }
 
 fn run_batch(
@@ -3866,6 +3872,15 @@ impl G10FbfetchBlend {
 }
 
 impl GlesWorkload for G10FbfetchBlend {
+    fn render_path(&self) -> Option<RenderPath> {
+        Some(if self.fbfetch_prog == 0 {
+            RenderPath::PingPong
+        } else if self.non_coherent {
+            RenderPath::NonCoherentFetch
+        } else {
+            RenderPath::FramebufferFetch
+        })
+    }
     fn per_pass(&self) -> f64 {
         (W * H) as f64 / 1e6
     }
@@ -4099,6 +4114,15 @@ impl G10CopySubrect {
 }
 
 impl GlesWorkload for G10CopySubrect {
+    fn render_path(&self) -> Option<RenderPath> {
+        Some(if self.use_copy_image {
+            RenderPath::CopyImage
+        } else if self.use_blit {
+            RenderPath::Blit
+        } else {
+            RenderPath::TexturedQuad
+        })
+    }
     fn per_pass(&self) -> f64 {
         cpu_ref::g10_copy_total_pixels() / 1e6
     }
@@ -4241,6 +4265,9 @@ impl G10BlendExtended {
 }
 
 impl GlesWorkload for G10BlendExtended {
+    fn render_path(&self) -> Option<RenderPath> {
+        Some(if self.dual_prog != 0 { RenderPath::DualSource } else { RenderPath::TwoDraws })
+    }
     fn per_pass(&self) -> f64 {
         cpu_ref::BLEND_EXT_LAYERS as f64 * (W * H) as f64 / 1e6
     }
@@ -4995,23 +5022,24 @@ impl WebGlesStepper {
                 let probe_slot = (self.last_slot + 1) % RING_LEN;
                 self.ring.bind_slot(&self.ctx.gl, probe_slot);
                 reset_state(&self.ctx.gl);
-                let _ = drain_gl_errors(&self.ctx.gl);
+                let measured_error = drain_gl_errors(&self.ctx.gl);
                 let probes = self.work.probe(&self.ctx, self.ring.fbos[probe_slot]);
                 let _ = self.ring.read_pixel(&self.ctx.gl, probe_slot, 0, 0);
-                let gl_err = drain_gl_errors(&self.ctx.gl);
                 let check = cpu_ref::evaluate_probes(&probes, chain_ok, |x, y| {
                     self.ring.read_pixel(&self.ctx.gl, probe_slot, x, y)
                 });
                 self.last_slot = probe_slot;
                 self.seq += 1;
                 self.stage = WorkerStage::Done;
-                let res = if let Some(err) = gl_err {
+                let gl_err = drain_gl_errors(&self.ctx.gl);
+                let res = if let Some(err) = measured_error.or(gl_err) {
+                    let stage = if measured_error.is_some() { "Measure" } else { "Probe" };
                     fail_result(
                         self.test,
                         self.mode,
                         "api_error",
-                        "Probe",
-                        format!("OpenGL error 0x{err:x} reported during probe"),
+                        stage,
+                        format!("OpenGL error 0x{err:x} reported during {stage}"),
                         Some(check),
                     )
                 } else {
@@ -5025,7 +5053,7 @@ impl WebGlesStepper {
                         check,
                     )
                 };
-                Some(res)
+                Some(res.with_path(self.work.render_path()))
             }
             WorkerStage::Load | WorkerStage::Done => None,
         };

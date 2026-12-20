@@ -276,6 +276,7 @@ pub fn build_pass_or_fail_result(
         check: Some(check),
         diagnostic,
         native: None,
+        render_path: None,
     }
 }
 

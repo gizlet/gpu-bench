@@ -660,7 +660,7 @@ fn pick(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         let t = tests[idx];
         let y = list_top + vi as f32 * (rh + gap);
         let focus = app.pick == idx;
-        let mode = t.mode_for(app.api);
+        let mode = latest.and_then(|r| r.test_any(t)).map_or_else(|| t.mode_for(app.api), |r| r.mode);
         let ok = app.active_api().available && mode.is_applicable();
         if focus {
             focus_card(p, M, y, w - 2.0 * M, rh, if ok { LIME } else { CORAL });
@@ -1251,7 +1251,8 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
 
             let sub = match t {
                 Some(tr) if tr.status == TestStatus::Pass => {
-                    format!("{:.0} · {}", score::score_full(id, tr.value), test_value_text(bt, tr.value))
+                    let suffix = tr.render_path.map(|_| format!(" · {}", tr.route_label())).unwrap_or_default();
+                    format!("{:.0} · {}{}", score::score_full(id, tr.value), test_value_text(bt, tr.value), suffix)
                 }
                 Some(tr) => tr.short_diagnostic().unwrap_or_else(|| tr.status.as_str().into()),
                 None => "—".into(),
@@ -1672,6 +1673,7 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             b.composite_now().or_else(|| b.partial_composite_now()),
         );
         let pdiff = match (pa, pb) {
+            (Some(_), Some(_)) if a.different_paths(b) => "PATH DIFF".into(),
             (Some(x), Some(y)) => score::percent(x, y),
             _ => "—".into(),
         };
@@ -1713,7 +1715,11 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             let (pb_n, pb_a, pb_m) = stats(b);
             let sa = if pa_a == 0 { "N/A".into() } else { format!("{pa_n}/{pa_a}") };
             let sb = if pb_a == 0 { "N/A".into() } else { format!("{pb_n}/{pb_a}") };
+            let paths_differ = group_tests
+                .iter()
+                .any(|&id| a.full_test(id).zip(b.full_test(id)).is_some_and(|(x, y)| x.render_path != y.render_path));
             let (delta, dc) = match (pa_m, pb_m) {
+                (Some(_), Some(_)) if paths_differ => ("PATH DIFF".into(), AMBER),
                 (Some(x), Some(y)) if pa_n == pb_n => {
                     let s = score::percent(x, y);
                     let c = if x >= y { LIME } else { CYAN };
