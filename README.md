@@ -71,6 +71,18 @@ Every timed test renders into a **4-FBO ring** (`640×480` off-screen) with an i
 
 G1–G11 group weights are the v3 weights × 0.88 so G12 takes 12%; raw per-test reference values are unchanged. ¹ `compute_ssbo` on GLES needs an OpenGL ES 3.1 context (OpenGL 4.3 on desktop); GLES 3.0-only drivers report it as `FAIL` (`capability_missing`). G12 never substitutes software or reduced paths: a missing feature (4× samples, ETC2/ASTC, sampled depth format, compute queue, …) fails the test with the exact missing capability, and the formats actually used are logged as `[g12] …` lines on the worker's stderr.
 
+G12 requirements and per-API differences (`bench_version: 4`, reference `r36s-v30-v4`; all five tests are `CORE` wherever they run, so results are directly comparable across APIs):
+
+| Test | GLES 2.0 | GLES 3.0 / 3.1 | Vulkan 1.0 | Differences between APIs |
+| --- | --- | --- | --- | --- |
+| `shader_reg_pressure` | ES 2.0 (GLSL ES 1.00) | ES 3.0 | 1.0 core | Same 80 values × 6 rounds and probes; ES2 uses tolerance 6 (mediump-safe), ES3/VK 4. GLES submits 15 scissored bands with `glFlush`; Vulkan uses one full-surface clear pass + 15 LOAD/STORE band render passes. |
+| `fbo_msaa_resolve` | N/A | ES 3.0, `GL_MAX_SAMPLES ≥ 4`, RGBA8 + DEPTH24_STENCIL8 renderbuffers | `framebufferColor/DepthSampleCounts` include 4× | GLES resolves with `glBlitFramebuffer` (+ `glInvalidateFramebuffer`); Vulkan resolves via the subpass resolve attachment (MSAA images transient, `DONT_CARE` store). |
+| `tex_compressed` | N/A | ES 3.0 (ETC2 core) + `GL_KHR_texture_compression_astc_ldr` | `textureCompressionETC2` + `textureCompressionASTC_LDR` features + sampled format support | Identical texel data and taps. |
+| `tex_3d_array_cube` | N/A | ES 3.0, `DEPTH_COMPONENT16` compare texture | sampled + depth-attachment format: `D16_UNORM` → `D24_UNORM_S8_UINT` (depth-only view) → `D32_SFLOAT` | Probe results are identical for every depth format (compare references are ≥ 0.05 from caster depths). |
+| `compute_ssbo` | N/A | **ES 3.1** (OpenGL 4.3 desktop); ES 3.0-only contexts FAIL `capability_missing` | 1.0 core compute on the graphics queue family | GLES uses `glMemoryBarrier`; Vulkan uses pipeline barriers with explicit `GENERAL` ↔ `SHADER_READ_ONLY` transitions. |
+
+The worker requests an ES 3.1 context only for `compute_ssbo` (falling back to 3.0, which then reports the missing capability); every other test keeps its ES 2.0 / 3.0 context, so `api_version`/driver labels for other tests are unchanged.
+
 G10 records the actual `render_path` in the result JSON after pipeline creation. The handheld and CLI show `REDUCED` for ping-pong rendering, blits, textured quads and two-draw blending. These paths still run the GPU workload and verify its pixels. Their scores describe that route and do not certify the corresponding extension. Comparisons show `PATH DIFF` when the routes differ or only one file records a route. A GL error left by a measured batch fails verification even if the clean probe succeeds.
 
 Each applicable test runs in its own isolated `--worker` child process with a watchdog timeout (`max(seconds + 13s, 15s)` default for Full — `max(seconds + 45s, 50s)` for `shader_reg_pressure` — `seconds + 15s` for Basic, `SIGKILL` process group on timeout) and classifies outcomes into `PASS`, `FAIL`, `CRASH`, `TIMEOUT`, or `UNSUPPORTED`.
