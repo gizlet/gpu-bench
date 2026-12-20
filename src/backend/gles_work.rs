@@ -1,6 +1,6 @@
 //! Complete GLES 2.0 / GLES 3.0 / Desktop GL 3.3 off-screen benchmark engine:
 //! 4-FBO anti-cheat ring + same-RenderPass 8×8 feedback chain + all 6 Basic
-//! and 27 Full instruction/pipeline/extension/frame-graph coverage workloads.
+//! and 32 Full instruction/pipeline/extension/frame-graph/hardware-feature workloads.
 
 #![allow(clippy::too_many_arguments)]
 

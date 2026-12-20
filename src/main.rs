@@ -1,6 +1,6 @@
 //! Gizlet GPU Bench · 显卡跑分: a deterministic multi-API (`GLES 2.0`,
 //! `GLES 3.0`, `Vulkan 1.0`) GPU benchmark and instruction-coverage suite
-//! (`Basic` 6 tests + `Full` 11 groups / 27 tests) for Gizlet OS handhelds,
+//! (`Basic` 6 tests + `Full` 12 groups / 32 tests) for Gizlet OS handhelds,
 //! Linux, macOS, Windows and the web.
 //!
 //! ```text
@@ -66,7 +66,7 @@ usage:
   gpu-bench --compare A.json B.json | --list | --version
 
 apis:   gles2 (GLES 2.0), gles3 (GLES 3.0), vulkan (Vulkan 1.0 / SPIR-V 1.0), all
-suites: basic (6 tests), full (11 groups / 27 tests)
+suites: basic (6 tests), full (12 groups / 32 tests)
 exit:   0 all applicable PASS, 1 fatal I/O error, 2 bad args / API unavailable,
         3 pixel or chain check FAIL, 4 worker CRASH or TIMEOUT";
 
