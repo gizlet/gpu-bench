@@ -62,7 +62,7 @@ pub(super) fn create(ctx: &GlContext, id: FullTestId) -> Result<Box<dyn GlesWork
     match id {
         FullTestId::ShaderRegPressure => {
             let fs = format!("{}{}", sh::fs_header(ctx.dialect), g12::regp_gles_fs_body());
-            Ok(Box::new(SimpleQuadWork::new_full_fs(
+            let inner = SimpleQuadWork::new_full_fs(
                 ctx,
                 &fs,
                 (W * H) as f64 / 1e6,
@@ -70,13 +70,62 @@ pub(super) fn create(ctx: &GlContext, id: FullTestId) -> Result<Box<dyn GlesWork
                 [0.0; 4],
                 g12::g12_regp_probes(ctx.info.api),
                 TestMode::Core,
-            )?))
+            )?;
+            eprintln!(
+                "[g12] shader_reg_pressure: {} bands x {} rows, full viewport, glFlush per band",
+                g12::regp_bands().len(),
+                g12::REGP_BAND_ROWS
+            );
+            Ok(Box::new(G12RegP { inner }))
         }
         FullTestId::FboMsaaResolve => Ok(Box::new(G12Msaa::new(ctx)?)),
         FullTestId::TexCompressed => Ok(Box::new(G12TexCompressed::new(ctx)?)),
         FullTestId::Tex3dArrayCube => Ok(Box::new(G12Tex3d::new(ctx)?)),
         FullTestId::ComputeSsbo => Ok(Box::new(G12Compute::new(ctx)?)),
         _ => Err(format!("{} is not a G12 test", id.key())),
+    }
+}
+
+// ============================================================================
+// G12.1 shader_reg_pressure (banded submission of the full 640x480 workload)
+// ============================================================================
+
+struct G12RegP {
+    inner: SimpleQuadWork,
+}
+
+impl G12RegP {
+    fn draw_banded(&self, gl: &GlFns, params: [f32; 4]) {
+        unsafe {
+            (gl.viewport)(0, 0, W, H);
+            (gl.enable)(GL_SCISSOR_TEST);
+            for (y0, rows) in g12::regp_bands() {
+                (gl.scissor)(0, y0, W, rows);
+                // Scissored clear + full-viewport quad: identical pixels to the unsplit pass
+                self.inner.draw_params(gl, params);
+                (gl.flush)();
+            }
+            (gl.disable)(GL_SCISSOR_TEST);
+        }
+    }
+}
+
+impl GlesWorkload for G12RegP {
+    fn mode(&self) -> TestMode {
+        self.inner.mode
+    }
+    fn per_pass(&self) -> f64 {
+        self.inner.per_pass
+    }
+    fn pass(&mut self, ctx: &GlContext, _target_fbo: GLuint, seq: u64) {
+        self.draw_banded(&ctx.gl, (self.inner.param_fn)(seq));
+    }
+    fn probe(&mut self, ctx: &GlContext, _target_fbo: GLuint) -> Vec<Probe> {
+        self.draw_banded(&ctx.gl, self.inner.probe_params);
+        self.inner.probes.clone()
+    }
+    fn destroy(&mut self, gl: &GlFns) {
+        self.inner.destroy(gl);
     }
 }
 

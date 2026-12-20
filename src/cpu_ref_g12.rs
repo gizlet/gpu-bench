@@ -190,6 +190,19 @@ pub fn regp_pixel(x: i32, y: i32, gw: f32) -> [u8; 3] {
     to_u8_rgb(regp_eval((x as f32 + 0.5) / W as f32, (y as f32 + 0.5) / H as f32, gw))
 }
 
+/// Rows per scissor band of the register-pressure pass. The identical full-frame
+/// workload (640x480 px, full viewport, same 80 values x 6 rounds) is split into
+/// non-overlapping full-width bands submitted as separate GPU jobs (GLES:
+/// `glFlush` per band; Vulkan: one render pass per band with LOAD/STORE) so no
+/// single fragment job exceeds kernel GPU-scheduler timeouts on slow GPUs. The
+/// per-band flush / render-pass overhead is included in the measured time.
+pub const REGP_BAND_ROWS: i32 = 32;
+
+/// `(y0, rows)` of every band, top of the framebuffer (row 0) first.
+pub fn regp_bands() -> Vec<(i32, i32)> {
+    (0..H).step_by(REGP_BAND_ROWS as usize).map(|y0| (y0, REGP_BAND_ROWS.min(H - y0))).collect()
+}
+
 pub fn regp_phase(seq: u64) -> f32 {
     (seq % 61) as f32 / 61.0
 }
@@ -1008,6 +1021,25 @@ mod tests {
         }
         std::fs::write(dir.join("etc2_ref.rgb"), e).unwrap();
         std::fs::write(dir.join("astc_ref.rgb"), a).unwrap();
+    }
+
+    #[test]
+    fn regp_bands_cover_every_row_exactly_once() {
+        let bands = regp_bands();
+        assert!(bands.len() >= 15, "{bands:?}");
+        let mut hits = vec![0u32; H as usize];
+        for &(y0, h) in &bands {
+            assert_eq!(y0 % 16, 0, "band start not 16-aligned: {y0}");
+            assert!(h > 0 && h <= REGP_BAND_ROWS);
+            for y in y0..y0 + h {
+                hits[y as usize] += 1;
+            }
+        }
+        assert!(hits.iter().all(|&c| c == 1), "rows skipped or overlapped");
+        // Every probe row is drawn by exactly one band
+        for (_, y) in regp_probe_points() {
+            assert_eq!(bands.iter().filter(|&&(y0, h)| y >= y0 && y < y0 + h).count(), 1);
+        }
     }
 
     #[test]

@@ -332,8 +332,113 @@ pub struct VkPhysicalDeviceProperties {
     pub deviceType: u32,
     pub deviceName: [c_char; 256],
     pub pipelineCacheUUID: [u8; 16],
+    /// C places `VkPhysicalDeviceLimits` (which holds `VkDeviceSize` fields) at an
+    /// 8-byte aligned offset (296); without this pad the driver writes past the struct.
+    pub _pad_limits: u32,
     pub limits: [u8; 504],
     pub sparseProperties: [u32; 5],
+    pub _pad_tail: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<VkPhysicalDeviceProperties>() == 824);
+
+impl VkPhysicalDeviceProperties {
+    /// Reads a `u32` field of `VkPhysicalDeviceLimits` at its C byte offset.
+    pub fn limit_u32(&self, offset: usize) -> u32 {
+        u32::from_ne_bytes(self.limits[offset..offset + 4].try_into().unwrap())
+    }
+}
+
+// Byte offsets inside VkPhysicalDeviceLimits (Vulkan 1.0, LP64).
+pub const VK_LIMIT_MAX_IMAGE_DIMENSION_3D: usize = 8;
+pub const VK_LIMIT_MAX_PER_STAGE_STORAGE_BUFFERS: usize = 76;
+pub const VK_LIMIT_MAX_PER_STAGE_STORAGE_IMAGES: usize = 84;
+pub const VK_LIMIT_MAX_COMPUTE_SHARED_MEMORY: usize = 216;
+pub const VK_LIMIT_MAX_COMPUTE_WG_COUNT: usize = 220;
+pub const VK_LIMIT_MAX_COMPUTE_WG_INVOCATIONS: usize = 232;
+pub const VK_LIMIT_MAX_COMPUTE_WG_SIZE: usize = 236;
+pub const VK_LIMIT_FRAMEBUFFER_COLOR_SAMPLE_COUNTS: usize = 376;
+pub const VK_LIMIT_FRAMEBUFFER_DEPTH_SAMPLE_COUNTS: usize = 380;
+
+// G12 constants (all core Vulkan 1.0)
+pub const VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO: u32 = 29;
+pub const VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER: u32 = 44;
+pub const VK_STRUCTURE_TYPE_MEMORY_BARRIER: u32 = 46;
+pub const VK_FORMAT_D16_UNORM: u32 = 124;
+pub const VK_FORMAT_D32_SFLOAT: u32 = 126;
+pub const VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK: u32 = 147;
+pub const VK_FORMAT_ASTC_4X4_UNORM_BLOCK: u32 = 157;
+pub const VK_IMAGE_TYPE_3D: u32 = 2;
+pub const VK_IMAGE_VIEW_TYPE_3D: u32 = 2;
+pub const VK_SAMPLE_COUNT_4_BIT: u32 = 4;
+pub const VK_IMAGE_USAGE_STORAGE_BIT: u32 = 0x8;
+pub const VK_IMAGE_LAYOUT_GENERAL: u32 = 1;
+pub const VK_BUFFER_USAGE_STORAGE_BUFFER_BIT: u32 = 0x20;
+pub const VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: u32 = 3;
+pub const VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: u32 = 7;
+pub const VK_SHADER_STAGE_COMPUTE_BIT: u32 = 0x20;
+pub const VK_PIPELINE_BIND_POINT_COMPUTE: u32 = 1;
+pub const VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT: u32 = 0x800;
+pub const VK_ACCESS_SHADER_WRITE_BIT: u32 = 0x40;
+pub const VK_QUEUE_COMPUTE_BIT: u32 = 0x2;
+pub const VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT: u32 = 0x1;
+pub const VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT: u32 = 0x2;
+pub const VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT: u32 = 0x1000;
+
+#[repr(C)]
+pub struct VkComputePipelineCreateInfo {
+    pub sType: u32,
+    pub pNext: *const c_void,
+    pub flags: VkFlags,
+    pub stage: VkPipelineShaderStageCreateInfo,
+    pub layout: VkPipelineLayout,
+    pub basePipelineHandle: VkPipeline,
+    pub basePipelineIndex: i32,
+}
+
+#[repr(C)]
+pub struct VkMemoryBarrier {
+    pub sType: u32,
+    pub pNext: *const c_void,
+    pub srcAccessMask: VkFlags,
+    pub dstAccessMask: VkFlags,
+}
+
+/// Hardware capabilities probed at device creation for the G12 workloads.
+#[derive(Clone, Debug, Default)]
+pub struct VkG12Caps {
+    /// `textureCompressionETC2` feature (enabled on the device when supported).
+    pub feat_etc2: bool,
+    /// `textureCompressionASTC_LDR` feature (enabled on the device when supported).
+    pub feat_astc_ldr: bool,
+    pub etc2_rgb8_features: VkFlags,
+    pub astc_4x4_features: VkFlags,
+    /// Sampled + depth-attachment shadow format (D16 → D24S8 → D32) and whether LINEAR filtering is supported.
+    pub shadow_depth: Option<(u32, bool)>,
+    pub framebuffer_color_samples: VkFlags,
+    pub framebuffer_depth_samples: VkFlags,
+    pub queue_compute: bool,
+    pub rgba8_features: VkFlags,
+    pub max_image_dim_3d: u32,
+    pub max_stage_storage_buffers: u32,
+    pub max_stage_storage_images: u32,
+    pub max_compute_shared: u32,
+    pub max_compute_invocations: u32,
+    pub max_compute_wg_size: [u32; 3],
+    pub max_compute_wg_count: [u32; 3],
+}
+
+pub fn vk_format_name(f: u32) -> &'static str {
+    match f {
+        VK_FORMAT_D16_UNORM => "D16_UNORM",
+        VK_FORMAT_D24_UNORM_S8_UINT => "D24_UNORM_S8_UINT",
+        VK_FORMAT_D32_SFLOAT => "D32_SFLOAT",
+        VK_FORMAT_D32_SFLOAT_S8_UINT => "D32_SFLOAT_S8_UINT",
+        VK_FORMAT_R8G8B8A8_UNORM => "R8G8B8A8_UNORM",
+        VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK => "ETC2_R8G8B8_UNORM_BLOCK",
+        VK_FORMAT_ASTC_4X4_UNORM_BLOCK => "ASTC_4x4_UNORM_BLOCK",
+        _ => "?",
+    }
 }
 
 #[repr(C)]
@@ -1209,6 +1314,18 @@ pub struct VkFns {
     pub cmd_copy_image: unsafe extern "system" fn(VkCommandBuffer, VkImage, u32, VkImage, u32, u32, *const VkImageCopy),
     pub cmd_blit_image:
         unsafe extern "system" fn(VkCommandBuffer, VkImage, u32, VkImage, u32, u32, *const VkImageBlit, u32),
+    /// Core 1.0 compute entry points, optional so incomplete ICDs fail only the compute test.
+    pub create_compute_pipelines: Option<
+        unsafe extern "system" fn(
+            VkDevice,
+            VkPipelineCache,
+            u32,
+            *const VkComputePipelineCreateInfo,
+            *const c_void,
+            *mut VkPipeline,
+        ) -> VkResult,
+    >,
+    pub cmd_dispatch: Option<unsafe extern "system" fn(VkCommandBuffer, u32, u32, u32)>,
 }
 
 pub struct VkContext {
@@ -1223,6 +1340,7 @@ pub struct VkContext {
     pub mrt_rg16f_format: u32,
     pub has_attrib_divisor: bool,
     pub has_dual_src_blend: bool,
+    pub g12: VkG12Caps,
     pub info: ApiInfo,
 }
 
@@ -1569,6 +1687,9 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
         req_feats.raw[3] = avail_feats.raw[3];
         req_feats.raw[7] = avail_feats.raw[7];
         let has_dual_src_blend = avail_feats.raw[7] != 0;
+        // 20 = textureCompressionETC2, 21 = textureCompressionASTC_LDR (G12 tex_compressed)
+        req_feats.raw[20] = avail_feats.raw[20];
+        req_feats.raw[21] = avail_feats.raw[21];
 
         let prio = 1.0f32;
         let qci = VkDeviceQueueCreateInfo {
@@ -1706,6 +1827,8 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             cmd_copy_image_to_buffer: dev_fn!("vkCmdCopyImageToBuffer"),
             cmd_copy_image: dev_fn!("vkCmdCopyImage"),
             cmd_blit_image: dev_fn!("vkCmdBlitImage"),
+            create_compute_pipelines: opt_dev_fn!("vkCreateComputePipelines"),
+            cmd_dispatch: opt_dev_fn!("vkCmdDispatch"),
         };
 
         let mut queue: VkQueue = std::ptr::null_mut();
@@ -1729,6 +1852,45 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             VK_FORMAT_R16G16_SFLOAT
         } else {
             VK_FORMAT_R16G16B16A16_SFLOAT
+        };
+
+        // G12 capability probe (formats, sample counts, compute queue, limits)
+        let fmt_feats = |f: u32| {
+            let mut fp = VkFormatProperties::default();
+            get_fmt_props(physical, f, &mut fp);
+            fp.optimalTilingFeatures
+        };
+        let shadow_need = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        let shadow_depth = [VK_FORMAT_D16_UNORM, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT]
+            .into_iter()
+            .map(|f| (f, fmt_feats(f)))
+            .find(|&(_, ft)| ft & shadow_need == shadow_need)
+            .map(|(f, ft)| (f, ft & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT != 0));
+        let queue_compute = {
+            let mut qcount = 0u32;
+            get_queue_fams(physical, &mut qcount, std::ptr::null_mut());
+            let mut qfams = vec![VkQueueFamilyProperties::default(); qcount as usize];
+            get_queue_fams(physical, &mut qcount, qfams.as_mut_ptr());
+            qfams.get(queue_family as usize).is_some_and(|q| q.queueFlags & VK_QUEUE_COMPUTE_BIT != 0)
+        };
+        let lim3 = |o: usize| [props.limit_u32(o), props.limit_u32(o + 4), props.limit_u32(o + 8)];
+        let g12 = VkG12Caps {
+            feat_etc2: avail_feats.raw[20] != 0,
+            feat_astc_ldr: avail_feats.raw[21] != 0,
+            etc2_rgb8_features: fmt_feats(VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK),
+            astc_4x4_features: fmt_feats(VK_FORMAT_ASTC_4X4_UNORM_BLOCK),
+            shadow_depth,
+            framebuffer_color_samples: props.limit_u32(VK_LIMIT_FRAMEBUFFER_COLOR_SAMPLE_COUNTS),
+            framebuffer_depth_samples: props.limit_u32(VK_LIMIT_FRAMEBUFFER_DEPTH_SAMPLE_COUNTS),
+            queue_compute,
+            rgba8_features: fmt_feats(VK_FORMAT_R8G8B8A8_UNORM),
+            max_image_dim_3d: props.limit_u32(VK_LIMIT_MAX_IMAGE_DIMENSION_3D),
+            max_stage_storage_buffers: props.limit_u32(VK_LIMIT_MAX_PER_STAGE_STORAGE_BUFFERS),
+            max_stage_storage_images: props.limit_u32(VK_LIMIT_MAX_PER_STAGE_STORAGE_IMAGES),
+            max_compute_shared: props.limit_u32(VK_LIMIT_MAX_COMPUTE_SHARED_MEMORY),
+            max_compute_invocations: props.limit_u32(VK_LIMIT_MAX_COMPUTE_WG_INVOCATIONS),
+            max_compute_wg_size: lim3(VK_LIMIT_MAX_COMPUTE_WG_SIZE),
+            max_compute_wg_count: lim3(VK_LIMIT_MAX_COMPUTE_WG_COUNT),
         };
 
         let api_version = format!("{api_maj}.{api_min}.{api_patch}");
@@ -1755,6 +1917,7 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             mrt_rg16f_format,
             has_attrib_divisor,
             has_dual_src_blend,
+            g12,
             info,
         })
     }
