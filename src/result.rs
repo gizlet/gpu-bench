@@ -966,13 +966,11 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
         None => "—".into(),
         Some(t) => match t.status {
             TestStatus::Pass => format!("PASS {} {}", score::format_value(t.value), t.unit),
-            TestStatus::Fail => {
-                if let Some(chk) = &t.check {
-                    format!("FAIL Δ={}>{}", chk.max_delta, chk.tolerance)
-                } else {
-                    "FAIL".into()
-                }
-            }
+            TestStatus::Fail => match &t.check {
+                Some(chk) if chk.max_delta > chk.tolerance => format!("FAIL Δ={}>{}", chk.max_delta, chk.tolerance),
+                Some(chk) if !chk.chain_ok => "FAIL chain".into(),
+                _ => "FAIL".into(),
+            },
             TestStatus::Crash => {
                 let sig = t
                     .diagnostic
@@ -1391,6 +1389,27 @@ mod tests {
         let mut b = a.clone();
         b.tests.get_mut(key).unwrap().native.as_mut().unwrap().resolution = [1024, 768];
         assert!(compare_table(&a, &b).lines().any(|l| l.contains("native avg FPS") && l.contains("SIZE DIFF")));
+    }
+
+    #[test]
+    fn failed_feedback_chain_with_good_pixels_never_claims_a_tolerance_violation() {
+        let b = sample_full(1., GraphicsApi::Gles3, "b");
+        let mut a = b.clone();
+        let t = a.tests.get_mut("fbo_feedback_atlas").unwrap();
+        t.status = TestStatus::Fail;
+        t.verified = false;
+        t.check = Some(CheckSummary {
+            probes_total: 307200,
+            probes_passed: 307200,
+            max_delta: 1,
+            tolerance: 6,
+            chain_ok: false,
+            first_mismatch: None,
+        });
+        a.finish();
+        let table = compare_table(&a, &b);
+        assert!(table.contains("FAIL chain"));
+        assert!(!table.contains("Δ=1>6"));
     }
 
     #[test]
