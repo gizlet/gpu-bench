@@ -114,16 +114,84 @@ pub enum Op {
     Draw(DrawOp),
 }
 
-/// The six copy-then-sample rounds: (copy src, copy dst in copy texture, draw dst, size, blend, k, grid).
-/// Each copy source overlaps the previous round's draw, so the rounds form one chain.
-#[allow(clippy::type_complexity)]
-const ROUNDS: [((i32, i32), (i32, i32), (i32, i32), (i32, i32), Blend, [f32; 2], (u32, u32)); 6] = [
-    ((40, 60), (0, 0), (500, 100), (257, 137), Blend::Replace, [200.0 / 255.0, 40.0 / 255.0], (8, 5)),
-    ((560, 140), (200, 40), (700, 20), (129, 69), Blend::Replace, [160.0 / 255.0, 64.0 / 255.0], (4, 3)),
-    ((720, 30), (240, 100), (300, 200), (60, 35), Blend::AddConst, [96.0 / 255.0, 32.0 / 255.0], (2, 2)),
-    ((280, 190), (40, 120), (780, 220), (65, 30), Blend::Add, [64.0 / 255.0, 16.0 / 255.0], (3, 2)),
-    ((740, 200), (300, 0), (20, 10), (124, 69), Blend::AddConst, [112.0 / 255.0, 24.0 / 255.0], (5, 4)),
-    ((10, 5), (100, 150), (600, 200), (129, 64), Blend::Add, [48.0 / 255.0, 24.0 / 255.0], (4, 4)),
+/// Rows of a copy-then-sample round.
+struct Round {
+    copy_src: (i32, i32),
+    copy_dst: (i32, i32),
+    draw_dst: (i32, i32),
+    size: (i32, i32),
+    blend: Blend,
+    k: [f32; 2],
+    grid: (u32, u32),
+    /// `Some`: a broad 480x272 scissor around geometry that exactly covers the
+    /// draw region, so the rasterised triangle bounds alone decide coverage.
+    /// `None`: geometry overruns by 2 px and a tight scissor clips it.
+    broad_scissor: Option<(i32, i32, i32, i32)>,
+}
+
+/// The six rounds (80/24/30/24/80/80 triangles). Each copy source overlaps
+/// the previous round's draw, so the rounds form one chain.
+const ROUNDS: [Round; 6] = [
+    Round {
+        copy_src: (40, 60),
+        copy_dst: (0, 0),
+        draw_dst: (500, 100),
+        size: (257, 137),
+        blend: Blend::Replace,
+        k: [200.0 / 255.0, 40.0 / 255.0],
+        grid: (8, 5),
+        broad_scissor: Some((300, 0, 480, 272)),
+    },
+    Round {
+        copy_src: (560, 140),
+        copy_dst: (200, 40),
+        draw_dst: (700, 20),
+        size: (129, 69),
+        blend: Blend::Replace,
+        k: [160.0 / 255.0, 64.0 / 255.0],
+        grid: (4, 3),
+        broad_scissor: Some((384, 0, 480, 272)),
+    },
+    Round {
+        copy_src: (720, 30),
+        copy_dst: (240, 100),
+        draw_dst: (300, 200),
+        size: (60, 35),
+        blend: Blend::AddConst,
+        k: [96.0 / 255.0, 32.0 / 255.0],
+        grid: (5, 3),
+        broad_scissor: None,
+    },
+    Round {
+        copy_src: (280, 190),
+        copy_dst: (40, 120),
+        draw_dst: (780, 220),
+        size: (65, 30),
+        blend: Blend::Add,
+        k: [64.0 / 255.0, 16.0 / 255.0],
+        grid: (4, 3),
+        broad_scissor: None,
+    },
+    Round {
+        copy_src: (740, 200),
+        copy_dst: (300, 0),
+        draw_dst: (20, 10),
+        size: (124, 69),
+        blend: Blend::AddConst,
+        k: [112.0 / 255.0, 24.0 / 255.0],
+        grid: (8, 5),
+        broad_scissor: Some((0, 0, 480, 272)),
+    },
+    Round {
+        copy_src: (10, 5),
+        copy_dst: (100, 150),
+        draw_dst: (600, 200),
+        size: (129, 64),
+        blend: Blend::Add,
+        k: [48.0 / 255.0, 24.0 / 255.0],
+        grid: (8, 5),
+        broad_scissor: Some((256, 0, 480, 272)),
+    },
 ];
 
 fn identity_map(src_w: i32, dst_w: i32, src_h: i32, dst_h: i32) -> UvMap {
@@ -188,18 +256,25 @@ fn build_ops() -> Vec<Op> {
         [64.0 / 255.0, 0.0],
         false,
     ));
-    for &(src, cdst, ddst, size, blend, k, grid) in &ROUNDS {
-        ops.push(Op::Copy(CopyOp { src, dst: cdst, size }));
+    for r in &ROUNDS {
+        let (cdst, ddst, size) = (r.copy_dst, r.draw_dst, r.size);
+        ops.push(Op::Copy(CopyOp { src: r.copy_src, dst: cdst, size }));
+        let (rect, scissor) = match r.broad_scissor {
+            Some(sc) => ((ddst.0, ddst.1, ddst.0 + size.0, ddst.1 + size.1), sc),
+            None => {
+                ((ddst.0 - 2, ddst.1 - 2, ddst.0 + size.0 + 2, ddst.1 + size.1 + 2), (ddst.0, ddst.1, size.0, size.1))
+            }
+        };
         ops.push(draw(
             Target::Atlas,
             Source::CopyTex,
-            (ddst.0 - 2, ddst.1 - 2, ddst.0 + size.0 + 2, ddst.1 + size.1 + 2),
-            grid,
+            rect,
+            r.grid,
             UvMap { scale: [1.0, 1.0], offset: [(cdst.0 - ddst.0) as f64, (cdst.1 - ddst.1) as f64] },
-            blend,
+            r.blend,
             false,
-            Some((ddst.0, ddst.1, size.0, size.1)),
-            k,
+            Some(scissor),
+            r.k,
             false,
         ));
     }
@@ -362,6 +437,8 @@ struct Faults {
     alpha_leak: bool,
     ignore_scissor: bool,
     copy_off_by_one: bool,
+    /// Rasterises 1 px beyond every triangle's bounds (only the scissor clips it).
+    loose_bounds: bool,
 }
 
 struct SimState {
@@ -402,10 +479,11 @@ fn simulate(shift: i32, faults: Faults, state: &mut SimState) -> Vec<[u8; 3]> {
                 if faults.ignore_scissor && d.scissor.is_some() {
                     (sx0, sy0, sx1, sy1) = (0, 0, tw, th);
                 }
-                let x0 = d.rect.0.max(sx0).max(0);
-                let y0 = d.rect.1.max(sy0).max(0);
-                let x1 = d.rect.2.min(sx1).min(tw);
-                let y1 = d.rect.3.min(sy1).min(th);
+                let g = if faults.loose_bounds { 1 } else { 0 };
+                let x0 = (d.rect.0 - g).max(sx0).max(0);
+                let y0 = (d.rect.1 - g).max(sy0).max(0);
+                let x1 = (d.rect.2 + g).min(sx1).min(tw);
+                let y1 = (d.rect.3 + g).min(sy1).min(th);
                 let off_x = d.map.offset[0] + if d.shifted { shift as f64 } else { 0.0 };
                 for y in y0..y1 {
                     for x in x0..x1 {
@@ -472,7 +550,7 @@ pub fn verify_atlas_frame(rgba: &[u8], chain_ok: bool) -> CheckSummary {
 /// Pixels written per pass (producer, atlas clear + 2 base draws, 6 copies + 6
 /// sampled-back draws, 2 composite draws) in millions.
 pub fn mpix_per_pass() -> f64 {
-    let rounds: i32 = ROUNDS.iter().map(|r| r.3 .0 * r.3 .1).sum();
+    let rounds: i32 = ROUNDS.iter().map(|r| r.size.0 * r.size.1).sum();
     let px = PROD_W * PROD_H + ATLAS_W * ATLAS_H + 2 * PROD_W * PROD_H + 2 * rounds + 2 * W * H;
     px as f64 / 1e6
 }
@@ -503,6 +581,24 @@ mod tests {
         let copies: Vec<_> =
             g.ops.iter().filter_map(|o| if let Op::Copy(c) = o { Some(c.size) } else { None }).collect();
         assert_eq!(copies, vec![(257, 137), (129, 69), (60, 35), (65, 30), (124, 69), (129, 64)]);
+        let tris: Vec<u32> = g
+            .ops
+            .iter()
+            .filter_map(|o| match o {
+                Op::Draw(d) if d.source == Source::CopyTex => Some(d.index_count / 3),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tris, vec![80, 24, 30, 24, 80, 80]);
+        for r in &ROUNDS {
+            let (x, y) = r.draw_dst;
+            if let Some((sx, sy, sw, sh)) = r.broad_scissor {
+                assert_eq!((sw, sh), (480, 272));
+                assert!(sx <= x && x + r.size.0 <= sx + sw && sy <= y && y + r.size.1 <= sy + sh);
+                assert!(sw * sh > 3 * r.size.0 * r.size.1, "scissor must be much broader than the draw");
+            }
+        }
+        assert_eq!(ROUNDS.iter().filter(|r| r.broad_scissor.is_some()).count(), 4);
         for o in &g.ops {
             if let Op::Copy(c) = o {
                 assert!(c.src.0 >= 0 && c.src.0 + c.size.0 <= ATLAS_W && c.src.1 >= 0 && c.src.1 + c.size.1 <= ATLAS_H);
@@ -519,8 +615,8 @@ mod tests {
         }
         // every round's copy reads what the previous round drew
         for w in ROUNDS.windows(2) {
-            let (prev_dst, prev_sz) = (w[0].2, w[0].3);
-            let (src, sz) = (w[1].0, w[1].3);
+            let (prev_dst, prev_sz) = (w[0].draw_dst, w[0].size);
+            let (src, sz) = (w[1].copy_src, w[1].size);
             let ox = src.0.max(prev_dst.0) < (src.0 + sz.0).min(prev_dst.0 + prev_sz.0);
             let oy = src.1.max(prev_dst.1) < (src.1 + sz.1).min(prev_dst.1 + prev_sz.1);
             assert!(ox && oy, "round copies must chain");
@@ -558,6 +654,7 @@ mod tests {
             ("alpha leak", Faults { alpha_leak: true, ..Default::default() }),
             ("scissor ignored", Faults { ignore_scissor: true, ..Default::default() }),
             ("copy off by one", Faults { copy_off_by_one: true, ..Default::default() }),
+            ("loose triangle bounds", Faults { loose_bounds: true, ..Default::default() }),
         ] {
             let n = bad_pixels(exp, &simulate(0, f, &mut fresh_state()));
             assert!(n > 200, "{name}: only {n} pixels differ");

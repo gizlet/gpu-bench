@@ -4,7 +4,7 @@
 use crate::api::{GraphicsApi, Suite, TestMode};
 
 /// Changes whenever any workload's geometry, pass count or anti-cheat chain changes.
-pub const BENCH_VERSION: u32 = 7;
+pub const BENCH_VERSION: u32 = 8;
 /// Names the reference values in effect (calibrated/targeted at R36S V30 Mali-G31).
 pub const REFERENCE: &str = "r36s-v30-v4.2";
 /// G1–G11 keep their v3 relative balance; G12 takes the remaining 12 % of the Full composite.
@@ -770,7 +770,7 @@ const FULL_SPECS: [FullSpec; 33] = [
         key: "fbo_feedback_atlas",
         group: FullGroup::G11EngineFramegraph,
         unit: "MPix/s",
-        // Provisional raw target (v7); not yet calibrated on hardware.
+        // Provisional raw target (v8 geometry); not yet calibrated on hardware.
         reference: 45.0,
         tolerance: 6,
         es2_tolerance: 6,
