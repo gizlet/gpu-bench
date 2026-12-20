@@ -10,6 +10,23 @@ use crate::cpu_ref::{hash3, to_u8_rgb, Probe, H, W};
 use crate::score::FullTestId;
 use std::sync::OnceLock;
 
+/// Compare the clean readback in framebuffer order without allocating a frame of probes.
+fn verify_rgb_frame(
+    test: FullTestId,
+    rgba: &[u8],
+    chain_ok: bool,
+    expected: impl Fn(i32, i32) -> [u8; 3],
+) -> crate::result::CheckSummary {
+    assert_eq!(rgba.len(), (W * H * 4) as usize);
+    let tol = test.spec().tolerance;
+    let expected = &expected;
+    let pixels = (0..H).flat_map(|y| (0..W).map(move |x| Probe::color(x, y, expected(x, y), tol)));
+    crate::cpu_ref::evaluate_pixels(pixels, chain_ok, |x, y| {
+        let i = ((y * W + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    })
+}
+
 /// Prefix of workload-creation errors caused by a missing hardware/driver
 /// capability (reported as `capability_missing`, never as PASS or Reduced).
 pub const CAP_PREFIX: &str = "capability_missing: ";
@@ -404,6 +421,25 @@ pub fn g12_msaa_probe_set() -> Vec<(i32, i32, [u8; 3], bool)> {
     picked
 }
 
+/// Standard 4x positions. Every edge lies at N + 0.5, so one sample in each
+/// quadrant also covers the four possible corner cases. Test depth and blend
+/// into 8-bit storage separately at each position before averaging.
+fn msaa_pixel(opaque: &[G12Rect], alpha: &[G12Rect], x: i32, y: i32) -> [u8; 3] {
+    let mut rgb = [0.0; 3];
+    for (sx, sy) in [(0.375, 0.125), (0.875, 0.375), (0.125, 0.625), (0.625, 0.875)] {
+        let sample = g12_msaa_sample_color(opaque, alpha, x as f32 + sx, y as f32 + sy);
+        for c in 0..3 {
+            rgb[c] += sample[c] * 0.25;
+        }
+    }
+    to_u8_rgb(rgb)
+}
+
+pub fn verify_msaa_frame(rgba: &[u8], chain_ok: bool) -> crate::result::CheckSummary {
+    let (opaque, alpha) = g12_msaa_rects();
+    verify_rgb_frame(FullTestId::FboMsaaResolve, rgba, chain_ok, |x, y| msaa_pixel(&opaque, &alpha, x, y))
+}
+
 pub fn g12_msaa_probes() -> Vec<Probe> {
     let tol = FullTestId::FboMsaaResolve.spec().tolerance;
     g12_msaa_probe_set().into_iter().map(|(x, y, c, _)| Probe::color(x, y, c, tol)).collect()
@@ -667,6 +703,14 @@ pub fn texc_taps_per_pass() -> f64 {
     8.0 * (W * H) as f64
 }
 
+/// Both sets of taps wrap at the same texture extent. Compute the CPU
+/// expectation for one period and check every occurrence in the readback.
+pub fn verify_texc_frame(rgba: &[u8], chain_ok: bool) -> crate::result::CheckSummary {
+    let side = TEXC_SIZE as i32;
+    let tile: Vec<_> = (0..side).flat_map(|y| (0..side).map(move |x| texc_pixel(x, y, 0))).collect();
+    verify_rgb_frame(FullTestId::TexCompressed, rgba, chain_ok, |x, y| tile[((y % side) * side + x % side) as usize])
+}
+
 pub fn g12_texc_probes() -> Vec<Probe> {
     let tol = FullTestId::TexCompressed.spec().tolerance;
     (0..16)
@@ -839,18 +883,10 @@ pub fn g12_t3d_probes() -> Vec<Probe> {
 /// cube face boundaries and the one-texel PCF transitions. The timed draws
 /// have already finished. The probe renders with zero texel shift on both APIs.
 pub fn verify_t3d_frame(rgba: &[u8], chain_ok: bool) -> crate::result::CheckSummary {
-    assert_eq!(rgba.len(), (W * H * 4) as usize);
-    let tol = FullTestId::Tex3dArrayCube.spec().tolerance;
-    let pixels = (0..H).flat_map(|y| {
-        (0..W).map(move |x| {
-            let mode = usize::from(x >= W / 2) + 2 * usize::from(y >= H / 2);
-            let (ox, oy) = T3D_ORIGINS[mode];
-            Probe::color(x, y, to_u8_rgb(t3d_local_color(mode, x - ox, y - oy, 0)), tol)
-        })
-    });
-    crate::cpu_ref::evaluate_pixels(pixels, chain_ok, |x, y| {
-        let i = ((y * W + x) * 4) as usize;
-        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    verify_rgb_frame(FullTestId::Tex3dArrayCube, rgba, chain_ok, |x, y| {
+        let mode = usize::from(x >= W / 2) + 2 * usize::from(y >= H / 2);
+        let (ox, oy) = T3D_ORIGINS[mode];
+        to_u8_rgb(t3d_local_color(mode, x - ox, y - oy, 0))
     })
 }
 
@@ -890,13 +926,7 @@ pub fn cs_phase(seq: u64) -> f32 {
 /// An intermittent shared-memory race may hit a single lane. Stream the
 /// complete clean image through the normal verifier after timing finishes.
 pub fn verify_cs_frame(rgba: &[u8], chain_ok: bool) -> crate::result::CheckSummary {
-    assert_eq!(rgba.len(), (W * H * 4) as usize);
-    let tol = FullTestId::ComputeSsbo.spec().tolerance;
-    let pixels = (0..H).flat_map(|y| (0..W).map(move |x| Probe::color(x, y, cs_pixel(x as u32, y as u32, 0.0), tol)));
-    crate::cpu_ref::evaluate_pixels(pixels, chain_ok, |x, y| {
-        let i = ((y * W + x) * 4) as usize;
-        [rgba[i], rgba[i + 1], rgba[i + 2]]
-    })
+    verify_rgb_frame(FullTestId::ComputeSsbo, rgba, chain_ok, |x, y| cs_pixel(x as u32, y as u32, 0.0))
 }
 
 pub fn g12_cs_probes() -> Vec<Probe> {
@@ -994,6 +1024,58 @@ mod tests {
         }
         let (v, no, na) = g12_msaa_verts(true);
         assert_eq!(v.len() as u32, (no + na) * 7);
+    }
+
+    #[test]
+    fn msaa_reference_resolves_occlusion_and_blending_per_sample() {
+        let rect = G12Rect { x0: 0.5, y0: 0.5, x1: 4.5, y1: 4.5, depth: 0.4, rgba: [1.0, 0.0, 0.0, 1.0] };
+        let glass = G12Rect { x0: -0.5, y0: -0.5, depth: 0.6, rgba: [0.0, 0.0, 1.0, 0.5], ..rect };
+        // Glass over background gives [10, 12, 146]. Only one corner sample is opaque red.
+        assert_eq!(msaa_pixel(&[rect], &[glass], 0, 0), [71, 9, 110]);
+        assert_eq!(msaa_pixel(&[rect], &[glass], 0, 2), [133, 6, 73]);
+        assert_eq!(msaa_pixel(&[rect], &[glass], 2, 2), [255, 0, 0]);
+        assert_eq!(msaa_pixel(&[rect], &[glass], 7, 8), [20, 24, 36]);
+    }
+
+    #[test]
+    fn resolve_and_compressed_frames_reject_errors_outside_sparse_probes() {
+        let (opaque, alpha) = g12_msaa_rects();
+        for test in [FullTestId::FboMsaaResolve, FullTestId::TexCompressed] {
+            let msaa = test == FullTestId::FboMsaaResolve;
+            let probes = if msaa { g12_msaa_probes() } else { g12_texc_probes() };
+            let verify = crate::backend::full_frame_verifier(crate::score::BenchTest::Full(test)).unwrap();
+            let mut rgba = Vec::with_capacity((W * H * 4) as usize);
+            for y in 0..H {
+                for x in 0..W {
+                    let pixel = if msaa { msaa_pixel(&opaque, &alpha, x, y) } else { texc_pixel(x, y, 0) };
+                    rgba.extend_from_slice(&pixel);
+                    rgba.push(255);
+                }
+            }
+            for probe in &probes {
+                let i = ((probe.y * W + probe.x) * 4) as usize;
+                let (_, delta, _) = probe.expected_rgb(rgba[i..i + 3].try_into().unwrap());
+                assert!(delta <= 1);
+            }
+            let good = verify(&rgba, false);
+            assert_eq!((good.probes_total, good.probes_passed, good.max_delta), (307200, 307200, 0));
+            assert!(!good.chain_ok);
+            let corner = alpha[0];
+            let points = if msaa {
+                [(corner.x0 as i32, corner.y0 as i32), (corner.x0 as i32 + 4, corner.y0 as i32), (639, 479)]
+            } else {
+                [(3, 3), (256, 256), (639, 479)]
+            };
+            for (x, y) in points {
+                assert!(!probes.iter().any(|p| (p.x, p.y) == (x, y)));
+                rgba[((y * W + x) * 4) as usize + 1] ^= 0x80;
+            }
+            let bad = verify(&rgba, true);
+            assert!(bad.chain_ok);
+            assert_eq!((bad.probes_total, bad.probes_passed, bad.max_delta), (307200, 307197, 128));
+            let err = bad.first_mismatch.unwrap();
+            assert_eq!((err.x, err.y), points[0]);
+        }
     }
 
     #[test]

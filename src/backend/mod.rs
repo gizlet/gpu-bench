@@ -52,6 +52,8 @@ pub struct RunCallbacks<'a> {
 /// Tests whose clean probe frame is checked pixel-by-pixel against a full CPU frame.
 pub fn full_frame_verifier(test: BenchTest) -> Option<fn(&[u8], bool) -> CheckSummary> {
     match test {
+        BenchTest::Full(score::FullTestId::FboMsaaResolve) => Some(crate::cpu_ref_g12::verify_msaa_frame),
+        BenchTest::Full(score::FullTestId::TexCompressed) => Some(crate::cpu_ref_g12::verify_texc_frame),
         BenchTest::Full(score::FullTestId::ComputeSsbo) => Some(crate::cpu_ref_g12::verify_cs_frame),
         BenchTest::Full(score::FullTestId::Tex3dArrayCube) => Some(crate::cpu_ref_g12::verify_t3d_frame),
         BenchTest::Full(score::FullTestId::FboFeedbackAtlas) => Some(crate::cpu_ref_atlas::verify_atlas_frame),
