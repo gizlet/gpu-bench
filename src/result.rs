@@ -847,13 +847,17 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
     let _ = writeln!(out);
 
     let is_full = a.suite == Suite::Full || b.suite == Suite::Full;
+    let width = |r: &BenchResult| {
+        r.tests.values().filter_map(TestResult::route_detail).map(|v| v.chars().count()).max().unwrap_or(0).max(18)
+    };
+    let (wa, wb) = (width(a), width(b));
     let fmt_opt = |v: Option<f64>| v.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into());
 
-    let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", "summary", "A", "B", "A vs B");
+    let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", "summary", "A", "B", "A vs B");
     let api_a = a.api_display_label();
     let api_b = b.api_display_label();
     let api_diff = if a.api == b.api && api_a == api_b { "same" } else { "different" };
-    let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", "api", api_a, api_b, api_diff);
+    let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", "api", api_a, api_b, api_diff);
     let cov_diff = if a.coverage.applicable > 0 && b.coverage.applicable > 0 {
         let d = a.coverage.passed as i64 - b.coverage.passed as i64;
         if d > 0 {
@@ -868,7 +872,7 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
     };
     let _ = writeln!(
         out,
-        "{:<22} {:>18} {:>18} {:>12}",
+        "{:<22} {:>wa$} {:>wb$} {:>12}",
         "coverage",
         a.coverage.ratio_str(),
         b.coverage.ratio_str(),
@@ -881,7 +885,7 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
         (Some(x), Some(y)) => score::percent(x, y),
         _ => "—".into(),
     };
-    let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", "composite", fmt_opt(ca), fmt_opt(cb), cdiff);
+    let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", "composite", fmt_opt(ca), fmt_opt(cb), cdiff);
     if is_full {
         let (pa, pb) = (a.partial_composite_now().or(ca), b.partial_composite_now().or(cb));
         let pdiff = match (pa, pb) {
@@ -889,11 +893,11 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
             (Some(x), Some(y)) => score::percent(x, y),
             _ => "—".into(),
         };
-        let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", "partial_composite", fmt_opt(pa), fmt_opt(pb), pdiff);
+        let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", "partial_composite", fmt_opt(pa), fmt_opt(pb), pdiff);
     }
     let _ = writeln!(out);
 
-    let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", "test", "status A", "status B", "A vs B perf");
+    let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", "test", "status A", "status B", "A vs B perf");
     let cell = |bt: BenchTest, t: Option<&TestResult>| match t {
         None => "—".into(),
         Some(t) => match t.status {
@@ -926,17 +930,17 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
             continue;
         }
         let delta = compare_test_delta(ta, tb);
-        let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", bt.key(), cell(bt, ta), cell(bt, tb), delta);
+        let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", bt.key(), cell(bt, ta), cell(bt, tb), delta);
         if ta.is_some_and(TestResult::has_route) || tb.is_some_and(TestResult::has_route) {
             let route =
                 |test: Option<&TestResult>| test.and_then(TestResult::route_detail).unwrap_or_else(|| "—".into());
-            let _ = writeln!(out, "{:<22} {:>18} {:>18}", "  render path", route(ta), route(tb));
+            let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$}", "  render path", route(ta), route(tb));
         }
         if let BenchTest::Basic(TestId::Scene) = bt {
             if let (Some(na), Some(nb)) = (ta.and_then(|t| t.native.as_ref()), tb.and_then(|t| t.native.as_ref())) {
                 let _ = writeln!(
                     out,
-                    "{:<22} {:>18} {:>18} {:>12}",
+                    "{:<22} {:>wa$} {:>wb$} {:>12}",
                     "  native avg FPS",
                     format!("{:.1} @{}x{}", na.avg_fps, na.resolution[0], na.resolution[1]),
                     format!("{:.1} @{}x{}", nb.avg_fps, nb.resolution[0], nb.resolution[1]),

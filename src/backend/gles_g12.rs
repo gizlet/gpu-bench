@@ -155,6 +155,7 @@ impl G12Msaa {
         let (Some(rbms), Some(_)) = (gl.renderbuffer_storage_multisample, gl.blit_framebuffer) else {
             return Err(cap("glRenderbufferStorageMultisample / glBlitFramebuffer unavailable"));
         };
+        let query = gl.get_renderbuffer_parameteriv.ok_or_else(|| cap("cannot query actual renderbuffer samples"))?;
         let mut max_samples = 0;
         unsafe { (gl.get_integerv)(GL_MAX_SAMPLES, &mut max_samples) };
         if max_samples < g12::MSAA_SAMPLES as GLint {
@@ -162,17 +163,17 @@ impl G12Msaa {
         }
         let (mut fbo, mut rbs) = (0, [0u32; 2]);
         let _ = drain_gl_errors(gl);
-        let samples = unsafe {
+        let (samples, depth_samples) = unsafe {
             (gl.gen_framebuffers)(1, &mut fbo);
             (gl.gen_renderbuffers)(2, rbs.as_mut_ptr());
             (gl.bind_renderbuffer)(GL_RENDERBUFFER, rbs[0]);
             rbms(GL_RENDERBUFFER, 4, GL_RGBA8, W, H);
             let mut got = 0;
-            if let Some(q) = gl.get_renderbuffer_parameteriv {
-                q(GL_RENDERBUFFER, GL_RENDERBUFFER_SAMPLES, &mut got);
-            }
+            query(GL_RENDERBUFFER, GL_RENDERBUFFER_SAMPLES, &mut got);
             (gl.bind_renderbuffer)(GL_RENDERBUFFER, rbs[1]);
             rbms(GL_RENDERBUFFER, 4, GL_DEPTH24_STENCIL8, W, H);
+            let mut depth_count = 0;
+            query(GL_RENDERBUFFER, GL_RENDERBUFFER_SAMPLES, &mut depth_count);
             (gl.bind_framebuffer)(GL_FRAMEBUFFER, fbo);
             (gl.framebuffer_renderbuffer)(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rbs[0]);
             (gl.framebuffer_renderbuffer)(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rbs[1]);
@@ -184,14 +185,16 @@ impl G12Msaa {
                 (gl.delete_renderbuffers)(2, rbs.as_ptr());
                 return Err(cap(format!("4x MSAA RGBA8+D24S8 framebuffer unusable (status 0x{st:x}, error {err:?})")));
             }
-            got
+            (got, depth_count)
         };
-        if gl.get_renderbuffer_parameteriv.is_some() && samples < 4 {
+        if samples != g12::MSAA_SAMPLES as GLint || depth_samples != samples {
             unsafe {
                 (gl.delete_framebuffers)(1, &fbo);
                 (gl.delete_renderbuffers)(2, rbs.as_ptr());
             }
-            return Err(cap(format!("driver allocated {samples} samples for a 4x renderbuffer")));
+            return Err(cap(format!(
+                "4x sample count required, driver allocated color={samples}, depth={depth_samples}"
+            )));
         }
         eprintln!(
             "[g12] fbo_msaa_resolve: GLES RGBA8 + DEPTH24_STENCIL8 renderbuffers, {samples} samples, blit resolve"
@@ -207,7 +210,7 @@ impl G12Msaa {
             vbo,
             n_opaque: n_opaque as i32,
             n_alpha: n_alpha as i32,
-            samples: if samples > 0 { samples as u32 } else { g12::MSAA_SAMPLES },
+            samples: samples as u32,
         })
     }
 
