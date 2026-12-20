@@ -450,6 +450,17 @@ fn create_pipeline_subpass(
     layout: VkPipelineLayout,
     desc: &PipelineDesc,
 ) -> Result<VkPipeline, String> {
+    create_pipeline_samples(ctx, rp, subpass, layout, desc, VK_SAMPLE_COUNT_1_BIT)
+}
+
+fn create_pipeline_samples(
+    ctx: &VkContext,
+    rp: VkRenderPass,
+    subpass: u32,
+    layout: VkPipelineLayout,
+    desc: &PipelineDesc,
+    samples: VkFlags,
+) -> Result<VkPipeline, String> {
     let vsm = make_shader_module(ctx, desc.vs)?;
     let fsm = match make_shader_module(ctx, desc.fs) {
         Ok(m) => m,
@@ -532,7 +543,7 @@ fn create_pipeline_subpass(
         sType: VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
         pNext: std::ptr::null(),
         flags: 0,
-        rasterizationSamples: VK_SAMPLE_COUNT_1_BIT,
+        rasterizationSamples: samples,
         sampleShadingEnable: VK_FALSE,
         minSampleShading: 1.0,
         pSampleMask: std::ptr::null(),
