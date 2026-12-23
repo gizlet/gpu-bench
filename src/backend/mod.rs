@@ -58,9 +58,7 @@ pub fn full_frame_verifier(test: BenchTest) -> Option<FrameVerifier> {
         BenchTest::Full(score::FullTestId::FboMsaaResolve) => {
             Some(|rgba, chain, _| crate::cpu_ref_g12::verify_msaa_frame(rgba, chain))
         }
-        BenchTest::Full(score::FullTestId::TexCompressed) => {
-            Some(|rgba, chain, _| crate::cpu_ref_g12::verify_texc_frame(rgba, chain))
-        }
+        BenchTest::Full(score::FullTestId::TexCompressed) => Some(crate::cpu_ref_g12::verify_texc_frame),
         BenchTest::Full(score::FullTestId::ComputeSsbo) => {
             Some(|rgba, chain, _| crate::cpu_ref_g12::verify_cs_frame(rgba, chain))
         }
@@ -75,6 +73,10 @@ pub fn full_frame_verifier(test: BenchTest) -> Option<FrameVerifier> {
         }
         BenchTest::Full(score::FullTestId::StreamSplitIndexed) => {
             Some(|rgba, chain, _| crate::split_indexed::verify(rgba, chain))
+        }
+        BenchTest::Full(score::FullTestId::Packed16FboEs2) => Some(crate::packed16_fbo::verify),
+        BenchTest::Full(score::FullTestId::MultisamplerDynamicRop) => {
+            Some(|rgba, chain, _| crate::multisampler_rop::verify(rgba, chain))
         }
         BenchTest::Full(score::FullTestId::FboFeedbackAtlas) => {
             Some(|rgba, chain, _| crate::cpu_ref_atlas::verify_atlas_frame(rgba, chain))
@@ -363,5 +365,95 @@ mod tests {
             j += wc;
         }
         assert!(has_idx0 && has_idx1, "dual-source shader must decorate outputs with Index 0 and Index 1");
+    }
+
+    #[test]
+    fn vulkan_combined_sampler_spirv_modules_use_sampled_image_globals() {
+        use std::collections::HashMap;
+        for (name, w) in
+            [("G11_MROP_PASS1_FRAG", spv::G11_MROP_PASS1_FRAG), ("G11_MROP_COMP_FRAG", spv::G11_MROP_COMP_FRAG)]
+        {
+            assert!(w.len() >= 5 && w[0] == 0x0723_0203 && w[1] == 0x0001_0000, "{name}: bad SPIR-V 1.0 header");
+            let bound = w[3];
+            let mut img_arrayed: HashMap<u32, u32> = HashMap::new(); // img_ty -> arrayed
+            let mut si_to_img: HashMap<u32, u32> = HashMap::new(); // si_ty -> img_ty
+            let mut ptr_to_si: HashMap<u32, u32> = HashMap::new(); // ptr_ty -> si_ty
+            let mut bindings: HashMap<u32, u32> = HashMap::new(); // var_id -> binding
+            let mut sets: HashMap<u32, u32> = HashMap::new(); // var_id -> set
+            let mut si_vars: HashMap<u32, u32> = HashMap::new(); // var_id -> si_ty
+            let mut si_loads: HashMap<u32, u32> = HashMap::new(); // load_id -> si_ty
+            let mut sample_ops = 0usize;
+
+            let mut i = 5usize;
+            while i < w.len() {
+                let wc = (w[i] >> 16) as usize;
+                let op = w[i] & 0xFFFF;
+                assert!(wc > 0 && i + wc <= w.len(), "{name}: truncated instruction at {i}");
+                let inst = &w[i..i + wc];
+                match op {
+                    25 if wc >= 9 => {
+                        assert!(inst[1] < bound);
+                        img_arrayed.insert(inst[1], inst[5]);
+                    }
+                    26 => panic!("{name}: unexpected OpTypeSampler left in combined-sampler shader"),
+                    27 if wc == 3 => {
+                        assert!(inst[1] < bound && img_arrayed.contains_key(&inst[2]));
+                        si_to_img.insert(inst[1], inst[2]);
+                    }
+                    32 if wc == 4 && inst[2] == 0 => {
+                        if si_to_img.contains_key(&inst[3]) {
+                            ptr_to_si.insert(inst[1], inst[3]);
+                        }
+                    }
+                    59 if wc >= 4 && inst[3] == 0 => {
+                        if let Some(&si_ty) = ptr_to_si.get(&inst[1]) {
+                            si_vars.insert(inst[2], si_ty);
+                        }
+                    }
+                    61 if wc >= 4 => {
+                        if let Some(&si_ty) = si_vars.get(&inst[3]) {
+                            assert_eq!(inst[1], si_ty, "{name}: OpLoad result type mismatch");
+                            si_loads.insert(inst[2], si_ty);
+                        }
+                    }
+                    71 if wc >= 4 => {
+                        if inst[2] == 33 {
+                            bindings.insert(inst[1], inst[3]);
+                        } else if inst[2] == 34 {
+                            sets.insert(inst[1], inst[3]);
+                        }
+                    }
+                    86 => panic!("{name}: unexpected OpSampledImage left in combined-sampler shader"),
+                    87..=94 if wc >= 4 => {
+                        assert!(
+                            si_loads.contains_key(&inst[3]),
+                            "{name}: image sample operand %{} is not loaded from a combined sampler global",
+                            inst[3]
+                        );
+                        sample_ops += 1;
+                    }
+                    _ => {}
+                }
+                i += wc;
+            }
+
+            assert_eq!(si_vars.len(), 3, "{name}: expected 3 OpTypeSampledImage UniformConstant globals");
+            assert!(sample_ops >= 4, "{name}: expected >= 4 image sample ops, got {sample_ops}");
+            let mut found_bindings: Vec<(u32, u32)> = si_vars
+                .iter()
+                .map(|(&var_id, &si_ty)| {
+                    assert_eq!(sets.get(&var_id), Some(&0), "{name}: var %{var_id} not in set 0");
+                    let b = *bindings.get(&var_id).expect("missing Binding decoration");
+                    let arrayed = img_arrayed[&si_to_img[&si_ty]];
+                    (b, arrayed)
+                })
+                .collect();
+            found_bindings.sort();
+            assert_eq!(
+                found_bindings,
+                vec![(1, 0), (2, 0), (3, 1)],
+                "{name}: expected bindings 1 (2D), 2 (2D), 3 (2D_ARRAY)"
+            );
+        }
     }
 }

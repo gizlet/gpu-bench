@@ -1,12 +1,12 @@
-//! Basic (6) and Full (12 groups, 34 tests) test definitions, per-API
+//! Basic (6) and Full (12 groups, 36 tests) test definitions, per-API
 //! applicability matrices, reference values and weighted geometric scoring.
 
 use crate::api::{GraphicsApi, Suite, TestMode};
 
 /// Changes whenever any workload's geometry, pass count or anti-cheat chain changes.
-pub const BENCH_VERSION: u32 = 10;
+pub const BENCH_VERSION: u32 = 11;
 /// Names the reference values in effect (calibrated/targeted at R36S V30 Mali-G31).
-pub const REFERENCE: &str = "r36s-v30-v4.3";
+pub const REFERENCE: &str = "r36s-v30-v4.4";
 /// G1–G11 keep their v3 relative balance; G12 takes the remaining 12 % of the Full composite.
 const PRIOR_SCALE: f64 = 0.88;
 /// Every scored test renders into a 4-FBO ring of this off-screen size.
@@ -156,7 +156,7 @@ impl FullGroup {
     }
 }
 
-/// Full suite: all 32 deterministic coverage + throughput tests.
+/// Full suite: all 36 deterministic coverage + throughput tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FullTestId {
     AluFp32Trans,
@@ -188,6 +188,8 @@ pub enum FullTestId {
     ShaderUbershader,
     FboFeedbackAtlas,
     StreamSplitIndexed,
+    Packed16FboEs2,
+    MultisamplerDynamicRop,
     ShaderRegPressure,
     FboMsaaResolve,
     TexCompressed,
@@ -195,7 +197,7 @@ pub enum FullTestId {
     ComputeSsbo,
 }
 
-/// Any benchmark test across Basic (6) and Full (34).
+/// Any benchmark test across Basic (6) and Full (36).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BenchTest {
     Basic(TestId),
@@ -303,7 +305,7 @@ const SPECS: [Spec; 6] = [
     },
 ];
 
-const FULL_SPECS: [FullSpec; 34] = [
+const FULL_SPECS: [FullSpec; 36] = [
     FullSpec {
         key: "alu_fp32_trans",
         group: FullGroup::G1Fp32Math,
@@ -804,6 +806,42 @@ const FULL_SPECS: [FullSpec; 34] = [
         en_about: "32 draws streaming 28B/36B + 8B vertex records and variable dense and sparse 16-bit indices",
     },
     FullSpec {
+        key: "packed16_fbo_es2",
+        group: FullGroup::G11EngineFramegraph,
+        unit: "MPix/s",
+        // Provisional v11 target, pending calibration on the reference board.
+        reference: 45.0,
+        tolerance: 8,
+        es2_tolerance: 8,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "16 位压缩纹理与 RGB565 FBO",
+        en: "Packed 16-bit Tex & RGB565 FBO",
+        zh_about: "565/4444/5551 纹理、RGB565 离屏 FBO、6 独立顶点属性及无版本头 GLSL ES 1.00 习惯写法",
+        en_about: "565/4444/5551 textures, RGB565 FBO, 6 unpacked attrs, versionless GLSL ES 1.00, gl_FragColor RMW, mat3 col & distance",
+    },
+    FullSpec {
+        key: "multisampler_dynamic_rop",
+        group: FullGroup::G11EngineFramegraph,
+        unit: "MPix/s",
+        // Provisional v11 target, pending calibration on the reference board.
+        reference: 48.0,
+        tolerance: 4,
+        es2_tolerance: 4,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "组合采样器与动态模板常量混合",
+        en: "Combined Samplers & Dynamic ROP",
+        zh_about: "3 组合采样器（A8B8G8R8 + 单层 2D 数组 FBO）、动态模板参考与常量色混合及三角扇绘制",
+        en_about: "3 combined samplers (A8B8G8R8 + 1-layer 2D array FBO), BOTTOM_OF_PIPE dep, dynamic stencil/blend & TRIANGLE_FAN",
+    },
+    FullSpec {
         key: "shader_reg_pressure",
         group: FullGroup::G12HwFeatures,
         unit: "MPix/s",
@@ -846,15 +884,15 @@ const FULL_SPECS: [FullSpec; 34] = [
         reference: 160.0,
         tolerance: 3,
         es2_tolerance: 3,
-        es2: TestMode::Na,
+        es2: TestMode::Core,
         es3: TestMode::Core,
         vk: TestMode::Core,
-        es2_note_zh: "需要 GLES 3.0 ETC2 与 ASTC LDR",
-        es2_note_en: "needs GLES 3.0 ETC2 + ASTC LDR",
-        zh: "ETC2 / ASTC 压缩纹理",
-        en: "ETC2 & ASTC Textures",
-        zh_about: "硬件解码 ETC2 RGB8（平面+差分块）与 ASTC 4×4 LDR，每像素 8 次采样；无软件解码回退",
-        en_about: "Hardware ETC2 RGB8 (planar + differential) and ASTC 4x4 LDR, 8 taps/pixel, no software decode",
+        es2_note_zh: "ES 2.0 测 ETC1 RGB8 (OES)",
+        es2_note_en: "ES 2.0 tests ETC1 RGB8 (OES)",
+        zh: "ETC1 / ETC2 / ASTC 压缩纹理",
+        en: "ETC1/ETC2 & ASTC Textures",
+        zh_about: "硬件解码压缩纹理（ES2: ETC1 RGB8；ES3/VK: ETC2 RGB8 + ASTC 4×4 LDR），每像素 8 次采样，无软件回退",
+        en_about: "Hardware compressed textures (ES2: ETC1 RGB8; ES3/VK: ETC2 RGB8 + ASTC 4x4 LDR), 8 taps/px, no SW decode",
     },
     FullSpec {
         key: "tex_3d_array_cube",
@@ -909,7 +947,7 @@ impl TestId {
 }
 
 impl FullTestId {
-    pub const ALL: [FullTestId; 34] = [
+    pub const ALL: [FullTestId; 36] = [
         FullTestId::AluFp32Trans,
         FullTestId::AluFp32Special,
         FullTestId::CfBranchDiv,
@@ -939,6 +977,8 @@ impl FullTestId {
         FullTestId::ShaderUbershader,
         FullTestId::FboFeedbackAtlas,
         FullTestId::StreamSplitIndexed,
+        FullTestId::Packed16FboEs2,
+        FullTestId::MultisamplerDynamicRop,
         FullTestId::ShaderRegPressure,
         FullTestId::FboMsaaResolve,
         FullTestId::TexCompressed,
@@ -1227,14 +1267,14 @@ mod tests {
     #[test]
     fn full_applicability_matches_spec() {
         assert_eq!(FullGroup::ALL.len(), 12);
-        assert_eq!(FullTestId::ALL.len(), 34);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 34);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 33);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 25);
+        assert_eq!(FullTestId::ALL.len(), 36);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 36);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 35);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 28);
         let es2_core = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Core).count();
         let es2_red = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Reduced).count();
         let es2_na = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Na).count();
-        assert_eq!((es2_core, es2_red, es2_na), (17, 8, 9));
+        assert_eq!((es2_core, es2_red, es2_na), (20, 8, 8));
         assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Gles2), TestMode::Core);
         assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Gles3), TestMode::Core);
         assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Vulkan), TestMode::Na);
@@ -1246,6 +1286,9 @@ mod tests {
             FullTestId::StreamDynamicDraw,
             FullTestId::FboFeedbackAtlas,
             FullTestId::StreamSplitIndexed,
+            FullTestId::Packed16FboEs2,
+            FullTestId::MultisamplerDynamicRop,
+            FullTestId::TexCompressed,
         ] {
             assert_eq!(id.mode_for(GraphicsApi::Gles2), TestMode::Core);
             assert_eq!(id.mode_for(GraphicsApi::Gles3), TestMode::Core);

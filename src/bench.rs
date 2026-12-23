@@ -843,7 +843,7 @@ mod tests {
         assert_eq!(full_es3.tests.len(), crate::score::FullTestId::ALL.len());
         // At two measured seconds, include warmup, the 10% measurement
         // allowance, per-worker overhead and a half-second startup cost.
-        for (api, applicable) in [(GraphicsApi::Gles3, 34), (GraphicsApi::Gles2, 25), (GraphicsApi::Vulkan, 33)] {
+        for (api, applicable) in [(GraphicsApi::Gles3, 36), (GraphicsApi::Gles2, 28), (GraphicsApi::Vulkan, 35)] {
             let plan = Plan::full(api, 2.0, false);
             let seconds = 0.5 + f64::from(applicable) * 2.85;
             assert!((plan.estimate() - seconds).abs() < 1e-9, "{api:?}: {}", plan.estimate());

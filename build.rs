@@ -93,6 +93,10 @@ fn main() {
             words = patch_spv_subpass_input(&words, 1, 0)
                 .unwrap_or_else(|e| panic!("subpassInput SPIR-V patch failed in {}: {e}", path.display()));
         }
+        if src.contains("// @combined_samplers") {
+            words = patch_spv_combined_samplers(&words)
+                .unwrap_or_else(|e| panic!("combined_samplers SPIR-V patch failed in {}: {e}", path.display()));
+        }
 
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap();
         let ident = format!("{}_{}", stem.to_ascii_uppercase(), ext.to_ascii_uppercase());
@@ -252,6 +256,209 @@ fn patch_spv_subpass_input(words: &[u32], target_binding: u32, input_att_idx: u3
 
     if !inserted_cap || !patched_img_type || !inserted_att_idx {
         return Err(format!("incomplete patch: cap={inserted_cap} img={patched_img_type} att_idx={inserted_att_idx}"));
+    }
+    Ok(out)
+}
+
+/// Converts `naga`-emitted separate `texture2D`/`texture2DArray` + `sampler` globals
+/// into spec-compliant SPIR-V 1.0 `OpTypeSampledImage` `UniformConstant` globals
+/// (`VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER`), removing the dummy sampler global
+/// and `OpSampledImage` combinators.
+fn patch_spv_combined_samplers(words: &[u32]) -> Result<Vec<u32>, String> {
+    use std::collections::{BTreeSet, HashMap, HashSet};
+
+    const SPV_MAGIC: u32 = 0x0723_0203;
+    const OP_NAME: u32 = 5;
+    const OP_TYPE_IMAGE: u32 = 25;
+    const OP_TYPE_SAMPLER: u32 = 26;
+    const OP_TYPE_SAMPLED_IMAGE: u32 = 27;
+    const OP_TYPE_POINTER: u32 = 32;
+    const OP_VARIABLE: u32 = 59;
+    const OP_LOAD: u32 = 61;
+    const OP_DECORATE: u32 = 71;
+    const OP_SAMPLED_IMAGE: u32 = 86;
+    const SC_UNIFORM_CONSTANT: u32 = 0;
+
+    if words.len() < 5 || words[0] != SPV_MAGIC {
+        return Err("invalid SPIR-V header".into());
+    }
+
+    let mut image_types: HashSet<u32> = HashSet::new();
+    let mut sampler_types: HashSet<u32> = HashSet::new();
+    let mut orig_si_to_img: HashMap<u32, u32> = HashMap::new();
+    let mut ptrs: HashMap<u32, (u32, u32)> = HashMap::new();
+    let mut vars: Vec<(u32, u32, u32)> = Vec::new();
+    let mut loads: Vec<(u32, u32, u32)> = Vec::new();
+    let mut sampled_images: Vec<(u32, u32, u32)> = Vec::new(); // (res_id, img_val, samp_val)
+
+    let mut i = 5usize;
+    while i < words.len() {
+        let head = words[i];
+        let wc = (head >> 16) as usize;
+        let op = head & 0xFFFF;
+        if wc == 0 || i + wc > words.len() {
+            return Err(format!("truncated SPIR-V instruction at word {i}"));
+        }
+        let inst = &words[i..i + wc];
+        match op {
+            OP_TYPE_IMAGE if wc >= 9 && inst[7] == 1 => {
+                image_types.insert(inst[1]);
+            }
+            OP_TYPE_SAMPLER if wc == 2 => {
+                sampler_types.insert(inst[1]);
+            }
+            OP_TYPE_SAMPLED_IMAGE if wc == 3 => {
+                orig_si_to_img.insert(inst[1], inst[2]);
+            }
+            OP_TYPE_POINTER if wc == 4 => {
+                ptrs.insert(inst[1], (inst[2], inst[3]));
+            }
+            OP_VARIABLE if wc >= 4 => {
+                vars.push((inst[2], inst[1], inst[3]));
+            }
+            OP_LOAD if wc >= 4 => {
+                loads.push((inst[2], inst[1], inst[3]));
+            }
+            OP_SAMPLED_IMAGE if wc == 5 => {
+                sampled_images.push((inst[2], inst[3], inst[4]));
+            }
+            _ => {}
+        }
+        i += wc;
+    }
+
+    let mut img_vars: HashMap<u32, u32> = HashMap::new();
+    let mut samp_vars: HashSet<u32> = HashSet::new();
+    for &(var_id, ptr_ty, sc) in &vars {
+        if sc != SC_UNIFORM_CONSTANT {
+            continue;
+        }
+        if let Some(&(psc, pointee)) = ptrs.get(&ptr_ty) {
+            if psc == SC_UNIFORM_CONSTANT {
+                if image_types.contains(&pointee) {
+                    img_vars.insert(var_id, pointee);
+                } else if sampler_types.contains(&pointee) {
+                    samp_vars.insert(var_id);
+                }
+            }
+        }
+    }
+    if img_vars.is_empty() || samp_vars.is_empty() {
+        return Err(format!(
+            "expected sampled image and sampler globals (img={}, samp={})",
+            img_vars.len(),
+            samp_vars.len()
+        ));
+    }
+
+    let mut samp_ptr_tys: HashSet<u32> = HashSet::new();
+    for (&ptr_ty, &(_, pointee)) in &ptrs {
+        if sampler_types.contains(&pointee) {
+            samp_ptr_tys.insert(ptr_ty);
+        }
+    }
+
+    let mut img_loads: HashMap<u32, u32> = HashMap::new();
+    let mut samp_loads: HashSet<u32> = HashSet::new();
+    for &(load_id, _res_ty, ptr_id) in &loads {
+        if let Some(&img_ty) = img_vars.get(&ptr_id) {
+            img_loads.insert(load_id, img_ty);
+        } else if samp_vars.contains(&ptr_id) {
+            samp_loads.insert(load_id);
+        }
+    }
+
+    let mut val_remap: HashMap<u32, u32> = HashMap::new();
+    for &(res_id, img_val, samp_val) in &sampled_images {
+        if !img_loads.contains_key(&img_val) || !samp_loads.contains(&samp_val) {
+            return Err(format!("unexpected OpSampledImage %{res_id} operands (%{img_val}, %{samp_val})"));
+        }
+        val_remap.insert(res_id, img_val);
+    }
+    if val_remap.is_empty() {
+        return Err("no OpSampledImage instructions found to collapse".into());
+    }
+
+    let unique_img_tys: BTreeSet<u32> = img_vars.values().copied().collect();
+    let mut next_id = words[3];
+    let mut new_si_for_img: HashMap<u32, u32> = HashMap::new();
+    let mut new_ptr_for_img: HashMap<u32, u32> = HashMap::new();
+    for img_ty in unique_img_tys {
+        let si_ty = next_id;
+        let ptr_si_ty = next_id + 1;
+        next_id += 2;
+        new_si_for_img.insert(img_ty, si_ty);
+        new_ptr_for_img.insert(img_ty, ptr_si_ty);
+    }
+    let mut type_remap: HashMap<u32, u32> = HashMap::new();
+    for (&orig_si, &img_ty) in &orig_si_to_img {
+        if let Some(&new_si) = new_si_for_img.get(&img_ty) {
+            type_remap.insert(orig_si, new_si);
+        }
+    }
+
+    let mut removed_ids: HashSet<u32> = HashSet::new();
+    removed_ids.extend(&samp_vars);
+    removed_ids.extend(&samp_loads);
+    removed_ids.extend(&samp_ptr_tys);
+    removed_ids.extend(&sampler_types);
+    removed_ids.extend(val_remap.keys().copied());
+    removed_ids.extend(type_remap.keys().copied());
+
+    let mut out = Vec::with_capacity(words.len() + 16);
+    out.extend_from_slice(&[words[0], words[1], words[2], next_id, words[4]]);
+
+    let mut rewritten_samples = 0usize;
+    i = 5;
+    while i < words.len() {
+        let head = words[i];
+        let wc = (head >> 16) as usize;
+        let op = head & 0xFFFF;
+        let inst = &words[i..i + wc];
+
+        match op {
+            OP_NAME if wc >= 2 && removed_ids.contains(&inst[1]) => {}
+            OP_DECORATE if wc >= 2 && removed_ids.contains(&inst[1]) => {}
+            OP_TYPE_SAMPLER if wc == 2 && sampler_types.contains(&inst[1]) => {}
+            OP_TYPE_POINTER if wc == 4 && samp_ptr_tys.contains(&inst[1]) => {}
+            OP_TYPE_SAMPLED_IMAGE if wc == 3 && type_remap.contains_key(&inst[1]) => {}
+            OP_TYPE_IMAGE if wc >= 9 && new_si_for_img.contains_key(&inst[1]) => {
+                out.extend_from_slice(inst);
+                let si_ty = new_si_for_img[&inst[1]];
+                let ptr_si_ty = new_ptr_for_img[&inst[1]];
+                out.extend_from_slice(&[(3 << 16) | OP_TYPE_SAMPLED_IMAGE, si_ty, inst[1]]);
+                out.extend_from_slice(&[(4 << 16) | OP_TYPE_POINTER, ptr_si_ty, SC_UNIFORM_CONSTANT, si_ty]);
+            }
+            OP_VARIABLE if wc >= 4 && samp_vars.contains(&inst[2]) => {}
+            OP_VARIABLE if wc >= 4 && img_vars.contains_key(&inst[2]) => {
+                let mut copy = inst.to_vec();
+                copy[1] = new_ptr_for_img[&img_vars[&inst[2]]];
+                out.extend_from_slice(&copy);
+            }
+            OP_LOAD if wc >= 4 && samp_loads.contains(&inst[2]) => {}
+            OP_LOAD if wc >= 4 && img_loads.contains_key(&inst[2]) => {
+                let mut copy = inst.to_vec();
+                copy[1] = new_si_for_img[&img_loads[&inst[2]]];
+                out.extend_from_slice(&copy);
+            }
+            OP_SAMPLED_IMAGE if wc == 5 && val_remap.contains_key(&inst[2]) => {}
+            87..=94 | 109 if wc >= 4 => {
+                let mut copy = inst.to_vec();
+                if let Some(&mapped) = val_remap.get(&copy[3]) {
+                    copy[3] = mapped;
+                    rewritten_samples += 1;
+                }
+                out.extend_from_slice(&copy);
+            }
+            _ => {
+                out.extend_from_slice(inst);
+            }
+        }
+        i += wc;
+    }
+
+    if rewritten_samples == 0 {
+        return Err("combined_samplers patch rewrote zero image sample instructions".into());
     }
     Ok(out)
 }

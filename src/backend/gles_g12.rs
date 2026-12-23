@@ -278,8 +278,24 @@ impl GlesWorkload for G12Msaa {
 }
 
 // ============================================================================
-// G12.3 tex_compressed
+// G12.3 tex_compressed (ES2: ETC1 RGB8 OES; ES3/GL33: ETC2 RGB8 + ASTC 4x4 LDR)
 // ============================================================================
+
+const TEXC_ES2_FS: &str = "
+VARY vec2 vUv;
+uniform sampler2D uEtc;
+uniform vec4 uParams;
+vec3 tapE(vec2 p, vec2 o) {
+    vec2 t = mod(p + o, 256.0);
+    return TEX(uEtc, (t + 0.5) / 256.0).rgb;
+}
+void main() {
+    vec2 p = floor(gl_FragCoord.xy) + vec2(uParams.y, 0.0);
+    vec3 e = tapE(p, vec2(0.0, 0.0)) + tapE(p, vec2(97.0, 31.0)) + tapE(p, vec2(53.0, 149.0)) + tapE(p, vec2(211.0, 77.0))
+           + tapE(p, vec2(13.0, 190.0)) + tapE(p, vec2(150.0, 9.0)) + tapE(p, vec2(71.0, 71.0)) + tapE(p, vec2(230.0, 201.0));
+    FRAG = vec4(e * 0.125, 1.0);
+}
+";
 
 const TEXC_FS: &str = "
 VARY vec2 vUv;
@@ -303,6 +319,7 @@ void main() {
 ";
 
 struct G12TexCompressed {
+    es2_etc1: bool,
     prog: GLuint,
     tex: [GLuint; 2],
     vbo: GLuint,
@@ -318,62 +335,88 @@ struct G12TexCompressed {
 impl G12TexCompressed {
     fn new(ctx: &GlContext) -> Result<Self, String> {
         let gl = &ctx.gl;
-        require_es3(ctx, "ETC2 / ASTC sampling")?;
         let Some(ctex) = gl.compressed_tex_image_2d else {
             return Err(cap("glCompressedTexImage2D unavailable"));
         };
-        let etc2_ok = !ctx.dialect.is_gl33()
-            || has_extension_token(&ctx.extensions, "GL_ARB_ES3_compatibility")
-            || ctx.gl_version >= (4, 3);
-        let astc_ok = has_extension_token(&ctx.extensions, "GL_KHR_texture_compression_astc_ldr")
-            || has_extension_token(&ctx.extensions, "GL_OES_texture_compression_astc");
-        if !etc2_ok || !astc_ok {
-            let mut missing = Vec::new();
-            if !etc2_ok {
-                missing.push("ETC2 (GL_COMPRESSED_RGB8_ETC2)");
-            }
-            if !astc_ok {
-                missing.push("ASTC LDR (GL_KHR_texture_compression_astc_ldr)");
-            }
-            return Err(cap(format!("{} lacks {}", ver_label(ctx), missing.join(" and "))));
-        }
+        let es2_etc1 = ctx.dialect.is_es2();
         let mut tex = [0u32; 2];
         let _ = drain_gl_errors(gl);
-        unsafe {
-            (gl.gen_textures)(2, tex.as_mut_ptr());
-            (gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 1);
-            for (i, (fmt, data)) in [
-                (GL_COMPRESSED_RGB8_ETC2, g12::etc2_texture_bytes()),
-                (GL_COMPRESSED_RGBA_ASTC_4X4_KHR, g12::astc_texture_bytes()),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                (gl.bind_texture)(GL_TEXTURE_2D, tex[i]);
-                ctex(GL_TEXTURE_2D, 0, fmt, 256, 256, 0, data.len() as GLsizei, data.as_ptr().cast());
+        if es2_etc1 {
+            if !has_extension_token(&ctx.extensions, "GL_OES_compressed_ETC1_RGB8_texture") {
+                return Err(cap(format!("{} lacks ETC1 (GL_OES_compressed_ETC1_RGB8_texture)", ver_label(ctx))));
+            }
+            let data = g12::etc1_texture_bytes();
+            unsafe {
+                (gl.gen_textures)(1, &mut tex[0]);
+                (gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 1);
+                (gl.bind_texture)(GL_TEXTURE_2D, tex[0]);
+                ctex(GL_TEXTURE_2D, 0, GL_ETC1_RGB8_OES, 256, 256, 0, data.len() as GLsizei, data.as_ptr().cast());
                 (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR as GLint);
                 (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR as GLint);
                 (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT as GLint);
                 (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT as GLint);
                 if let Some(err) = drain_gl_errors(gl) {
-                    (gl.delete_textures)(2, tex.as_ptr());
-                    let name = if i == 0 { "ETC2 RGB8" } else { "ASTC 4x4" };
-                    return Err(cap(format!("glCompressedTexImage2D({name}) rejected with 0x{err:x}")));
+                    (gl.delete_textures)(1, &tex[0]);
+                    return Err(cap(format!("glCompressedTexImage2D(ETC1 RGB8 OES) rejected with 0x{err:x}")));
                 }
             }
+            eprintln!("[g12] tex_compressed: GL_ETC1_RGB8_OES 256x256 (8 taps/px), LINEAR");
+        } else {
+            let etc2_ok = !ctx.dialect.is_gl33()
+                || has_extension_token(&ctx.extensions, "GL_ARB_ES3_compatibility")
+                || ctx.gl_version >= (4, 3);
+            let astc_ok = has_extension_token(&ctx.extensions, "GL_KHR_texture_compression_astc_ldr")
+                || has_extension_token(&ctx.extensions, "GL_OES_texture_compression_astc");
+            if !etc2_ok || !astc_ok {
+                let mut missing = Vec::new();
+                if !etc2_ok {
+                    missing.push("ETC2 (GL_COMPRESSED_RGB8_ETC2)");
+                }
+                if !astc_ok {
+                    missing.push("ASTC LDR (GL_KHR_texture_compression_astc_ldr)");
+                }
+                return Err(cap(format!("{} lacks {}", ver_label(ctx), missing.join(" and "))));
+            }
+            unsafe {
+                (gl.gen_textures)(2, tex.as_mut_ptr());
+                (gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 1);
+                for (i, (fmt, data)) in [
+                    (GL_COMPRESSED_RGB8_ETC2, g12::etc2_texture_bytes()),
+                    (GL_COMPRESSED_RGBA_ASTC_4X4_KHR, g12::astc_texture_bytes()),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    (gl.bind_texture)(GL_TEXTURE_2D, tex[i]);
+                    ctex(GL_TEXTURE_2D, 0, fmt, 256, 256, 0, data.len() as GLsizei, data.as_ptr().cast());
+                    (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR as GLint);
+                    (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR as GLint);
+                    (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT as GLint);
+                    (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT as GLint);
+                    if let Some(err) = drain_gl_errors(gl) {
+                        (gl.delete_textures)(2, tex.as_ptr());
+                        let name = if i == 0 { "ETC2 RGB8" } else { "ASTC 4x4" };
+                        return Err(cap(format!("glCompressedTexImage2D({name}) rejected with 0x{err:x}")));
+                    }
+                }
+            }
+            eprintln!(
+                "[g12] tex_compressed: GL_COMPRESSED_RGB8_ETC2 + GL_COMPRESSED_RGBA_ASTC_4x4_KHR 256x256, LINEAR"
+            );
         }
-        eprintln!("[g12] tex_compressed: GL_COMPRESSED_RGB8_ETC2 + GL_COMPRESSED_RGBA_ASTC_4x4_KHR 256x256, LINEAR");
         let vs = format!("{}{}", sh::vs_header(ctx.dialect), sh::QUAD_VS);
-        let fs = format!("{}{}", sh::fs_header(ctx.dialect), TEXC_FS);
+        let fs_body = if es2_etc1 { TEXC_ES2_FS } else { TEXC_FS };
+        let fs = format!("{}{}", sh::fs_header(ctx.dialect), fs_body);
         let prog = gl.compile_program(&vs, &fs, &[(0, "aPos"), (1, "aUv")])?;
         let (vbo, ebo) = make_unit_quad(gl);
         Ok(Self {
+            es2_etc1,
             u_pos: gl.uloc(prog, c"uPosScaleBias"),
             u_uv: gl.uloc(prog, c"uUvLayer"),
             u_z: gl.uloc(prog, c"uZ"),
             u_params: gl.uloc(prog, c"uParams"),
             u_etc: gl.uloc(prog, c"uEtc"),
-            u_astc: gl.uloc(prog, c"uAstc"),
+            u_astc: if es2_etc1 { -1 } else { gl.uloc(prog, c"uAstc") },
             prog,
             tex,
             vbo,
@@ -393,9 +436,11 @@ impl G12TexCompressed {
             (gl.active_texture)(GL_TEXTURE0);
             (gl.bind_texture)(GL_TEXTURE_2D, self.tex[0]);
             (gl.uniform1i)(self.u_etc, 0);
-            (gl.active_texture)(GL_TEXTURE0 + 1);
-            (gl.bind_texture)(GL_TEXTURE_2D, self.tex[1]);
-            (gl.uniform1i)(self.u_astc, 1);
+            if !self.es2_etc1 {
+                (gl.active_texture)(GL_TEXTURE0 + 1);
+                (gl.bind_texture)(GL_TEXTURE_2D, self.tex[1]);
+                (gl.uniform1i)(self.u_astc, 1);
+            }
             draw_unit_quad(gl, self.vbo, self.ebo);
             (gl.active_texture)(GL_TEXTURE0);
         }
@@ -414,12 +459,16 @@ impl GlesWorkload for G12TexCompressed {
     }
     fn probe(&mut self, ctx: &GlContext, _fbo: GLuint) -> Vec<Probe> {
         self.draw(&ctx.gl, 0.0);
-        g12::g12_texc_probes()
+        g12::g12_texc_probes_for(ctx.info.api)
     }
     fn destroy(&mut self, gl: &GlFns) {
         unsafe {
             (gl.delete_program)(self.prog);
-            (gl.delete_textures)(2, self.tex.as_ptr());
+            if self.es2_etc1 {
+                (gl.delete_textures)(1, &self.tex[0]);
+            } else {
+                (gl.delete_textures)(2, self.tex.as_ptr());
+            }
             (gl.delete_buffers)(2, [self.vbo, self.ebo].as_ptr());
         }
     }

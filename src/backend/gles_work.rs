@@ -25,6 +25,12 @@ mod atlas;
 #[path = "gles_split.rs"]
 mod split;
 
+#[path = "gles_packed16.rs"]
+mod packed16;
+
+#[path = "gles_mrop.rs"]
+mod mrop;
+
 const BATCH_TARGET: f64 = 0.1;
 const MAX_BATCH: u32 = 20_000;
 const RING_LEN: usize = 4;
@@ -742,6 +748,8 @@ fn create_workload(ctx: &GlContext, test: BenchTest) -> Result<Box<dyn GlesWorkl
         BenchTest::Full(FullTestId::RopBlendExtended) => Ok(Box::new(G10BlendExtended::new(ctx)?)),
         BenchTest::Full(FullTestId::FboMultipassChain) => Ok(Box::new(G11MultipassChain::new(ctx)?)),
         BenchTest::Full(FullTestId::StreamSplitIndexed) => Ok(Box::new(split::GlesSplit::new(ctx)?)),
+        BenchTest::Full(FullTestId::Packed16FboEs2) => Ok(Box::new(packed16::GlesPacked16Fbo::new(ctx)?)),
+        BenchTest::Full(FullTestId::MultisamplerDynamicRop) => Ok(Box::new(mrop::GlesMultisamplerRop::new(ctx)?)),
         BenchTest::Full(FullTestId::StreamDynamicDraw) => Ok(Box::new(G11StreamDynamicDraw::new(ctx)?)),
         BenchTest::Full(FullTestId::ShaderUbershader) => Ok(Box::new(G11Ubershader::new(ctx)?)),
         BenchTest::Full(

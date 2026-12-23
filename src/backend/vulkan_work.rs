@@ -28,6 +28,12 @@ mod atlas;
 #[path = "vulkan_split.rs"]
 mod split;
 
+#[path = "vulkan_packed16.rs"]
+mod packed16;
+
+#[path = "vulkan_mrop.rs"]
+mod mrop;
+
 const BATCH_TARGET: f64 = 0.1;
 const MAX_BATCH: u32 = 20_000;
 const RING_LEN: usize = 4;
@@ -467,6 +473,26 @@ fn create_pipeline_samples(
     desc: &PipelineDesc,
     samples: VkFlags,
 ) -> Result<VkPipeline, String> {
+    create_pipeline_with_dyn_states(
+        ctx,
+        rp,
+        subpass,
+        layout,
+        desc,
+        samples,
+        &[VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR],
+    )
+}
+
+fn create_pipeline_with_dyn_states(
+    ctx: &VkContext,
+    rp: VkRenderPass,
+    subpass: u32,
+    layout: VkPipelineLayout,
+    desc: &PipelineDesc,
+    samples: VkFlags,
+    dyn_states: &[u32],
+) -> Result<VkPipeline, String> {
     let vsm = make_shader_module(ctx, desc.vs)?;
     let fsm = match make_shader_module(ctx, desc.fs) {
         Ok(m) => m,
@@ -580,7 +606,6 @@ fn create_pipeline_samples(
         pAttachments: desc.blends.as_ptr(),
         blendConstants: desc.blend_constants,
     };
-    let dyn_states = [VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR];
     let dyn_ci = VkPipelineDynamicStateCreateInfo {
         sType: VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
         pNext: std::ptr::null(),
@@ -1947,6 +1972,8 @@ fn create_vk_workload(ctx: &VkContext, eng: &mut VkEngine, test: BenchTest) -> R
         BenchTest::Full(FullTestId::RopBlendExtended) => Ok(Box::new(VkG10BlendExtended::new(ctx, eng)?)),
         BenchTest::Full(FullTestId::FboMultipassChain) => Ok(Box::new(VkG11Multipass::new(ctx, eng)?)),
         BenchTest::Full(FullTestId::StreamSplitIndexed) => Ok(Box::new(split::VkSplit::new(ctx, eng)?)),
+        BenchTest::Full(FullTestId::Packed16FboEs2) => Ok(Box::new(packed16::VkPacked16Fbo::new(ctx, eng)?)),
+        BenchTest::Full(FullTestId::MultisamplerDynamicRop) => Ok(Box::new(mrop::VkMultisamplerRop::new(ctx, eng)?)),
         BenchTest::Full(FullTestId::StreamDynamicDraw) => Ok(Box::new(VkG11StreamDraw::new(ctx, eng)?)),
         BenchTest::Full(FullTestId::ShaderUbershader) => Ok(Box::new(VkG11Ubershader::new(ctx, eng)?)),
         BenchTest::Full(

@@ -687,6 +687,57 @@ pub fn astc_decode_texel_f(bx: u32, by: u32, x: u32, y: u32) -> [f32; 3] {
     })
 }
 
+/// Deterministic 64-bit pure-ETC1 RGB8 block (`GL_ETC1_RGB8_OES`): half individual
+/// mode (`diff=0`), half differential mode (`diff=1`, deltas guaranteed in `0..=31`
+/// so no ETC2 T/H/Planar escape modes are ever emitted). Valid in both ETC1 and ETC2.
+pub fn etc1_block_word(bx: u32, by: u32) -> u64 {
+    let r = |s: u32, n: u32| hu(bx, by, s, n) as u64;
+    let mut w: u64 = 0;
+    if hash3(bx, by, 910) < 0.5 {
+        // Individual mode (diffbit = 0): two independent 4:4:4 base colors
+        w |= r(31, 16) << 60 | r(32, 16) << 56;
+        w |= r(33, 16) << 52 | r(34, 16) << 48;
+        w |= r(35, 16) << 44 | r(36, 16) << 40;
+        w |= r(37, 8) << 37 | r(38, 8) << 34;
+        w |= r(39, 2) << 32;
+        w |= ((hash3(bx, by, 40) * 65536.0) as u64 & 0xFFFF) << 16 | ((hash3(bx, by, 41) * 65536.0) as u64 & 0xFFFF);
+        debug_assert_eq!(etc2_mode(w), Etc2Mode::Individual);
+    } else {
+        // Differential mode (diffbit = 1): 5-bit base in 4..28 + 3-bit signed delta in -4..=3
+        let base = |s: u32| 4 + r(s, 24);
+        let delta = |s: u32| r(s, 8) as i64 - 4;
+        let (rb, gb, bb) = (base(51), base(52), base(53));
+        let (dr, dg, db) = (delta(54), delta(55), delta(56));
+        w |= rb << 59 | ((dr as u64) & 7) << 56;
+        w |= gb << 51 | ((dg as u64) & 7) << 48;
+        w |= bb << 43 | ((db as u64) & 7) << 40;
+        w |= r(57, 8) << 37 | r(58, 8) << 34;
+        w |= 1 << 33;
+        w |= r(59, 2) << 32;
+        w |= ((hash3(bx, by, 60) * 65536.0) as u64 & 0xFFFF) << 16 | ((hash3(bx, by, 61) * 65536.0) as u64 & 0xFFFF);
+        debug_assert_eq!(etc2_mode(w), Etc2Mode::Differential);
+    }
+    w
+}
+
+pub fn etc1_texture_bytes() -> &'static [u8] {
+    static D: OnceLock<Vec<u8>> = OnceLock::new();
+    D.get_or_init(|| {
+        let mut out = Vec::with_capacity((TEXC_BLOCKS * TEXC_BLOCKS * 8) as usize);
+        for by in 0..TEXC_BLOCKS {
+            for bx in 0..TEXC_BLOCKS {
+                out.extend_from_slice(&etc1_block_word(bx, by).to_be_bytes());
+            }
+        }
+        out
+    })
+}
+
+pub fn etc1_texel(x: u32, y: u32) -> [u8; 3] {
+    let (x, y) = (x % TEXC_SIZE, y % TEXC_SIZE);
+    etc2_decode_texel(etc1_block_word(x / 4, y / 4), x % 4, y % 4)
+}
+
 pub fn etc2_texture_bytes() -> &'static [u8] {
     static D: OnceLock<Vec<u8>> = OnceLock::new();
     D.get_or_init(|| {
@@ -741,29 +792,50 @@ pub fn texc_pixel(x: i32, y: i32, shift: i32) -> [u8; 3] {
     to_u8_rgb(acc)
 }
 
+pub fn texc_es2_pixel(x: i32, y: i32, shift: i32) -> [u8; 3] {
+    let p = (x + shift, y);
+    let mut acc = [0f32; 3];
+    for &(ox, oy) in ETC2_TAPS.iter().chain(ASTC_TAPS.iter()) {
+        let t = etc1_texel(((p.0 + ox) % 256) as u32, ((p.1 + oy) % 256) as u32);
+        for c in 0..3 {
+            acc[c] += t[c] as f32 / 255.0 * 0.125;
+        }
+    }
+    to_u8_rgb(acc)
+}
+
 pub fn texc_taps_per_pass() -> f64 {
     8.0 * (W * H) as f64
 }
 
 /// Both sets of taps wrap at the same texture extent. Compute the CPU
 /// expectation for one period and check every occurrence in the readback.
-pub fn verify_texc_frame(rgba: &[u8], chain_ok: bool) -> crate::result::CheckSummary {
+pub fn verify_texc_frame(rgba: &[u8], chain_ok: bool, api: GraphicsApi) -> crate::result::CheckSummary {
     let side = TEXC_SIZE as i32;
-    let tile: Vec<_> = (0..side).flat_map(|y| (0..side).map(move |x| texc_pixel(x, y, 0))).collect();
-    verify_rgb_frame(FullTestId::TexCompressed.spec().tolerance, rgba, chain_ok, |x, y| {
+    let es2 = api == GraphicsApi::Gles2;
+    let tile: Vec<_> = (0..side)
+        .flat_map(|y| (0..side).map(move |x| if es2 { texc_es2_pixel(x, y, 0) } else { texc_pixel(x, y, 0) }))
+        .collect();
+    verify_rgb_frame(FullTestId::TexCompressed.tolerance_for(api), rgba, chain_ok, |x, y| {
         tile[((y % side) * side + x % side) as usize]
     })
 }
 
-pub fn g12_texc_probes() -> Vec<Probe> {
-    let tol = FullTestId::TexCompressed.spec().tolerance;
+pub fn g12_texc_probes_for(api: GraphicsApi) -> Vec<Probe> {
+    let tol = FullTestId::TexCompressed.tolerance_for(api);
+    let es2 = api == GraphicsApi::Gles2;
     (0..16)
         .map(|i| {
             let x = 31 + (i % 4) * 157 + (i * 29) % 41;
             let y = 19 + (i / 4) * 113 + (i * 43) % 37;
-            Probe::color(x, y, texc_pixel(x, y, 0), tol)
+            let c = if es2 { texc_es2_pixel(x, y, 0) } else { texc_pixel(x, y, 0) };
+            Probe::color(x, y, c, tol)
         })
         .collect()
+}
+
+pub fn g12_texc_probes() -> Vec<Probe> {
+    g12_texc_probes_for(GraphicsApi::Gles3)
 }
 
 // ============================================================================
@@ -1168,6 +1240,43 @@ mod tests {
         assert!(planar > 1500 && diff > 1500, "planar={planar} diff={diff}");
         assert_eq!(etc2_texture_bytes().len(), 4096 * 8);
         assert_eq!(astc_texture_bytes().len(), 4096 * 16);
+    }
+
+    #[test]
+    fn etc1_blocks_use_individual_and_differential_modes_only() {
+        let (mut indiv, mut diff, mut flip0, mut flip1) = (0, 0, 0, 0);
+        for by in 0..TEXC_BLOCKS {
+            for bx in 0..TEXC_BLOCKS {
+                let w = etc1_block_word(bx, by);
+                match etc2_mode(w) {
+                    Etc2Mode::Individual => indiv += 1,
+                    Etc2Mode::Differential => diff += 1,
+                    m => panic!("ETC1 block emitted ETC2-only mode {m:?}"),
+                }
+                if (w >> 32) & 1 == 0 {
+                    flip0 += 1;
+                } else {
+                    flip1 += 1;
+                }
+            }
+        }
+        assert!(indiv > 1500 && diff > 1500, "indiv={indiv} diff={diff}");
+        assert!(flip0 > 1500 && flip1 > 1500, "flip0={flip0} flip1={flip1}");
+        assert_eq!(etc1_texture_bytes().len(), 4096 * 8);
+
+        // Full-frame ES2 verifier passes clean ETC1 frame and rejects a single bad pixel
+        let mut rgba = Vec::with_capacity((W * H * 4) as usize);
+        for y in 0..H {
+            for x in 0..W {
+                rgba.extend_from_slice(&texc_es2_pixel(x, y, 0));
+                rgba.push(255);
+            }
+        }
+        let ok = verify_texc_frame(&rgba, true, GraphicsApi::Gles2);
+        assert_eq!((ok.probes_total, ok.probes_passed, ok.max_delta), (307200, 307200, 0));
+        rgba[((17 * W + 19) * 4) as usize] ^= 0x80;
+        let bad = verify_texc_frame(&rgba, true, GraphicsApi::Gles2);
+        assert_eq!((bad.probes_total, bad.probes_passed, bad.max_delta), (307200, 307199, 128));
     }
 
     #[test]

@@ -100,11 +100,15 @@ pub const VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: u32 = 3;
 pub const VK_PHYSICAL_DEVICE_TYPE_CPU: u32 = 4;
 
 // Formats
+pub const VK_FORMAT_R4G4B4A4_UNORM_PACK16: u32 = 2;
+pub const VK_FORMAT_R5G6B5_UNORM_PACK16: u32 = 4;
+pub const VK_FORMAT_R5G5B5A1_UNORM_PACK16: u32 = 6;
 pub const VK_FORMAT_R8_UNORM: u32 = 9;
 pub const VK_FORMAT_R8G8_UNORM: u32 = 16;
 pub const VK_FORMAT_R8G8B8A8_UNORM: u32 = 37;
 pub const VK_FORMAT_R8G8B8A8_SNORM: u32 = 38;
 pub const VK_FORMAT_R8G8B8A8_SRGB: u32 = 43;
+pub const VK_FORMAT_A8B8G8R8_UNORM_PACK32: u32 = 51;
 pub const VK_FORMAT_R16G16_SFLOAT: u32 = 83;
 pub const VK_FORMAT_R16G16B16A16_SFLOAT: u32 = 97;
 pub const VK_FORMAT_R32G32_SFLOAT: u32 = 103;
@@ -184,6 +188,7 @@ pub const VK_VERTEX_INPUT_RATE_INSTANCE: u32 = 1;
 
 pub const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST: u32 = 3;
 pub const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP: u32 = 4;
+pub const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN: u32 = 5;
 pub const VK_POLYGON_MODE_FILL: u32 = 0;
 pub const VK_CULL_MODE_NONE: VkFlags = 0;
 pub const VK_CULL_MODE_BACK_BIT: VkFlags = 2;
@@ -200,6 +205,7 @@ pub const VK_STENCIL_OP_KEEP: u32 = 0;
 pub const VK_STENCIL_OP_REPLACE: u32 = 2;
 pub const VK_STENCIL_OP_INCREMENT_AND_CLAMP: u32 = 3;
 pub const VK_STENCIL_OP_INVERT: u32 = 5;
+pub const VK_STENCIL_FACE_FRONT_AND_BACK: VkFlags = 0x0000_0003;
 
 pub const VK_BLEND_FACTOR_ZERO: u32 = 0;
 pub const VK_BLEND_FACTOR_ONE: u32 = 1;
@@ -234,8 +240,11 @@ pub const VK_COLOR_COMPONENT_ALL: VkFlags = 0xF;
 
 pub const VK_DYNAMIC_STATE_VIEWPORT: u32 = 0;
 pub const VK_DYNAMIC_STATE_SCISSOR: u32 = 1;
+pub const VK_DYNAMIC_STATE_BLEND_CONSTANTS: u32 = 4;
+pub const VK_DYNAMIC_STATE_STENCIL_REFERENCE: u32 = 8;
 
 pub const VK_DESCRIPTOR_TYPE_SAMPLER: u32 = 0;
+pub const VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: u32 = 1;
 pub const VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE: u32 = 2;
 pub const VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: u32 = 6;
 pub const VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: u32 = 10;
@@ -271,6 +280,8 @@ pub const VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT: VkFlags = 0x0000_0200;
 pub const VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT: VkFlags = 0x0000_0400;
 pub const VK_ACCESS_TRANSFER_READ_BIT: VkFlags = 0x0000_0800;
 pub const VK_ACCESS_TRANSFER_WRITE_BIT: VkFlags = 0x0000_1000;
+pub const VK_ACCESS_MEMORY_READ_BIT: VkFlags = 0x0000_8000;
+pub const VK_ACCESS_MEMORY_WRITE_BIT: VkFlags = 0x0001_0000;
 pub const VK_DEPENDENCY_BY_REGION_BIT: VkFlags = 0x0000_0001;
 
 pub fn vk_result_name(r: VkResult) -> &'static str {
@@ -432,6 +443,10 @@ pub struct VkG12Caps {
 
 pub fn vk_format_name(f: u32) -> &'static str {
     match f {
+        VK_FORMAT_R4G4B4A4_UNORM_PACK16 => "R4G4B4A4_UNORM_PACK16",
+        VK_FORMAT_R5G6B5_UNORM_PACK16 => "R5G6B5_UNORM_PACK16",
+        VK_FORMAT_R5G5B5A1_UNORM_PACK16 => "R5G5B5A1_UNORM_PACK16",
+        VK_FORMAT_A8B8G8R8_UNORM_PACK32 => "A8B8G8R8_UNORM_PACK32",
         VK_FORMAT_D16_UNORM => "D16_UNORM",
         VK_FORMAT_D24_UNORM_S8_UINT => "D24_UNORM_S8_UINT",
         VK_FORMAT_D32_SFLOAT => "D32_SFLOAT",
@@ -1282,6 +1297,8 @@ pub struct VkFns {
     pub cmd_bind_pipeline: unsafe extern "system" fn(VkCommandBuffer, u32, VkPipeline),
     pub cmd_set_viewport: unsafe extern "system" fn(VkCommandBuffer, u32, u32, *const VkViewport),
     pub cmd_set_scissor: unsafe extern "system" fn(VkCommandBuffer, u32, u32, *const VkRect2D),
+    pub cmd_set_blend_constants: Option<unsafe extern "system" fn(VkCommandBuffer, *const [f32; 4])>,
+    pub cmd_set_stencil_reference: Option<unsafe extern "system" fn(VkCommandBuffer, VkFlags, u32)>,
     pub cmd_bind_descriptor_sets: unsafe extern "system" fn(
         VkCommandBuffer,
         u32,
@@ -1342,6 +1359,10 @@ pub struct VkContext {
     pub mrt_rg16f_format: u32,
     pub has_attrib_divisor: bool,
     pub has_dual_src_blend: bool,
+    pub fmt_r5g6b5: VkFlags,
+    pub fmt_r4g4b4a4: VkFlags,
+    pub fmt_r5g5b5a1: VkFlags,
+    pub fmt_a8b8g8r8_pack32: VkFlags,
     pub g12: VkG12Caps,
     pub info: ApiInfo,
 }
@@ -1819,6 +1840,8 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             cmd_bind_pipeline: dev_fn!("vkCmdBindPipeline"),
             cmd_set_viewport: dev_fn!("vkCmdSetViewport"),
             cmd_set_scissor: dev_fn!("vkCmdSetScissor"),
+            cmd_set_blend_constants: opt_dev_fn!("vkCmdSetBlendConstants"),
+            cmd_set_stencil_reference: opt_dev_fn!("vkCmdSetStencilReference"),
             cmd_bind_descriptor_sets: dev_fn!("vkCmdBindDescriptorSets"),
             cmd_bind_vertex_buffers: dev_fn!("vkCmdBindVertexBuffers"),
             cmd_bind_index_buffer: dev_fn!("vkCmdBindIndexBuffer"),
@@ -1907,6 +1930,11 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             software_renderer: software,
         };
 
+        let fmt_r5g6b5 = fmt_feats(VK_FORMAT_R5G6B5_UNORM_PACK16);
+        let fmt_r4g4b4a4 = fmt_feats(VK_FORMAT_R4G4B4A4_UNORM_PACK16);
+        let fmt_r5g5b5a1 = fmt_feats(VK_FORMAT_R5G5B5A1_UNORM_PACK16);
+        let fmt_a8b8g8r8_pack32 = fmt_feats(VK_FORMAT_A8B8G8R8_UNORM_PACK32);
+
         Ok(VkContext {
             vk,
             instance,
@@ -1919,6 +1947,10 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             mrt_rg16f_format,
             has_attrib_divisor,
             has_dual_src_blend,
+            fmt_r5g6b5,
+            fmt_r4g4b4a4,
+            fmt_r5g5b5a1,
+            fmt_a8b8g8r8_pack32,
             g12,
             info,
         })
