@@ -1,7 +1,7 @@
 [package]
 name = "gpu-bench"
 description = "Gizlet GPU Bench · 显卡跑分: a deterministic multi-API (GLES 2.0, GLES 3.0, Vulkan 1.0) GPU benchmark and instruction coverage suite for Gizlet OS handhelds, desktop and the web."
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 rust-version = "1.88"
