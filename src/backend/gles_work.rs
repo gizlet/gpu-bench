@@ -4972,6 +4972,7 @@ pub struct WebGlesStepper {
     pub passes: u64,
     batch_ms: Vec<f64>,
     batch_stamps: Vec<[u8; 3]>,
+    measured_error: Option<GLenum>,
 }
 
 #[cfg(target_os = "emscripten")]
@@ -5011,6 +5012,7 @@ impl WebGlesStepper {
                 passes: 0,
                 batch_ms: Vec::new(),
                 batch_stamps: Vec::new(),
+                measured_error: None,
             },
         ))
     }
@@ -5068,10 +5070,16 @@ impl WebGlesStepper {
                 None
             }
             WorkerStage::Measure => {
+                // Shared WebGL context: discard any GL error left by raylib UI
+                // rendering between animation frames before measuring our pass.
+                let _ = drain_gl_errors(&self.ctx.gl);
                 let n = self.batch;
                 let t =
                     run_batch(&self.ctx, &self.ring, self.work.as_mut(), n, &mut self.seq, &mut self.last_slot, false);
                 let stamp = self.ring.read_stamp(&self.ctx.gl, self.last_slot);
+                if self.measured_error.is_none() {
+                    self.measured_error = drain_gl_errors(&self.ctx.gl);
+                }
                 self.batch_stamps.push(stamp);
                 self.timed += t;
                 self.passes += n as u64;
@@ -5089,7 +5097,7 @@ impl WebGlesStepper {
                 let probe_slot = (self.last_slot + 1) % RING_LEN;
                 self.ring.bind_slot(&self.ctx.gl, probe_slot);
                 reset_state(&self.ctx.gl);
-                let measured_error = drain_gl_errors(&self.ctx.gl);
+                let _ = drain_gl_errors(&self.ctx.gl);
                 let probes = self.work.probe(&self.ctx, self.ring.fbos[probe_slot]);
                 let _ = self.ring.read_pixel(&self.ctx.gl, probe_slot, 0, 0);
                 let check = cpu_ref::evaluate_probes(&probes, chain_ok, |x, y| {
@@ -5099,8 +5107,8 @@ impl WebGlesStepper {
                 self.seq += 1;
                 self.stage = WorkerStage::Done;
                 let gl_err = drain_gl_errors(&self.ctx.gl);
-                let res = if let Some(err) = measured_error.or(gl_err) {
-                    let stage = if measured_error.is_some() { "Measure" } else { "Probe" };
+                let res = if let Some(err) = self.measured_error.or(gl_err) {
+                    let stage = if self.measured_error.is_some() { "Measure" } else { "Probe" };
                     fail_result(
                         self.test,
                         self.mode,

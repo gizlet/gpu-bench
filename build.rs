@@ -30,6 +30,18 @@ fn main() {
         return;
     }
 
+    // Compiling large shaders (e.g. g12_regp.frag) in naga exceeds the default
+    // 1 MiB main-thread stack on Windows MSVC; run SPIR-V generation on a
+    // dedicated thread with a 16 MiB stack.
+    let handle = std::thread::Builder::new()
+        .name("vk-spv-codegen".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || generate_vulkan_spv(&out_file))
+        .expect("spawn vk-spv-codegen thread");
+    handle.join().expect("vk-spv-codegen thread panicked");
+}
+
+fn generate_vulkan_spv(out_file: &Path) {
     let shader_dir = Path::new("shaders/vk");
     let mut entries: Vec<PathBuf> = fs::read_dir(shader_dir)
         .expect("read shaders/vk")
@@ -111,7 +123,7 @@ fn main() {
         generated.push_str("];\n\n");
     }
 
-    fs::write(&out_file, generated).expect("write vulkan_spv.rs");
+    fs::write(out_file, generated).expect("write vulkan_spv.rs");
 }
 
 /// Converts a `naga`-emitted `readonly uniform image2D` (`binding = target_binding`)
