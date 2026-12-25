@@ -78,6 +78,9 @@ pub fn full_frame_verifier(test: BenchTest) -> Option<FrameVerifier> {
         BenchTest::Full(score::FullTestId::MultisamplerDynamicRop) => {
             Some(|rgba, chain, _| crate::multisampler_rop::verify(rgba, chain))
         }
+        BenchTest::Full(score::FullTestId::VoxelCompactInstanced) => Some(crate::voxel_compact::verify),
+        BenchTest::Full(score::FullTestId::U32IndexMultivboFmt) => Some(crate::u32_multivbo::verify),
+        BenchTest::Full(score::FullTestId::CompactTexFboMip) => Some(crate::compact_tex_mip::verify),
         BenchTest::Full(score::FullTestId::FboFeedbackAtlas) => {
             Some(|rgba, chain, _| crate::cpu_ref_atlas::verify_atlas_frame(rgba, chain))
         }

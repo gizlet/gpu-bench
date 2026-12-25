@@ -1,12 +1,12 @@
-//! Basic (6) and Full (12 groups, 36 tests) test definitions, per-API
+//! Basic (6) and Full (12 groups, 39 tests) test definitions, per-API
 //! applicability matrices, reference values and weighted geometric scoring.
 
 use crate::api::{GraphicsApi, Suite, TestMode};
 
 /// Changes whenever any workload's geometry, pass count or anti-cheat chain changes.
-pub const BENCH_VERSION: u32 = 11;
+pub const BENCH_VERSION: u32 = 12;
 /// Names the reference values in effect (calibrated/targeted at R36S V30 Mali-G31).
-pub const REFERENCE: &str = "r36s-v30-v4.4";
+pub const REFERENCE: &str = "r36s-v30-v4.5";
 /// G1–G11 keep their v3 relative balance; G12 takes the remaining 12 % of the Full composite.
 const PRIOR_SCALE: f64 = 0.88;
 /// Every scored test renders into a 4-FBO ring of this off-screen size.
@@ -156,7 +156,7 @@ impl FullGroup {
     }
 }
 
-/// Full suite: all 36 deterministic coverage + throughput tests.
+/// Full suite: all 39 deterministic coverage + throughput tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FullTestId {
     AluFp32Trans,
@@ -173,6 +173,7 @@ pub enum FullTestId {
     TexMultiSampler,
     TexFormatsSwizzle,
     TexMipmapLod,
+    CompactTexFboMip,
     RopBlendModes,
     RopStencilScissor,
     RopDiscardDeriv,
@@ -180,6 +181,7 @@ pub enum FullTestId {
     FboKeepLoad,
     GeomInstancingId,
     GeomIndexedRestart,
+    U32IndexMultivboFmt,
     ExtFbfetchBlend,
     ExtCopySubrect,
     RopBlendExtended,
@@ -190,6 +192,7 @@ pub enum FullTestId {
     StreamSplitIndexed,
     Packed16FboEs2,
     MultisamplerDynamicRop,
+    VoxelCompactInstanced,
     ShaderRegPressure,
     FboMsaaResolve,
     TexCompressed,
@@ -197,7 +200,7 @@ pub enum FullTestId {
     ComputeSsbo,
 }
 
-/// Any benchmark test across Basic (6) and Full (36).
+/// Any benchmark test across Basic (6) and Full (39).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BenchTest {
     Basic(TestId),
@@ -305,7 +308,7 @@ const SPECS: [Spec; 6] = [
     },
 ];
 
-const FULL_SPECS: [FullSpec; 36] = [
+const FULL_SPECS: [FullSpec; 39] = [
     FullSpec {
         key: "alu_fp32_trans",
         group: FullGroup::G1Fp32Math,
@@ -546,6 +549,24 @@ const FULL_SPECS: [FullSpec; 36] = [
         en_about: "textureLod / textureGrad explicit mips, texelFetch, sampler2DArray (4) & samplerCube",
     },
     FullSpec {
+        key: "compact_tex_fbo_mip",
+        group: FullGroup::G6TexFormats,
+        unit: "MTexels/s",
+        // Provisional v12 target, pending calibration on the reference board.
+        reference: 80.0,
+        tolerance: 6,
+        es2_tolerance: 6,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需 ES 3.0 / Vulkan 1.0",
+        es2_note_en: "Requires ES 3.0 / Vulkan 1.0",
+        zh: "紧凑 FBO、动态上传与 Mip",
+        en: "Compact FBO, Dynamic Upload & Mip",
+        zh_about: "R8/RG8/565/sRGB 渲染、HDR16F 采样、帧中动态上传与 0..3 级 Mip 生成",
+        en_about: "R8/RG8/RGB565/SRGB8_A8 FBOs, HDR RGBA16F sample, mid-frame dynamic uploads & mip 0..3 gen",
+    },
+    FullSpec {
         key: "rop_blend_modes",
         group: FullGroup::G7RopDeriv,
         unit: "MPix/s",
@@ -663,6 +684,24 @@ const FULL_SPECS: [FullSpec; 36] = [
         en: "Indexed & Restart",
         zh_about: "UNSIGNED_INT/SHORT 索引缓冲、Primitive Restart 三角带断缝、CW/CCW 背面剔除切换",
         en_about: "32-bit/16-bit index buffer, primitive restart strip gaps, CW/CCW backface cull",
+    },
+    FullSpec {
+        key: "u32_index_multivbo_fmt",
+        group: FullGroup::G9GeomInstancing,
+        unit: "MTris/s",
+        // Provisional v12 target, pending calibration on the reference board.
+        reference: 2.0,
+        tolerance: 3,
+        es2_tolerance: 3,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需 ES 3.0 / Vulkan 1.0",
+        es2_note_en: "Requires ES 3.0 / Vulkan 1.0",
+        zh: "32 位索引与四流混合格式",
+        en: "u32 Index & 4-VBO Packed Formats",
+        zh_about: ">65536 顶点 u32 索引 + 4 独立 VBO（HALF/SNORM16/UNORM16/实例 UNORM8）",
+        en_about: ">65,536-vert u32 indices + 4 SoA VBOs (HALF_FLOAT, SNORM16, UNORM16, instanced UNORM8)",
     },
     FullSpec {
         key: "ext_fbfetch_blend",
@@ -842,6 +881,24 @@ const FULL_SPECS: [FullSpec; 36] = [
         en_about: "3 combined samplers (A8B8G8R8 + 1-layer 2D array FBO), BOTTOM_OF_PIPE dep, dynamic stencil/blend & TRIANGLE_FAN",
     },
     FullSpec {
+        key: "voxel_compact_instanced",
+        group: FullGroup::G11EngineFramegraph,
+        unit: "MTris/s",
+        // Provisional v12 target, pending calibration on the reference board.
+        reference: 1.5,
+        tolerance: 4,
+        es2_tolerance: 4,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需 ES 3.0 / Vulkan 1.0",
+        es2_note_en: "Requires ES 3.0 / Vulkan 1.0",
+        zh: "紧凑体素与实例化",
+        en: "Compact Voxel & Instanced Boxes",
+        zh_about: "16 静态 + 每帧重建 2 动态块（12B 整型顶点）、flat/discard 与同 Pass 24 实例盒",
+        en_about: "16 static + 2 dynamic chunks/frame (12B compact ints), flat/discard & 24 instanced boxes in one pass",
+    },
+    FullSpec {
         key: "shader_reg_pressure",
         group: FullGroup::G12HwFeatures,
         unit: "MPix/s",
@@ -947,7 +1004,7 @@ impl TestId {
 }
 
 impl FullTestId {
-    pub const ALL: [FullTestId; 36] = [
+    pub const ALL: [FullTestId; 39] = [
         FullTestId::AluFp32Trans,
         FullTestId::AluFp32Special,
         FullTestId::CfBranchDiv,
@@ -962,6 +1019,7 @@ impl FullTestId {
         FullTestId::TexMultiSampler,
         FullTestId::TexFormatsSwizzle,
         FullTestId::TexMipmapLod,
+        FullTestId::CompactTexFboMip,
         FullTestId::RopBlendModes,
         FullTestId::RopStencilScissor,
         FullTestId::RopDiscardDeriv,
@@ -969,6 +1027,7 @@ impl FullTestId {
         FullTestId::FboKeepLoad,
         FullTestId::GeomInstancingId,
         FullTestId::GeomIndexedRestart,
+        FullTestId::U32IndexMultivboFmt,
         FullTestId::ExtFbfetchBlend,
         FullTestId::ExtCopySubrect,
         FullTestId::RopBlendExtended,
@@ -979,6 +1038,7 @@ impl FullTestId {
         FullTestId::StreamSplitIndexed,
         FullTestId::Packed16FboEs2,
         FullTestId::MultisamplerDynamicRop,
+        FullTestId::VoxelCompactInstanced,
         FullTestId::ShaderRegPressure,
         FullTestId::FboMsaaResolve,
         FullTestId::TexCompressed,
@@ -1267,14 +1327,19 @@ mod tests {
     #[test]
     fn full_applicability_matches_spec() {
         assert_eq!(FullGroup::ALL.len(), 12);
-        assert_eq!(FullTestId::ALL.len(), 36);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 36);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 35);
+        assert_eq!(FullTestId::ALL.len(), 39);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 39);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 38);
         assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 28);
         let es2_core = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Core).count();
         let es2_red = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Reduced).count();
         let es2_na = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Na).count();
-        assert_eq!((es2_core, es2_red, es2_na), (20, 8, 8));
+        assert_eq!((es2_core, es2_red, es2_na), (20, 8, 11));
+        for id in [FullTestId::VoxelCompactInstanced, FullTestId::U32IndexMultivboFmt, FullTestId::CompactTexFboMip] {
+            assert_eq!(id.mode_for(GraphicsApi::Gles2), TestMode::Na);
+            assert_eq!(id.mode_for(GraphicsApi::Gles3), TestMode::Core);
+            assert_eq!(id.mode_for(GraphicsApi::Vulkan), TestMode::Core);
+        }
         assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Gles2), TestMode::Core);
         assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Gles3), TestMode::Core);
         assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Vulkan), TestMode::Na);

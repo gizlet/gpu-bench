@@ -68,10 +68,12 @@ pub const GL_TEXTURE_CUBE_MAP: GLenum = 0x8513;
 pub const GL_TEXTURE_CUBE_MAP_POSITIVE_X: GLenum = 0x8515;
 pub const GL_BYTE: GLenum = 0x1400;
 pub const GL_UNSIGNED_BYTE: GLenum = 0x1401;
+pub const GL_SHORT: GLenum = 0x1402;
 pub const GL_UNSIGNED_SHORT: GLenum = 0x1403;
 pub const GL_UNSIGNED_SHORT_4_4_4_4: GLenum = 0x8033;
 pub const GL_UNSIGNED_SHORT_5_5_5_1: GLenum = 0x8034;
 pub const GL_UNSIGNED_SHORT_5_6_5: GLenum = 0x8363;
+pub const GL_RGBA4: GLenum = 0x8056;
 pub const GL_RGB565: GLenum = 0x8D62;
 pub const GL_INT: GLenum = 0x1404;
 pub const GL_UNSIGNED_INT: GLenum = 0x1405;
@@ -95,6 +97,7 @@ pub const GL_RG16F: GLenum = 0x822F;
 pub const GL_RGBA8: GLenum = 0x8058;
 pub const GL_SRGB8_ALPHA8: GLenum = 0x8C43;
 pub const GL_RGBA16F: GLenum = 0x881A;
+pub const GL_FRAMEBUFFER_SRGB: GLenum = 0x8DB9;
 pub const GL_VENDOR: GLenum = 0x1F00;
 pub const GL_RENDERER: GLenum = 0x1F01;
 pub const GL_VERSION: GLenum = 0x1F02;
@@ -260,6 +263,8 @@ pub struct GlFns {
     pub active_texture: unsafe extern "system" fn(GLenum),
     pub tex_image_2d:
         unsafe extern "system" fn(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, *const c_void),
+    pub tex_sub_image_2d:
+        unsafe extern "system" fn(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, *const c_void),
     pub tex_parameteri: unsafe extern "system" fn(GLenum, GLenum, GLint),
     pub generate_mipmap: unsafe extern "system" fn(GLenum),
 
@@ -300,6 +305,7 @@ pub struct GlFns {
     pub gen_vertex_arrays: Option<unsafe extern "system" fn(GLsizei, *mut GLuint)>,
     pub delete_vertex_arrays: Option<unsafe extern "system" fn(GLsizei, *const GLuint)>,
     pub bind_vertex_array: Option<unsafe extern "system" fn(GLuint)>,
+    pub draw_arrays_instanced: Option<unsafe extern "system" fn(GLenum, GLint, GLsizei, GLsizei)>,
     pub draw_elements_instanced: Option<unsafe extern "system" fn(GLenum, GLsizei, GLenum, *const c_void, GLsizei)>,
     pub vertex_attrib_divisor: Option<unsafe extern "system" fn(GLuint, GLuint)>,
     pub vertex_attrib_ipointer: Option<unsafe extern "system" fn(GLuint, GLint, GLenum, GLsizei, *const c_void)>,
@@ -429,6 +435,7 @@ impl GlFns {
             bind_texture: req!("glBindTexture"),
             active_texture: req!("glActiveTexture"),
             tex_image_2d: req!("glTexImage2D"),
+            tex_sub_image_2d: req!("glTexSubImage2D"),
             tex_parameteri: req!("glTexParameteri"),
             generate_mipmap: req!("glGenerateMipmap"),
 
@@ -468,6 +475,11 @@ impl GlFns {
             gen_vertex_arrays: opt!("glGenVertexArrays", "glGenVertexArraysOES"),
             delete_vertex_arrays: opt!("glDeleteVertexArrays", "glDeleteVertexArraysOES"),
             bind_vertex_array: opt!("glBindVertexArray", "glBindVertexArrayOES"),
+            draw_arrays_instanced: opt!(
+                "glDrawArraysInstanced",
+                "glDrawArraysInstancedEXT",
+                "glDrawArraysInstancedANGLE"
+            ),
             draw_elements_instanced: opt!(
                 "glDrawElementsInstanced",
                 "glDrawElementsInstancedEXT",

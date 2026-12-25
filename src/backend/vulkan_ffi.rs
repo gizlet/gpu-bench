@@ -105,11 +105,17 @@ pub const VK_FORMAT_R5G6B5_UNORM_PACK16: u32 = 4;
 pub const VK_FORMAT_R5G5B5A1_UNORM_PACK16: u32 = 6;
 pub const VK_FORMAT_R8_UNORM: u32 = 9;
 pub const VK_FORMAT_R8G8_UNORM: u32 = 16;
+pub const VK_FORMAT_R8G8_UINT: u32 = 20;
 pub const VK_FORMAT_R8G8B8A8_UNORM: u32 = 37;
 pub const VK_FORMAT_R8G8B8A8_SNORM: u32 = 38;
+pub const VK_FORMAT_R8G8B8A8_UINT: u32 = 41;
 pub const VK_FORMAT_R8G8B8A8_SRGB: u32 = 43;
 pub const VK_FORMAT_A8B8G8R8_UNORM_PACK32: u32 = 51;
+pub const VK_FORMAT_R16G16_UNORM: u32 = 77;
 pub const VK_FORMAT_R16G16_SFLOAT: u32 = 83;
+pub const VK_FORMAT_R16G16B16A16_SNORM: u32 = 92;
+pub const VK_FORMAT_R16G16B16A16_UINT: u32 = 95;
+pub const VK_FORMAT_R16G16B16A16_SINT: u32 = 96;
 pub const VK_FORMAT_R16G16B16A16_SFLOAT: u32 = 97;
 pub const VK_FORMAT_R32G32_SFLOAT: u32 = 103;
 pub const VK_FORMAT_R32G32B32_SFLOAT: u32 = 106;
@@ -121,8 +127,11 @@ pub const VK_FORMAT_D32_SFLOAT_S8_UINT: u32 = 130;
 // Flags & enums
 pub const VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR: VkFlags = 0x0000_0001;
 pub const VK_QUEUE_GRAPHICS_BIT: VkFlags = 0x0000_0001;
-pub const VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT: VkFlags = 0x0000_0200;
+pub const VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT: VkFlags = 0x0000_0040;
 pub const VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT: VkFlags = 0x0000_0080;
+pub const VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT: VkFlags = 0x0000_0200;
+pub const VK_FORMAT_FEATURE_BLIT_SRC_BIT: VkFlags = 0x0000_0400;
+pub const VK_FORMAT_FEATURE_BLIT_DST_BIT: VkFlags = 0x0000_0800;
 
 pub const VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT: VkFlags = 0x01;
 pub const VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT: VkFlags = 0x02;
@@ -446,6 +455,9 @@ pub fn vk_format_name(f: u32) -> &'static str {
         VK_FORMAT_R4G4B4A4_UNORM_PACK16 => "R4G4B4A4_UNORM_PACK16",
         VK_FORMAT_R5G6B5_UNORM_PACK16 => "R5G6B5_UNORM_PACK16",
         VK_FORMAT_R5G5B5A1_UNORM_PACK16 => "R5G5B5A1_UNORM_PACK16",
+        VK_FORMAT_R8_UNORM => "R8_UNORM",
+        VK_FORMAT_R8G8_UNORM => "R8G8_UNORM",
+        VK_FORMAT_R8G8B8A8_SRGB => "R8G8B8A8_SRGB",
         VK_FORMAT_A8B8G8R8_UNORM_PACK32 => "A8B8G8R8_UNORM_PACK32",
         VK_FORMAT_D16_UNORM => "D16_UNORM",
         VK_FORMAT_D24_UNORM_S8_UINT => "D24_UNORM_S8_UINT",
@@ -1363,6 +1375,9 @@ pub struct VkContext {
     pub fmt_r4g4b4a4: VkFlags,
     pub fmt_r5g5b5a1: VkFlags,
     pub fmt_a8b8g8r8_pack32: VkFlags,
+    pub fmt_r8_unorm: VkFlags,
+    pub fmt_r8g8_unorm: VkFlags,
+    pub fmt_r8g8b8a8_srgb: VkFlags,
     pub g12: VkG12Caps,
     pub info: ApiInfo,
 }
@@ -1934,6 +1949,9 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
         let fmt_r4g4b4a4 = fmt_feats(VK_FORMAT_R4G4B4A4_UNORM_PACK16);
         let fmt_r5g5b5a1 = fmt_feats(VK_FORMAT_R5G5B5A1_UNORM_PACK16);
         let fmt_a8b8g8r8_pack32 = fmt_feats(VK_FORMAT_A8B8G8R8_UNORM_PACK32);
+        let fmt_r8_unorm = fmt_feats(VK_FORMAT_R8_UNORM);
+        let fmt_r8g8_unorm = fmt_feats(VK_FORMAT_R8G8_UNORM);
+        let fmt_r8g8b8a8_srgb = fmt_feats(VK_FORMAT_R8G8B8A8_SRGB);
 
         Ok(VkContext {
             vk,
@@ -1951,6 +1969,9 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             fmt_r4g4b4a4,
             fmt_r5g5b5a1,
             fmt_a8b8g8r8_pack32,
+            fmt_r8_unorm,
+            fmt_r8g8_unorm,
+            fmt_r8g8b8a8_srgb,
             g12,
             info,
         })

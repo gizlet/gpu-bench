@@ -31,6 +31,15 @@ mod packed16;
 #[path = "gles_mrop.rs"]
 mod mrop;
 
+#[path = "gles_voxel.rs"]
+mod voxel;
+
+#[path = "gles_u32_multivbo.rs"]
+mod u32_multi;
+
+#[path = "gles_compact_mip.rs"]
+mod compact_mip;
+
 const BATCH_TARGET: f64 = 0.1;
 const MAX_BATCH: u32 = 20_000;
 const RING_LEN: usize = 4;
@@ -750,6 +759,9 @@ fn create_workload(ctx: &GlContext, test: BenchTest) -> Result<Box<dyn GlesWorkl
         BenchTest::Full(FullTestId::StreamSplitIndexed) => Ok(Box::new(split::GlesSplit::new(ctx)?)),
         BenchTest::Full(FullTestId::Packed16FboEs2) => Ok(Box::new(packed16::GlesPacked16Fbo::new(ctx)?)),
         BenchTest::Full(FullTestId::MultisamplerDynamicRop) => Ok(Box::new(mrop::GlesMultisamplerRop::new(ctx)?)),
+        BenchTest::Full(FullTestId::VoxelCompactInstanced) => Ok(Box::new(voxel::GlesVoxelCompact::new(ctx)?)),
+        BenchTest::Full(FullTestId::U32IndexMultivboFmt) => Ok(Box::new(u32_multi::GlesU32MultiVbo::new(ctx)?)),
+        BenchTest::Full(FullTestId::CompactTexFboMip) => Ok(Box::new(compact_mip::GlesCompactTexMip::new(ctx)?)),
         BenchTest::Full(FullTestId::StreamDynamicDraw) => Ok(Box::new(G11StreamDynamicDraw::new(ctx)?)),
         BenchTest::Full(FullTestId::ShaderUbershader) => Ok(Box::new(G11Ubershader::new(ctx)?)),
         BenchTest::Full(

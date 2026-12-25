@@ -34,6 +34,15 @@ mod packed16;
 #[path = "vulkan_mrop.rs"]
 mod mrop;
 
+#[path = "vulkan_voxel.rs"]
+mod voxel;
+
+#[path = "vulkan_u32_multivbo.rs"]
+mod u32_multi;
+
+#[path = "vulkan_compact_mip.rs"]
+mod compact_mip;
+
 const BATCH_TARGET: f64 = 0.1;
 const MAX_BATCH: u32 = 20_000;
 const RING_LEN: usize = 4;
@@ -1974,6 +1983,9 @@ fn create_vk_workload(ctx: &VkContext, eng: &mut VkEngine, test: BenchTest) -> R
         BenchTest::Full(FullTestId::StreamSplitIndexed) => Ok(Box::new(split::VkSplit::new(ctx, eng)?)),
         BenchTest::Full(FullTestId::Packed16FboEs2) => Ok(Box::new(packed16::VkPacked16Fbo::new(ctx, eng)?)),
         BenchTest::Full(FullTestId::MultisamplerDynamicRop) => Ok(Box::new(mrop::VkMultisamplerRop::new(ctx, eng)?)),
+        BenchTest::Full(FullTestId::VoxelCompactInstanced) => Ok(Box::new(voxel::VkVoxelCompact::new(ctx, eng)?)),
+        BenchTest::Full(FullTestId::U32IndexMultivboFmt) => Ok(Box::new(u32_multi::VkU32MultiVbo::new(ctx, eng)?)),
+        BenchTest::Full(FullTestId::CompactTexFboMip) => Ok(Box::new(compact_mip::VkCompactTexMip::new(ctx, eng)?)),
         BenchTest::Full(FullTestId::StreamDynamicDraw) => Ok(Box::new(VkG11StreamDraw::new(ctx, eng)?)),
         BenchTest::Full(FullTestId::ShaderUbershader) => Ok(Box::new(VkG11Ubershader::new(ctx, eng)?)),
         BenchTest::Full(
