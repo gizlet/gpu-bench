@@ -60,12 +60,12 @@ actions = { zh-CN = "在菜单、测试项和对比行之间移动" }
 
 [[controls]]
 button = "l"
-action = "Switch active graphics API (GLES 2.0 / GLES 3.0 / Vulkan 1.0) or filter Compare"
+action = "Switch API (GLES 2.0/3.0/Vulkan 1.0) or filter Compare"
 actions = { zh-CN = "向左切换图形接口（GLES 2.0 / 3.0 / Vulkan 1.0）或筛选对比" }
 
 [[controls]]
 button = "r"
-action = "Switch active graphics API (GLES 2.0 / GLES 3.0 / Vulkan 1.0) or filter Compare"
+action = "Switch API (GLES 2.0/3.0/Vulkan 1.0) or filter Compare"
 actions = { zh-CN = "向右切换图形接口（GLES 2.0 / 3.0 / Vulkan 1.0）或筛选对比" }
 
 [[controls]]
@@ -80,7 +80,7 @@ actions = { zh-CN = "返回；取消并终止测试子进程；在主菜单退�
 
 [[controls]]
 button = "x"
-action = "Toggle Basic/Full in Single Test; expand diagnostics in Result; toggle item diff in Compare"
+action = "Toggle Basic/Full, diagnostics, or item diff"
 actions = { zh-CN = "单项测试切换 Basic/Full；成绩页展开诊断日志；对比页切换逐项详情" }
 
 [[controls]]
