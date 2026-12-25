@@ -1076,7 +1076,7 @@ mod tests {
 
     #[test]
     fn regp_vk_shader_matches_generator() {
-        let committed = include_str!("../shaders/vk/g12_regp.frag");
+        let committed = include_str!("../shaders/vk/g12_regp.frag").replace("\r\n", "\n");
         assert_eq!(committed, regp_vk_shader(), "regenerate shaders/vk/g12_regp.frag (GB_G12_REGEN=1 cargo test)");
     }
 
