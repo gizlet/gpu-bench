@@ -36,6 +36,9 @@ pub enum WorkerEvent {
 /// Default per-test watchdog timeout in seconds (per spec §05/§06).
 pub fn default_timeout(test: BenchTest, seconds: f64) -> f64 {
     match test {
+        // Slow GPUs need several seconds per register-pressure frame (warm-up + >=1
+        // measured batch + probe frame), so this test gets a longer watchdog.
+        BenchTest::Full(crate::score::FullTestId::ShaderRegPressure) => (seconds + 45.0).max(50.0),
         BenchTest::Full(_) => (seconds + 13.0).max(15.0),
         BenchTest::Basic(_) => seconds + 15.0,
     }
@@ -908,8 +911,8 @@ pub fn probe_all_apis(allow_software: bool) -> [ApiAvailability; 3] {
         ),
         ApiAvailability::unavailable(
             GraphicsApi::Vulkan,
-            "Vulkan is unavailable in WebAssembly browsers",
-            "Web 浏览器不支持 Vulkan 接口",
+            "Vulkan 1.0 is unavailable in WebAssembly browsers",
+            "Web 浏览器不支持 Vulkan 1.0 接口",
         ),
     ]
 }

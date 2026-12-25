@@ -1,12 +1,12 @@
 //! Gizlet GPU Bench · 显卡跑分: a deterministic multi-API (`GLES 2.0`,
-//! `GLES 3.0`, `Vulkan 1.x`) GPU benchmark and instruction-coverage suite
-//! (`Basic` 6 tests + `Full` 9 groups / 20 tests) for Gizlet OS handhelds,
+//! `GLES 3.0`, `Vulkan 1.0`) GPU benchmark and instruction-coverage suite
+//! (`Basic` 6 tests + `Full` 12 groups / 39 tests) for Gizlet OS handhelds,
 //! Linux, macOS, Windows and the web.
 //!
 //! ```text
 //! gpu-bench                                          interactive UI (L1/R1 API switch)
-//! gpu-bench --probe-apis [--json] [--allow-software] probe GLES 2.0 / GLES 3.0 / Vulkan
-//! gpu-bench --list-tests [--api API] [--suite S]     list Basic (6) / Full (20) tests
+//! gpu-bench --probe-apis [--json] [--allow-software] probe GLES 2.0 / GLES 3.0 / Vulkan 1.0+
+//! gpu-bench --list-tests [--api API] [--suite S]     list Basic (6) / Full (33) tests
 //! gpu-bench --run-all [--api gles2|gles3|vulkan|all] [--suite basic|full]
 //!                     [--seconds S] [--timeout T] [--no-native]
 //!                     [--json PATH | --json-dir DIR] [--allow-software]
@@ -21,16 +21,24 @@ mod api;
 mod app;
 mod backend;
 mod bench;
+mod compact_tex_mip;
 mod cpu_ref;
+mod cpu_ref_atlas;
+mod cpu_ref_g12;
 mod device;
 mod gl;
 mod input;
 mod mesh;
+mod multisampler_rop;
+mod packed16_fbo;
 mod result;
 mod score;
+mod split_indexed;
 mod store;
 mod text;
+mod u32_multivbo;
 mod ui;
+mod voxel_compact;
 mod work;
 mod worker;
 
@@ -64,8 +72,8 @@ usage:
   gpu-bench --stress [SECONDS] [--api API] [--timeout T] [--json PATH] [--allow-software]
   gpu-bench --compare A.json B.json | --list | --version
 
-apis:   gles2, gles3, vulkan, all
-suites: basic (6 tests), full (9 groups / 20 tests)
+apis:   gles2 (GLES 2.0), gles3 (GLES 3.0), vulkan (Vulkan 1.0 / SPIR-V 1.0), all
+suites: basic (6 tests), full (12 groups / 39 tests)
 exit:   0 all applicable PASS, 1 fatal I/O error, 2 bad args / API unavailable,
         3 pixel or chain check FAIL, 4 worker CRASH or TIMEOUT";
 
@@ -185,10 +193,10 @@ fn parse_cli(args: &[String]) -> CliAction {
                         .map(|c| format!("{c:.0}"))
                         .unwrap_or_else(|| "-".into());
                     println!(
-                        "{}  {:>6}  {:<8} {:<5} {:>5}  {} · {}  {}",
+                        "{}  {:>6}  {:<14} {:<5} {:>5}  {} · {}  {}",
                         r.ran_at,
                         comp,
-                        r.api.label(),
+                        r.api_display_label(),
                         r.suite.key(),
                         r.coverage.ratio_str(),
                         r.device.short(),
@@ -409,23 +417,23 @@ fn run_list_tests(api: Option<GraphicsApi>, suite: Option<Suite>) -> i32 {
     let show_full = suite.is_none() || suite == Some(Suite::Full);
     if show_basic {
         println!("BASIC SUITE (6 tests)");
-        println!("{:<22} {:<10} {:<10} {:<10} name", "key", "unit", "ES2/ES3/VK", "ref");
+        println!("{:<22} {:<10} {:<14} {:<10} name", "key", "unit", "ES2/ES3/VK1.0", "ref");
         for id in TestId::ALL {
             let s = id.spec();
-            println!("{:<22} {:<10} {:<10} {:<10.1} {}", s.key, s.unit, "CORE", s.reference, s.en);
+            println!("{:<22} {:<10} {:<14} {:<10.1} {}", s.key, s.unit, "CORE", s.reference, s.en);
         }
         if show_full {
             println!();
         }
     }
     if show_full {
-        println!("FULL SUITE (9 groups, 20 tests)");
+        println!("FULL SUITE ({} groups, {} tests)", score::FullGroup::ALL.len(), FullTestId::ALL.len());
         if let Some(a) = api {
-            println!("{:<22} {:<4} {:<8} {:<10} {:<8} name", "key", "grp", a.key(), "unit", "tol");
+            println!("{:<22} {:<4} {:<10} {:<10} {:<8} name", "key", "grp", a.label(), "unit", "tol");
             for id in FullTestId::ALL {
                 let s = id.spec();
                 println!(
-                    "{:<22} {:<4} {:<8} {:<10} ±{:<7} {}",
+                    "{:<22} {:<4} {:<10} {:<10} ±{:<7} {}",
                     s.key,
                     s.group.spec().code,
                     id.mode_for(a).label(),
@@ -435,7 +443,15 @@ fn run_list_tests(api: Option<GraphicsApi>, suite: Option<Suite>) -> i32 {
                 );
             }
         } else {
-            println!("{:<22} {:<4} {:<7} {:<7} {:<7} {:<10} name", "key", "grp", "ES2", "ES3", "VK", "unit");
+            println!(
+                "{:<22} {:<4} {:<7} {:<7} {:<7} {:<10} name",
+                "key",
+                "grp",
+                GraphicsApi::Gles2.short_label(),
+                GraphicsApi::Gles3.short_label(),
+                GraphicsApi::Vulkan.short_label(),
+                "unit"
+            );
             for id in FullTestId::ALL {
                 let s = id.spec();
                 println!(
@@ -451,7 +467,38 @@ fn run_list_tests(api: Option<GraphicsApi>, suite: Option<Suite>) -> i32 {
             }
         }
     }
+    if api.is_none() || api == Some(GraphicsApi::Vulkan) {
+        println!();
+        println!(
+            "note: {} targets {} (minimum driver API version: Vulkan {}.{}.0).",
+            GraphicsApi::Vulkan.short_label(),
+            api::VULKAN_TARGET_SPEC,
+            api::VULKAN_MIN_API_MAJOR,
+            api::VULKAN_MIN_API_MINOR
+        );
+    }
     0
+}
+
+fn format_probe_line(a: &ApiAvailability) -> String {
+    let detail = match &a.info {
+        Some(i) => {
+            let target = if i.api == GraphicsApi::Vulkan {
+                format!("target {}", i.target_dialect_label())
+            } else {
+                i.target_dialect_label()
+            };
+            format!(
+                "{} ({}) [{}]{}",
+                i.driver_renderer,
+                i.driver_version,
+                target,
+                if i.software_renderer { " [SOFTWARE]" } else { "" }
+            )
+        }
+        None => a.reason.clone().unwrap_or_else(|| "unavailable".into()),
+    };
+    format!("{:<16} {:<12} {}", a.display_api_label(), a.status, detail)
 }
 
 fn run_probe_apis_cli(filter: Option<GraphicsApi>, json: bool, allow_software: bool) -> i32 {
@@ -460,19 +507,9 @@ fn run_probe_apis_cli(filter: Option<GraphicsApi>, json: bool, allow_software: b
     if json {
         println!("{}", serde_json::to_string_pretty(&list).unwrap_or_else(|_| "[]".into()));
     } else {
-        println!("{:<10} {:<12} DRIVER / REASON", "API", "STATUS");
+        println!("{:<16} {:<12} DRIVER / REASON", "API", "STATUS");
         for a in &list {
-            let detail = match &a.info {
-                Some(i) => format!(
-                    "{} ({}) [{}]{}",
-                    i.driver_renderer,
-                    i.driver_version,
-                    i.dialect,
-                    if i.software_renderer { " [SOFTWARE]" } else { "" }
-                ),
-                None => a.reason.clone().unwrap_or_else(|| "unavailable".into()),
-            };
-            println!("{:<10} {:<12} {}", a.api.label(), a.status, detail);
+            println!("{}", format_probe_line(a));
         }
     }
     if let Some(f) = filter {
@@ -504,7 +541,7 @@ fn resolve_cli_apis(sel: ApiSel, probed: &[ApiAvailability; 3]) -> Result<Vec<Ap
                 "gpu-bench: no hardware GPU API is available (pass --allow-software for CI/software rasterizers)"
             );
             for p in probed {
-                eprintln!("  {:<10} {} — {}", p.api.label(), p.status, p.reason.as_deref().unwrap_or(""));
+                eprintln!("  {:<12} {} — {}", p.api.label(), p.status, p.reason.as_deref().unwrap_or(""));
             }
             Err(2)
         }
@@ -822,7 +859,7 @@ fn main() {
             let mut worst_code = 0i32;
             for avail in &targets {
                 if !test.mode_for(avail.api).is_applicable() {
-                    eprintln!("gpu-bench: {} is N/A (UNSUPPORTED) on {}", test.key(), avail.api.label());
+                    eprintln!("gpu-bench: {} is N/A (UNSUPPORTED) on {}", test.key(), avail.display_api_label());
                     worst_code = worst_code.max(2);
                     continue;
                 }
@@ -1115,12 +1152,13 @@ fn summary(r: &result::BenchResult) -> String {
     let _ = writeln!(
         out,
         "gpu-bench {VERSION} [{} · {}] on {} · {} ({})",
-        r.api.label(),
+        r.api_display_label(),
         r.suite.key().to_uppercase(),
         r.device.short(),
         r.device.platform_label(),
         r.driver_renderer()
     );
+    let _ = writeln!(out, "  API: {}", r.api_detail_label());
     let tests = BenchTest::for_suite(r.suite);
     for bt in tests {
         let Some(t) = r.test_any(bt) else { continue };
@@ -1133,7 +1171,7 @@ fn summary(r: &result::BenchResult) -> String {
                     score::format_value(t.value),
                     bt.unit(),
                     score::score_test(bt, t.value),
-                    t.mode.label()
+                    t.route_label()
                 );
             }
             TestStatus::Unsupported => {
@@ -1289,7 +1327,7 @@ mod art {
         let tw = p.text(title, x + 34.0, h * 0.6, 96.0, Weight::Display, rgb(0xe6edf6));
         p.text(sub, x + 52.0 + tw, h * 0.6 + 52.0, 34.0, Weight::Bold, lime);
         p.text(
-            "GLES 2.0 · GLES 3.0 · Vulkan · Basic 6 + Full 20",
+            "GLES 2.0 · GLES 3.0 · Vulkan 1.0 · Basic 6 + Full 21",
             x + 36.0,
             h * 0.6 + 122.0,
             26.0,
@@ -1356,5 +1394,68 @@ mod web {
         let arg = Box::into_raw(Box::new(state));
         unsafe { emscripten_set_main_loop_arg(frame, arg.cast(), 0, 1) };
         unreachable!()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::result::{BenchResult, DeviceInfo};
+
+    #[test]
+    fn summary_and_probe_line_show_vulkan_versions() {
+        let dev = DeviceInfo {
+            platform: "gizlet-os".into(),
+            model: "R36MAX2 (1024x768)".into(),
+            os: "Gizlet OS vfactory".into(),
+            ..DeviceInfo::default()
+        };
+        let g31_info = ApiInfo {
+            api: GraphicsApi::Vulkan,
+            dialect: "spirv-1.0".into(),
+            api_version: Some("1.0.0".into()),
+            driver_vendor: "ARM".into(),
+            driver_renderer: "Mali-G31 (Gizlet G31)".into(),
+            driver_version: "Vulkan 1.0.0 (drv 0x0)".into(),
+            shader_version: "SPIR-V 1.0".into(),
+            software_renderer: false,
+        };
+        let g31 = BenchResult::new(dev.clone(), GraphicsApi::Vulkan, Suite::Basic, g31_info);
+        let s = summary(&g31);
+        assert!(s.contains("[Vulkan 1.0.0 · BASIC]"), "{s}");
+        assert!(s.contains("API: Vulkan 1.0.0 (target Vulkan 1.0 / SPIR-V 1.0)"), "{s}");
+
+        let panvk_legacy = ApiInfo {
+            api: GraphicsApi::Vulkan,
+            dialect: "spirv-1.0".into(),
+            api_version: None,
+            driver_vendor: "ARM".into(),
+            driver_renderer: "Mali-G31 MC1".into(),
+            driver_version: "Vulkan 1.0.354 (drv 0x6802008)".into(),
+            shader_version: "SPIR-V 1.0".into(),
+            software_renderer: false,
+        };
+        let panvk = BenchResult::new(dev, GraphicsApi::Vulkan, Suite::Basic, panvk_legacy);
+        let sp = summary(&panvk);
+        assert!(sp.contains("[Vulkan 1.0.354 · BASIC]"), "{sp}");
+        assert!(sp.contains("API: Vulkan 1.0.354 (target Vulkan 1.0 / SPIR-V 1.0)"), "{sp}");
+
+        let vk13_probe = ApiAvailability::ok(ApiInfo {
+            api: GraphicsApi::Vulkan,
+            dialect: "spirv-1.0".into(),
+            api_version: Some("1.3.290".into()),
+            driver_renderer: "Radeon RX".into(),
+            driver_version: "Vulkan 1.3.290 (drv 0x1)".into(),
+            shader_version: "SPIR-V 1.0".into(),
+            ..ApiInfo::default()
+        });
+        let pl = format_probe_line(&vk13_probe);
+        assert!(pl.starts_with("Vulkan 1.3.290"), "{pl}");
+        assert!(pl.contains("[target Vulkan 1.0 / SPIR-V 1.0]"), "{pl}");
+
+        let unavail = ApiAvailability::unavailable(GraphicsApi::Vulkan, "loader missing", "缺失");
+        let pu = format_probe_line(&unavail);
+        assert!(pu.starts_with("Vulkan 1.0"), "{pu}");
+        assert!(pu.contains("UNAVAILABLE"), "{pu}");
     }
 }

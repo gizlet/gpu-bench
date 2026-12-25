@@ -1,0 +1,17 @@
+#version 450
+// @compact
+// G12.5 compute_ssbo stage 1: per-pixel ALU -> SSBO write (std430 runtime array).
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform CsUbo {
+    vec4 uParams; // x = phase (0 on probe)
+} u;
+layout(std430, set = 0, binding = 1) buffer BufA {
+    vec4 a[];
+} bufA;
+void main() {
+    uint gx = gl_GlobalInvocationID.x;
+    uint gy = gl_GlobalInvocationID.y;
+    float t = (float(gx) + 0.5) / 640.0;
+    float s = (float(gy) + 0.5) / 480.0;
+    bufA.a[gy * 640u + gx] = vec4(t * t * (3.0 - 2.0 * t), 4.0 * s * (1.0 - s), 0.5 * (t + s) + u.uParams.x, 1.0);
+}

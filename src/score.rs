@@ -1,12 +1,14 @@
-//! Basic (6) and Full (9 groups, 20 tests) test definitions, per-API
+//! Basic (6) and Full (12 groups, 39 tests) test definitions, per-API
 //! applicability matrices, reference values and weighted geometric scoring.
 
 use crate::api::{GraphicsApi, Suite, TestMode};
 
 /// Changes whenever any workload's geometry, pass count or anti-cheat chain changes.
-pub const BENCH_VERSION: u32 = 2;
+pub const BENCH_VERSION: u32 = 12;
 /// Names the reference values in effect (calibrated/targeted at R36S V30 Mali-G31).
-pub const REFERENCE: &str = "r36s-v30-v2";
+pub const REFERENCE: &str = "r36s-v30-v4.5";
+/// G1–G11 keep their v3 relative balance; G12 takes the remaining 12 % of the Full composite.
+const PRIOR_SCALE: f64 = 0.88;
 /// Every scored test renders into a 4-FBO ring of this off-screen size.
 pub const OFFSCREEN: (i32, i32) = (640, 480);
 
@@ -21,7 +23,7 @@ pub enum TestId {
     Scene,
 }
 
-/// Full suite: the nine instruction & pipeline coverage groups.
+/// Full suite: the twelve instruction, extension, frame-graph & hardware-feature coverage groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FullGroup {
     G1Fp32Math,
@@ -33,6 +35,9 @@ pub enum FullGroup {
     G7RopDeriv,
     G8FboMrt,
     G9GeomInstancing,
+    G10ExtAccel,
+    G11EngineFramegraph,
+    G12HwFeatures,
 }
 
 pub struct GroupSpec {
@@ -43,40 +48,95 @@ pub struct GroupSpec {
     pub en: &'static str,
 }
 
-const GROUP_SPECS: [GroupSpec; 9] = [
-    GroupSpec { id: "G1_fp32_math", code: "G1", weight: 0.12, zh: "FP32 数学与超越函数", en: "FP32 Math" },
-    GroupSpec { id: "G2_branch_loop", code: "G2", weight: 0.12, zh: "动态分支与循环", en: "Branch & Loop" },
+const GROUP_SPECS: [GroupSpec; 12] = [
     GroupSpec {
-        id: "G3_func_ternary", code: "G3", weight: 0.08, zh: "函数调用与三目选择", en: "Funcs & Ternary"
-    },
-    GroupSpec { id: "G4_int_bitwise", code: "G4", weight: 0.10, zh: "整数与位运算 ALU", en: "Int & Bitwise" },
-    GroupSpec {
-        id: "G5_ubo_skinning", code: "G5", weight: 0.12, zh: "大 Uniform/UBO 与蒙皮", en: "UBO & Skinning"
+        id: "G1_fp32_math",
+        code: "G1",
+        weight: 0.09 * PRIOR_SCALE,
+        zh: "FP32 数学与超越函数",
+        en: "FP32 Math",
     },
     GroupSpec {
-        id: "G6_tex_formats", code: "G6", weight: 0.14, zh: "多采样器、格式与 Mipmap", en: "Textures & Mips"
+        id: "G2_branch_loop",
+        code: "G2",
+        weight: 0.09 * PRIOR_SCALE,
+        zh: "动态分支与循环",
+        en: "Branch & Loop",
     },
     GroupSpec {
-        id: "G7_rop_deriv", code: "G7", weight: 0.12, zh: "混合、模板、裁剪与导数", en: "ROP & Derivatives"
+        id: "G3_func_ternary",
+        code: "G3",
+        weight: 0.07 * PRIOR_SCALE,
+        zh: "函数、三目与预处理",
+        en: "Funcs, Ternary & PP",
+    },
+    GroupSpec {
+        id: "G4_int_bitwise",
+        code: "G4",
+        weight: 0.08 * PRIOR_SCALE,
+        zh: "整数与位运算 ALU",
+        en: "Int & Bitwise",
+    },
+    GroupSpec {
+        id: "G5_ubo_skinning",
+        code: "G5",
+        weight: 0.09 * PRIOR_SCALE,
+        zh: "大 Uniform/UBO 与蒙皮",
+        en: "UBO & Skinning",
+    },
+    GroupSpec {
+        id: "G6_tex_formats",
+        code: "G6",
+        weight: 0.11 * PRIOR_SCALE,
+        zh: "多采样器、格式与 Mipmap",
+        en: "Textures & Mips",
+    },
+    GroupSpec {
+        id: "G7_rop_deriv",
+        code: "G7",
+        weight: 0.10 * PRIOR_SCALE,
+        zh: "混合、模板、裁剪与导数",
+        en: "ROP & Derivatives",
     },
     GroupSpec {
         id: "G8_fbo_mrt",
         code: "G8",
-        weight: 0.12,
+        weight: 0.09 * PRIOR_SCALE,
         zh: "多 Pass FBO、MRT 与 Keep-Load",
         en: "FBO/MRT/KeepLoad",
     },
     GroupSpec {
         id: "G9_geom_instancing",
         code: "G9",
-        weight: 0.08,
+        weight: 0.06 * PRIOR_SCALE,
         zh: "实例化与索引几何管线",
         en: "Instancing & Geom",
+    },
+    GroupSpec {
+        id: "G10_ext_accel",
+        code: "G10",
+        weight: 0.11 * PRIOR_SCALE,
+        zh: "扩展加速与真实回退",
+        en: "Extensions & Fallbacks",
+    },
+    GroupSpec {
+        id: "G11_engine_framegraph",
+        code: "G11",
+        weight: 0.11 * PRIOR_SCALE,
+        zh: "真实引擎帧图与流式管线",
+        en: "Frame-Graph & Streaming",
+    },
+    GroupSpec {
+        id: "G12_hw_features",
+        code: "G12",
+        weight: 0.12,
+        zh: "寄存器压力、MSAA、压缩/3D 纹理与计算",
+        en: "RegPressure, MSAA, Tex & Compute",
     },
 ];
 
 impl FullGroup {
-    pub const ALL: [FullGroup; 9] = [
+    pub const ALL: [FullGroup; 12] = [
         FullGroup::G1Fp32Math,
         FullGroup::G2BranchLoop,
         FullGroup::G3FuncTernary,
@@ -86,6 +146,9 @@ impl FullGroup {
         FullGroup::G7RopDeriv,
         FullGroup::G8FboMrt,
         FullGroup::G9GeomInstancing,
+        FullGroup::G10ExtAccel,
+        FullGroup::G11EngineFramegraph,
+        FullGroup::G12HwFeatures,
     ];
 
     pub fn spec(self) -> &'static GroupSpec {
@@ -93,7 +156,7 @@ impl FullGroup {
     }
 }
 
-/// Full suite: all 20 deterministic coverage + throughput tests.
+/// Full suite: all 39 deterministic coverage + throughput tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FullTestId {
     AluFp32Trans,
@@ -102,6 +165,7 @@ pub enum FullTestId {
     CfLoopDynamic,
     CfFuncInout,
     CfTernarySelect,
+    CfPreprocessor,
     AluIntArith,
     AluBitwisePack,
     MemUboStd140,
@@ -109,6 +173,7 @@ pub enum FullTestId {
     TexMultiSampler,
     TexFormatsSwizzle,
     TexMipmapLod,
+    CompactTexFboMip,
     RopBlendModes,
     RopStencilScissor,
     RopDiscardDeriv,
@@ -116,9 +181,26 @@ pub enum FullTestId {
     FboKeepLoad,
     GeomInstancingId,
     GeomIndexedRestart,
+    U32IndexMultivboFmt,
+    ExtFbfetchBlend,
+    ExtCopySubrect,
+    RopBlendExtended,
+    FboMultipassChain,
+    StreamDynamicDraw,
+    ShaderUbershader,
+    FboFeedbackAtlas,
+    StreamSplitIndexed,
+    Packed16FboEs2,
+    MultisamplerDynamicRop,
+    VoxelCompactInstanced,
+    ShaderRegPressure,
+    FboMsaaResolve,
+    TexCompressed,
+    Tex3dArrayCube,
+    ComputeSsbo,
 }
 
-/// Any benchmark test across Basic (6) and Full (20).
+/// Any benchmark test across Basic (6) and Full (39).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BenchTest {
     Basic(TestId),
@@ -226,7 +308,7 @@ const SPECS: [Spec; 6] = [
     },
 ];
 
-const FULL_SPECS: [FullSpec; 20] = [
+const FULL_SPECS: [FullSpec; 39] = [
     FullSpec {
         key: "alu_fp32_trans",
         group: FullGroup::G1Fp32Math,
@@ -330,6 +412,24 @@ const FULL_SPECS: [FullSpec; 20] = [
         en_about: "Nested ?: chains, lessThan/any/all vector compares, &&/|| short-circuit isolation",
     },
     FullSpec {
+        key: "cf_preprocessor",
+        group: FullGroup::G3FuncTernary,
+        unit: "MPix/s",
+        reference: 45.0,
+        tolerance: 2,
+        es2_tolerance: 2,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Na,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "GLSL 预处理与宏展开",
+        en: "GLSL Preprocessor",
+        zh_about: "空宏/对象宏/函数宏、嵌套与逗号参数、F (x) 区分、#if/#elif/#ifdef/#undef、\\ 续行与未知 #extension",
+        en_about:
+            "Empty/object/fn macros, nested/comma args, F (x) vs F(x), #if/#elif/#ifdef/#undef, \\ splice & #extension",
+    },
+    FullSpec {
         key: "alu_int_arith",
         group: FullGroup::G4IntBitwise,
         unit: "MPix/s",
@@ -339,8 +439,8 @@ const FULL_SPECS: [FullSpec; 20] = [
         es2: TestMode::Na,
         es3: TestMode::Core,
         vk: TestMode::Core,
-        es2_note_zh: "需 ES 3.0 / Vulkan",
-        es2_note_en: "Requires ES 3.0 / Vulkan",
+        es2_note_zh: "需 ES 3.0 / Vulkan 1.0",
+        es2_note_en: "Requires ES 3.0 / Vulkan 1.0",
         zh: "32 位整数算术与 Flat 传递",
         en: "32-bit Int ALU",
         zh_about: "int/uint 加减乘除取模、有符号负数运算及 VS→FS flat 整数插值传递",
@@ -356,8 +456,8 @@ const FULL_SPECS: [FullSpec; 20] = [
         es2: TestMode::Na,
         es3: TestMode::Core,
         vk: TestMode::Core,
-        es2_note_zh: "需 ES 3.0 / Vulkan",
-        es2_note_en: "Requires ES 3.0 / Vulkan",
+        es2_note_zh: "需 ES 3.0 / Vulkan 1.0",
+        es2_note_en: "Requires ES 3.0 / Vulkan 1.0",
         zh: "位运算与位重解释",
         en: "Bitwise & Bitcast",
         zh_about: "& | ^ ~、算术/逻辑移位 << >>、floatBitsToUint/uintBitsToFloat、pack/unpack",
@@ -424,8 +524,8 @@ const FULL_SPECS: [FullSpec; 20] = [
         es2: TestMode::Na,
         es3: TestMode::Core,
         vk: TestMode::Core,
-        es2_note_zh: "需 ES 3.0 / Vulkan",
-        es2_note_en: "Requires ES 3.0 / Vulkan",
+        es2_note_zh: "需 ES 3.0 / Vulkan 1.0",
+        es2_note_en: "Requires ES 3.0 / Vulkan 1.0",
         zh: "多纹理格式与通道 Swizzle",
         en: "Formats & Swizzle",
         zh_about: "R8 / RG8 / RGBA8 / SRGB8_ALPHA8 / RGBA16F HDR 纹理 + BGRA/R001 硬件 Swizzle 映射",
@@ -447,6 +547,24 @@ const FULL_SPECS: [FullSpec; 20] = [
         en: "Mipmap/Array/Cube",
         zh_about: "textureLod / textureGrad 显式层级、texelFetch 整数采样、sampler2DArray (4 层) 与 samplerCube",
         en_about: "textureLod / textureGrad explicit mips, texelFetch, sampler2DArray (4) & samplerCube",
+    },
+    FullSpec {
+        key: "compact_tex_fbo_mip",
+        group: FullGroup::G6TexFormats,
+        unit: "MTexels/s",
+        // Provisional v12 target, pending calibration on the reference board.
+        reference: 80.0,
+        tolerance: 6,
+        es2_tolerance: 6,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需 ES 3.0 / Vulkan 1.0",
+        es2_note_en: "Requires ES 3.0 / Vulkan 1.0",
+        zh: "紧凑 FBO、动态上传与 Mip",
+        en: "Compact FBO, Dynamic Upload & Mip",
+        zh_about: "R8/RG8/565/sRGB 渲染、HDR16F 采样、帧中动态上传与 0..3 级 Mip 生成",
+        en_about: "R8/RG8/RGB565/SRGB8_A8 FBOs, HDR RGBA16F sample, mid-frame dynamic uploads & mip 0..3 gen",
     },
     FullSpec {
         key: "rop_blend_modes",
@@ -509,8 +627,8 @@ const FULL_SPECS: [FullSpec; 20] = [
         es2: TestMode::Na,
         es3: TestMode::Core,
         vk: TestMode::Core,
-        es2_note_zh: "需 ES 3.0 / Vulkan",
-        es2_note_en: "Requires ES 3.0 / Vulkan",
+        es2_note_zh: "需 ES 3.0 / Vulkan 1.0",
+        es2_note_en: "Requires ES 3.0 / Vulkan 1.0",
         zh: "4-MRT 延迟解析与 Blit 缩放",
         en: "4-MRT & FBO Blit",
         zh_about: "Pass 1 写入 4 个 MRT（3×RGBA8 + 1×RG16F），Pass 2 采样合成，末尾执行 FBO/Image Blit 缩放",
@@ -543,8 +661,8 @@ const FULL_SPECS: [FullSpec; 20] = [
         es2: TestMode::Na,
         es3: TestMode::Core,
         vk: TestMode::Core,
-        es2_note_zh: "需 ES 3.0 / Vulkan",
-        es2_note_en: "Requires ES 3.0 / Vulkan",
+        es2_note_zh: "需 ES 3.0 / Vulkan 1.0",
+        es2_note_en: "Requires ES 3.0 / Vulkan 1.0",
         zh: "硬件实例化与混合顶点格式",
         en: "Instancing & Attrs",
         zh_about: "gl_InstanceID/gl_VertexID、divisor=1 与 divisor=2、FLOAT/HALF_FLOAT/UNORM8 混合属性与 flat 着色",
@@ -567,6 +685,306 @@ const FULL_SPECS: [FullSpec; 20] = [
         zh_about: "UNSIGNED_INT/SHORT 索引缓冲、Primitive Restart 三角带断缝、CW/CCW 背面剔除切换",
         en_about: "32-bit/16-bit index buffer, primitive restart strip gaps, CW/CCW backface cull",
     },
+    FullSpec {
+        key: "u32_index_multivbo_fmt",
+        group: FullGroup::G9GeomInstancing,
+        unit: "MTris/s",
+        // Provisional v12 target, pending calibration on the reference board.
+        reference: 2.0,
+        tolerance: 3,
+        es2_tolerance: 3,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需 ES 3.0 / Vulkan 1.0",
+        es2_note_en: "Requires ES 3.0 / Vulkan 1.0",
+        zh: "32 位索引与四流混合格式",
+        en: "u32 Index & 4-VBO Packed Formats",
+        zh_about: ">65536 顶点 u32 索引 + 4 独立 VBO（HALF/SNORM16/UNORM16/实例 UNORM8）",
+        en_about: ">65,536-vert u32 indices + 4 SoA VBOs (HALF_FLOAT, SNORM16, UNORM16, instanced UNORM8)",
+    },
+    FullSpec {
+        key: "ext_fbfetch_blend",
+        group: FullGroup::G10ExtAccel,
+        unit: "MPix/s",
+        reference: 40.0,
+        tolerance: 5,
+        es2_tolerance: 5,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "帧缓冲回读非线混合",
+        en: "FB-Fetch Nonlinear Blend",
+        zh_about: "4 层非线性帧缓冲依赖混合；支持时走 EXT_framebuffer_fetch / Subpass 单 Pass，否则双 FBO 乒乓回退",
+        en_about: "4-layer nonlinear FB-dependent blend: single-pass fbfetch/subpass or ping-pong FBO fallback",
+    },
+    FullSpec {
+        key: "ext_copy_subrect",
+        group: FullGroup::G10ExtAccel,
+        unit: "MPix/s",
+        reference: 65.0,
+        tolerance: 3,
+        es2_tolerance: 3,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "子矩形纹理链式拷贝",
+        en: "Sub-Rect Image Copy",
+        zh_about: "12 次非对齐/重叠子矩形链式拷贝；支持时走 CopyImageSubData / vkCmdCopyImage，否则 Blit/Quad 回退",
+        en_about: "12 chained unaligned/overlapping sub-rect copies: CopyImageSubData/vkCmdCopyImage or Blit/Quad",
+    },
+    FullSpec {
+        key: "rop_blend_extended",
+        group: FullGroup::G10ExtAccel,
+        unit: "MPix/s",
+        reference: 90.0,
+        tolerance: 5,
+        es2_tolerance: 5,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "常量色与双源扩展混合",
+        en: "Const & Dual-Src Blend",
+        zh_about:
+            "6 层四象限常量色/透明与双源每通道混合；支持时走 EXT_blend_func_extended / dualSrcBlend，否则双 Draw 回退",
+        en_about: "6-layer 4-quadrant constant-color/alpha & dual-source blend: 1-draw dual-src or 2-draw fallback",
+    },
+    FullSpec {
+        key: "fbo_multipass_chain",
+        group: FullGroup::G11EngineFramegraph,
+        unit: "MPix/s",
+        reference: 28.0,
+        tolerance: 6,
+        es2_tolerance: 6,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "12-Pass 引擎多目标帧图",
+        en: "12-Pass Frame-Graph",
+        zh_about: "3D 主场景 → 降采样 → 亮部提取 → 4-Pass 高斯模糊 → Keep-Load 泛光与深度叠加 → 裁剪调色 → 上采样",
+        en_about: "3D scene -> downsample -> bright pass -> 4-pass blur -> Keep-Load bloom & depth -> grade -> upscale",
+    },
+    FullSpec {
+        key: "stream_dynamic_draw",
+        group: FullGroup::G11EngineFramegraph,
+        unit: "MTris/s",
+        reference: 1.8,
+        tolerance: 6,
+        es2_tolerance: 6,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "流式动态顶点与多 Draw",
+        en: "Streaming Dynamic Draws",
+        zh_about: "每 Pass 重建 28B 紧凑顶点（含 SNORM8 法线）流式上传，32 次独立 Draw 切换 4 纹理与 Uniform",
+        en_about:
+            "Per-pass 28B compact dynamic VBO streaming (SNORM8 normals) across 32 draws with 4-tex & uniform churn",
+    },
+    FullSpec {
+        key: "shader_ubershader",
+        group: FullGroup::G11EngineFramegraph,
+        unit: "MPix/s",
+        reference: 22.0,
+        tolerance: 6,
+        es2_tolerance: 6,
+        es2: TestMode::Reduced,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "浮点标志位分支",
+        es2_note_en: "float-packed flags",
+        zh: "高寄存器压力超级着色器",
+        en: "Heavy Ubershader",
+        zh_about: "16 块 6144 三角形网格按 4 组特征掩码切换：4 骨骼蒙皮、3 光源、双高光+菲涅尔、指数雾与 3×3 调色矩阵",
+        en_about:
+            "16 tiles (6,144 tris) cycling 4 feature masks: 4-bone skinning, 3 lights, spec/Fresnel, fog & 3x3 grade",
+    },
+    FullSpec {
+        key: "fbo_feedback_atlas",
+        group: FullGroup::G11EngineFramegraph,
+        unit: "MPix/s",
+        // Provisional raw target (v8 geometry); not yet calibrated on hardware.
+        reference: 45.0,
+        tolerance: 6,
+        es2_tolerance: 6,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "帧缓冲回拷图集",
+        en: "Feedback Atlas Copies",
+        zh_about: "480×272 生成 → 864×272 图集，6 次子矩形拷贝到独立纹理后立即采样回同一 FBO（仅写 RGB、裁剪、相加/常量色混合），最后合成",
+        en_about: "480x272 producer, 864x272 atlas, 6 sub-rect copies sampled straight back (RGB-only, scissor, add/const blend), composite",
+    },
+    FullSpec {
+        key: "stream_split_indexed",
+        group: FullGroup::G11EngineFramegraph,
+        unit: "MTris/s",
+        // Provisional v10 target, pending calibration on the reference board.
+        reference: 1.0,
+        tolerance: 3,
+        es2_tolerance: 3,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "双流顶点与变长索引",
+        en: "Split Vertex Streams & Dynamic Indices",
+        zh_about: "32 次绘制交替上传 28B/36B 和 8B 双流顶点，切换连续与稀疏的 16 位索引",
+        en_about: "32 draws streaming 28B/36B + 8B vertex records and variable dense and sparse 16-bit indices",
+    },
+    FullSpec {
+        key: "packed16_fbo_es2",
+        group: FullGroup::G11EngineFramegraph,
+        unit: "MPix/s",
+        // Provisional v11 target, pending calibration on the reference board.
+        reference: 45.0,
+        tolerance: 8,
+        es2_tolerance: 8,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "16 位压缩纹理与 RGB565 FBO",
+        en: "Packed 16-bit Tex & RGB565 FBO",
+        zh_about: "565/4444/5551 纹理、RGB565 离屏 FBO、6 独立顶点属性及无版本头 GLSL ES 1.00 习惯写法",
+        en_about: "565/4444/5551 textures, RGB565 FBO, 6 unpacked attrs, versionless GLSL ES 1.00, gl_FragColor RMW, mat3 col & distance",
+    },
+    FullSpec {
+        key: "multisampler_dynamic_rop",
+        group: FullGroup::G11EngineFramegraph,
+        unit: "MPix/s",
+        // Provisional v11 target, pending calibration on the reference board.
+        reference: 48.0,
+        tolerance: 4,
+        es2_tolerance: 4,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "组合采样器与动态模板常量混合",
+        en: "Combined Samplers & Dynamic ROP",
+        zh_about: "3 组合采样器（A8B8G8R8 + 单层 2D 数组 FBO）、动态模板参考与常量色混合及三角扇绘制",
+        en_about: "3 combined samplers (A8B8G8R8 + 1-layer 2D array FBO), BOTTOM_OF_PIPE dep, dynamic stencil/blend & TRIANGLE_FAN",
+    },
+    FullSpec {
+        key: "voxel_compact_instanced",
+        group: FullGroup::G11EngineFramegraph,
+        unit: "MTris/s",
+        // Provisional v12 target, pending calibration on the reference board.
+        reference: 1.5,
+        tolerance: 4,
+        es2_tolerance: 4,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需 ES 3.0 / Vulkan 1.0",
+        es2_note_en: "Requires ES 3.0 / Vulkan 1.0",
+        zh: "紧凑体素与实例化",
+        en: "Compact Voxel & Instanced Boxes",
+        zh_about: "16 静态 + 每帧重建 2 动态块（12B 整型顶点）、flat/discard 与同 Pass 24 实例盒",
+        en_about: "16 static + 2 dynamic chunks/frame (12B compact ints), flat/discard & 24 instanced boxes in one pass",
+    },
+    FullSpec {
+        key: "shader_reg_pressure",
+        group: FullGroup::G12HwFeatures,
+        unit: "MPix/s",
+        // v4.1 calibration: R36MAX2, Mesa 26.3.2 — Panfrost GLES 0.067–0.091 MPix/s,
+        // PanVK 0.191 MPix/s (provisional v4 value was 4.0).
+        reference: 0.10,
+        tolerance: 4,
+        es2_tolerance: 6,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "超高寄存器压力",
+        en: "Register Pressure",
+        zh_about: "80 个独立浮点值同时存活 × 6 轮非线性置换混合，逼出寄存器溢出与调度瓶颈",
+        en_about: "80 independent live floats x 6 non-linear permuted rounds: register spill & scheduling",
+    },
+    FullSpec {
+        key: "fbo_msaa_resolve",
+        group: FullGroup::G12HwFeatures,
+        unit: "MPix/s",
+        reference: 45.0,
+        tolerance: 3,
+        es2_tolerance: 3,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需要 GLES 3.0 多重采样渲染缓冲",
+        es2_note_en: "needs GLES 3.0 multisample renderbuffers",
+        zh: "4x MSAA 深度混合与解析",
+        en: "4x MSAA Resolve",
+        zh_about: "4x 多重采样颜色+深度：不透明深度测试与半透明混合，半像素边缘校验真实解析（Blit / Resolve 附件）",
+        en_about: "4x MSAA color+depth, depth-tested opaque + blended layers, half-pixel edges verify real resolve",
+    },
+    FullSpec {
+        key: "tex_compressed",
+        group: FullGroup::G12HwFeatures,
+        unit: "MTexels/s",
+        reference: 160.0,
+        tolerance: 3,
+        es2_tolerance: 3,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "ES 2.0 测 ETC1 RGB8 (OES)",
+        es2_note_en: "ES 2.0 tests ETC1 RGB8 (OES)",
+        zh: "ETC1 / ETC2 / ASTC 压缩纹理",
+        en: "ETC1/ETC2 & ASTC Textures",
+        zh_about: "硬件解码压缩纹理（ES2: ETC1 RGB8；ES3/VK: ETC2 RGB8 + ASTC 4×4 LDR），每像素 8 次采样，无软件回退",
+        en_about: "Hardware compressed textures (ES2: ETC1 RGB8; ES3/VK: ETC2 RGB8 + ASTC 4x4 LDR), 8 taps/px, no SW decode",
+    },
+    FullSpec {
+        key: "tex_3d_array_cube",
+        group: FullGroup::G12HwFeatures,
+        unit: "MTexels/s",
+        reference: 90.0,
+        tolerance: 3,
+        es2_tolerance: 3,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需要 GLES 3.0 3D/数组/阴影纹理",
+        es2_note_en: "needs GLES 3.0 3D/array/shadow textures",
+        zh: "3D/数组/立方体与阴影 PCF",
+        en: "3D, Array, Cube & PCF",
+        zh_about: "3D 三线性、2D 数组、立方体贴图与每 Pass 重绘深度图 3×3 比较采样 PCF",
+        en_about: "3D trilinear, 2D array, cubemap and per-pass shadow map with 3x3 compare-sampler PCF",
+    },
+    FullSpec {
+        key: "compute_ssbo",
+        group: FullGroup::G12HwFeatures,
+        unit: "MPix/s",
+        reference: 25.0,
+        tolerance: 3,
+        es2_tolerance: 3,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需要 GLES 3.1 计算着色器",
+        es2_note_en: "needs GLES 3.1 compute shaders",
+        zh: "计算着色器与 SSBO",
+        en: "Compute & SSBO",
+        zh_about: "两级计算着色器：SSBO 写入 → 屏障 → 跨工作组/共享内存读取 → 图像存储 → 片元读取（需 GLES 3.1）",
+        en_about: "2-stage compute: SSBO write, barrier, cross-group + shared-memory gather, image store (GLES 3.1)",
+    },
 ];
 
 impl TestId {
@@ -586,13 +1004,14 @@ impl TestId {
 }
 
 impl FullTestId {
-    pub const ALL: [FullTestId; 20] = [
+    pub const ALL: [FullTestId; 39] = [
         FullTestId::AluFp32Trans,
         FullTestId::AluFp32Special,
         FullTestId::CfBranchDiv,
         FullTestId::CfLoopDynamic,
         FullTestId::CfFuncInout,
         FullTestId::CfTernarySelect,
+        FullTestId::CfPreprocessor,
         FullTestId::AluIntArith,
         FullTestId::AluBitwisePack,
         FullTestId::MemUboStd140,
@@ -600,6 +1019,7 @@ impl FullTestId {
         FullTestId::TexMultiSampler,
         FullTestId::TexFormatsSwizzle,
         FullTestId::TexMipmapLod,
+        FullTestId::CompactTexFboMip,
         FullTestId::RopBlendModes,
         FullTestId::RopStencilScissor,
         FullTestId::RopDiscardDeriv,
@@ -607,6 +1027,23 @@ impl FullTestId {
         FullTestId::FboKeepLoad,
         FullTestId::GeomInstancingId,
         FullTestId::GeomIndexedRestart,
+        FullTestId::U32IndexMultivboFmt,
+        FullTestId::ExtFbfetchBlend,
+        FullTestId::ExtCopySubrect,
+        FullTestId::RopBlendExtended,
+        FullTestId::FboMultipassChain,
+        FullTestId::StreamDynamicDraw,
+        FullTestId::ShaderUbershader,
+        FullTestId::FboFeedbackAtlas,
+        FullTestId::StreamSplitIndexed,
+        FullTestId::Packed16FboEs2,
+        FullTestId::MultisamplerDynamicRop,
+        FullTestId::VoxelCompactInstanced,
+        FullTestId::ShaderRegPressure,
+        FullTestId::FboMsaaResolve,
+        FullTestId::TexCompressed,
+        FullTestId::Tex3dArrayCube,
+        FullTestId::ComputeSsbo,
     ];
 
     pub fn spec(self) -> &'static FullSpec {
@@ -734,6 +1171,20 @@ impl BenchTest {
             BenchTest::Full(id) => id.spec().en_about,
         }
     }
+
+    /// Short `(zh, en)` explanation shown when this test is `TestMode::Na` on `api`.
+    pub fn na_note(self, api: GraphicsApi) -> (&'static str, &'static str) {
+        match (self, api) {
+            (BenchTest::Full(id), GraphicsApi::Gles2) if !id.spec().es2_note_zh.is_empty() => {
+                (id.spec().es2_note_zh, id.spec().es2_note_en)
+            }
+            (BenchTest::Full(FullTestId::CfPreprocessor), GraphicsApi::Vulkan) => (
+                "Vulkan 使用预编译 SPIR-V，无运行时 GLSL 预处理",
+                "Vulkan uses precompiled SPIR-V (no runtime GLSL preprocessor)",
+            ),
+            _ => ("此测试在当前 API 下不适用", "Not applicable on this API"),
+        }
+    }
 }
 
 /// `1000 × value / reference` for Basic tests.
@@ -806,7 +1257,7 @@ pub fn full_weights(api: GraphicsApi) -> Vec<(FullTestId, f64)> {
 ///
 /// - `official_composite` is `Some(...)` only when EVERY applicable test has a positive score.
 /// - `partial_composite` is the weighted geometric mean of all passing applicable tests
-///   (useful during driver Bring-Up like `gizlet/g31` when 18/20 pass).
+///   (useful during driver Bring-Up like `gizlet/g31` when 19/21 pass).
 pub fn full_composites(api: GraphicsApi, scores: &[(FullTestId, f64)]) -> (Option<f64>, Option<f64>) {
     let weights = full_weights(api);
     if weights.is_empty() {
@@ -875,14 +1326,42 @@ mod tests {
 
     #[test]
     fn full_applicability_matches_spec() {
-        assert_eq!(FullTestId::ALL.len(), 20);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 20);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 20);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 15);
+        assert_eq!(FullGroup::ALL.len(), 12);
+        assert_eq!(FullTestId::ALL.len(), 39);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 39);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 38);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 28);
         let es2_core = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Core).count();
         let es2_red = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Reduced).count();
         let es2_na = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Na).count();
-        assert_eq!((es2_core, es2_red, es2_na), (8, 7, 5));
+        assert_eq!((es2_core, es2_red, es2_na), (20, 8, 11));
+        for id in [FullTestId::VoxelCompactInstanced, FullTestId::U32IndexMultivboFmt, FullTestId::CompactTexFboMip] {
+            assert_eq!(id.mode_for(GraphicsApi::Gles2), TestMode::Na);
+            assert_eq!(id.mode_for(GraphicsApi::Gles3), TestMode::Core);
+            assert_eq!(id.mode_for(GraphicsApi::Vulkan), TestMode::Core);
+        }
+        assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Gles2), TestMode::Core);
+        assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Gles3), TestMode::Core);
+        assert_eq!(FullTestId::CfPreprocessor.mode_for(GraphicsApi::Vulkan), TestMode::Na);
+        for id in [
+            FullTestId::ExtFbfetchBlend,
+            FullTestId::ExtCopySubrect,
+            FullTestId::RopBlendExtended,
+            FullTestId::FboMultipassChain,
+            FullTestId::StreamDynamicDraw,
+            FullTestId::FboFeedbackAtlas,
+            FullTestId::StreamSplitIndexed,
+            FullTestId::Packed16FboEs2,
+            FullTestId::MultisamplerDynamicRop,
+            FullTestId::TexCompressed,
+        ] {
+            assert_eq!(id.mode_for(GraphicsApi::Gles2), TestMode::Core);
+            assert_eq!(id.mode_for(GraphicsApi::Gles3), TestMode::Core);
+            assert_eq!(id.mode_for(GraphicsApi::Vulkan), TestMode::Core);
+        }
+        assert_eq!(FullTestId::ShaderUbershader.mode_for(GraphicsApi::Gles2), TestMode::Reduced);
+        assert_eq!(FullTestId::ShaderUbershader.mode_for(GraphicsApi::Gles3), TestMode::Core);
+        assert_eq!(FullTestId::ShaderUbershader.mode_for(GraphicsApi::Vulkan), TestMode::Core);
     }
 
     #[test]
@@ -908,7 +1387,7 @@ mod tests {
     #[test]
     fn full_partial_composite_preserved_on_failure() {
         let mut scores: Vec<_> = FullTestId::ALL.iter().map(|&id| (id, 900.0)).collect();
-        scores[17].1 = 0.0; // fbo_keep_load failed
+        scores.iter_mut().find(|(id, _)| *id == FullTestId::FboKeepLoad).unwrap().1 = 0.0;
         let (official, partial) = full_composites(GraphicsApi::Gles3, &scores);
         assert!(official.is_none());
         assert!((partial.unwrap() - 900.0).abs() < 1e-6);

@@ -30,11 +30,23 @@ fn main() {
         return;
     }
 
+    // Compiling large shaders (e.g. g12_regp.frag) in naga exceeds the default
+    // 1 MiB main-thread stack on Windows MSVC; run SPIR-V generation on a
+    // dedicated thread with a 16 MiB stack.
+    let handle = std::thread::Builder::new()
+        .name("vk-spv-codegen".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || generate_vulkan_spv(&out_file))
+        .expect("spawn vk-spv-codegen thread");
+    handle.join().expect("vk-spv-codegen thread panicked");
+}
+
+fn generate_vulkan_spv(out_file: &Path) {
     let shader_dir = Path::new("shaders/vk");
     let mut entries: Vec<PathBuf> = fs::read_dir(shader_dir)
         .expect("read shaders/vk")
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("vert" | "frag")))
+        .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("vert" | "frag" | "comp")))
         .collect();
     entries.sort();
 
@@ -63,20 +75,40 @@ fn main() {
         let stage = match ext {
             "vert" => naga::ShaderStage::Vertex,
             "frag" => naga::ShaderStage::Fragment,
+            "comp" => naga::ShaderStage::Compute,
             _ => unreachable!(),
         };
         let mut frontend = naga::front::glsl::Frontend::default();
-        let module = frontend
+        let mut module = frontend
             .parse(&naga::front::glsl::Options::from(stage), &src)
             .unwrap_or_else(|e| panic!("GLSL parse failed in {}: {e:?}", path.display()));
+        if stage == naga::ShaderStage::Compute {
+            for (_, func) in module.functions.iter_mut() {
+                glsl_workgroup_barriers(&mut func.body);
+            }
+            for entry in &mut module.entry_points {
+                glsl_workgroup_barriers(&mut entry.function.body);
+            }
+        }
+        if src.contains("// @subpass_input") || src.contains("// @compact") {
+            naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
+        }
         let mut validator =
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
         let info = validator
             .validate(&module)
             .unwrap_or_else(|e| panic!("Naga validation failed in {}: {e:?}", path.display()));
         let pipeline = naga::back::spv::PipelineOptions { shader_stage: stage, entry_point: "main".into() };
-        let words = naga::back::spv::write_vec(&module, &info, &spv_opts, Some(&pipeline))
+        let mut words = naga::back::spv::write_vec(&module, &info, &spv_opts, Some(&pipeline))
             .unwrap_or_else(|e| panic!("SPIR-V emit failed in {}: {e:?}", path.display()));
+        if src.contains("// @subpass_input") {
+            words = patch_spv_subpass_input(&words, 1, 0)
+                .unwrap_or_else(|e| panic!("subpassInput SPIR-V patch failed in {}: {e}", path.display()));
+        }
+        if src.contains("// @combined_samplers") {
+            words = patch_spv_combined_samplers(&words)
+                .unwrap_or_else(|e| panic!("combined_samplers SPIR-V patch failed in {}: {e}", path.display()));
+        }
 
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap();
         let ident = format!("{}_{}", stem.to_ascii_uppercase(), ext.to_ascii_uppercase());
@@ -91,5 +123,382 @@ fn main() {
         generated.push_str("];\n\n");
     }
 
-    fs::write(&out_file, generated).expect("write vulkan_spv.rs");
+    fs::write(out_file, generated).expect("write vulkan_spv.rs");
+}
+
+/// Converts a `naga`-emitted `readonly uniform image2D` (`binding = target_binding`)
+/// `imageLoad(..., ivec2(0, 0))` fragment shader into a spec-compliant SPIR-V 1.0
+/// `subpassInput` (`DimSubpassData`, `InputAttachmentIndex = input_att_idx`,
+/// `OpCapability InputAttachment`, `OpImageRead`) shader with zero external tools.
+fn patch_spv_subpass_input(words: &[u32], target_binding: u32, input_att_idx: u32) -> Result<Vec<u32>, String> {
+    const SPV_MAGIC: u32 = 0x0723_0203;
+    const OP_CAPABILITY: u32 = 17;
+    const OP_TYPE_IMAGE: u32 = 25;
+    const OP_TYPE_POINTER: u32 = 32;
+    const OP_VARIABLE: u32 = 59;
+    const OP_DECORATE: u32 = 71;
+    const OP_IMAGE_READ: u32 = 98;
+    const OP_IMAGE_QUERY_SIZE: u32 = 104;
+    const CAP_SHADER: u32 = 1;
+    const CAP_INPUT_ATTACHMENT: u32 = 40;
+    const DIM_2D: u32 = 1;
+    const DIM_SUBPASS_DATA: u32 = 6;
+    const DEC_NON_WRITABLE: u32 = 24;
+    const DEC_BINDING: u32 = 33;
+    const DEC_INPUT_ATT_INDEX: u32 = 43;
+    const SC_UNIFORM_CONSTANT: u32 = 0;
+
+    if words.len() < 5 || words[0] != SPV_MAGIC {
+        return Err("invalid SPIR-V header".into());
+    }
+
+    // Pass 1: discover target variable -> pointer type -> image type
+    let mut var_id: Option<u32> = None;
+    let mut vars: Vec<(u32, u32, u32)> = Vec::new(); // (result_id, ptr_type, storage_class)
+    let mut ptrs: Vec<(u32, u32, u32)> = Vec::new(); // (result_id, storage_class, pointee)
+    let mut has_image_read = false;
+    let mut has_input_cap = false;
+
+    let mut i = 5usize;
+    while i < words.len() {
+        let head = words[i];
+        let wc = (head >> 16) as usize;
+        let op = head & 0xFFFF;
+        if wc == 0 || i + wc > words.len() {
+            return Err(format!("truncated SPIR-V instruction at word {i}"));
+        }
+        let inst = &words[i..i + wc];
+        match op {
+            OP_CAPABILITY if wc >= 2 => {
+                if inst[1] == CAP_INPUT_ATTACHMENT {
+                    has_input_cap = true;
+                } else if inst[1] != CAP_SHADER {
+                    return Err(format!("unexpected SPIR-V capability {} in subpassInput shader", inst[1]));
+                }
+            }
+            OP_DECORATE if wc >= 4 && inst[2] == DEC_BINDING && inst[3] == target_binding => {
+                var_id = Some(inst[1]);
+            }
+            OP_VARIABLE if wc >= 4 => {
+                vars.push((inst[2], inst[1], inst[3]));
+            }
+            OP_TYPE_POINTER if wc >= 4 => {
+                ptrs.push((inst[1], inst[2], inst[3]));
+            }
+            OP_IMAGE_READ => {
+                has_image_read = true;
+            }
+            OP_IMAGE_QUERY_SIZE => {
+                return Err("unexpected OpImageQuerySize on subpassInput shader".into());
+            }
+            _ => {}
+        }
+        i += wc;
+    }
+
+    let var_id = var_id.ok_or_else(|| format!("no OpVariable decorated with Binding {target_binding}"))?;
+    let &(_, ptr_ty, sc) =
+        vars.iter().find(|&&(id, _, _)| id == var_id).ok_or_else(|| format!("OpVariable %{var_id} not found"))?;
+    if sc != SC_UNIFORM_CONSTANT {
+        return Err(format!("OpVariable %{var_id} storage class {sc} != UniformConstant"));
+    }
+    let &(_, psc, img_ty) =
+        ptrs.iter().find(|&&(id, _, _)| id == ptr_ty).ok_or_else(|| format!("OpTypePointer %{ptr_ty} not found"))?;
+    if psc != SC_UNIFORM_CONSTANT {
+        return Err(format!("OpTypePointer %{ptr_ty} storage class {psc} != UniformConstant"));
+    }
+    if !has_image_read {
+        return Err("expected OpImageRead in subpass shader".into());
+    }
+
+    // Pass 2: rewrite capability, decorations, and OpTypeImage
+    let mut out = Vec::with_capacity(words.len() + 8);
+    out.extend_from_slice(&words[..5]);
+    let mut inserted_cap = has_input_cap;
+    let mut patched_img_type = false;
+    let mut inserted_att_idx = false;
+
+    i = 5;
+    while i < words.len() {
+        let head = words[i];
+        let wc = (head >> 16) as usize;
+        let op = head & 0xFFFF;
+        let inst = &words[i..i + wc];
+
+        if op == OP_DECORATE && wc >= 3 && inst[1] == var_id && inst[2] == DEC_NON_WRITABLE {
+            // NonWritable is invalid on DimSubpassData input attachments in SPIR-V 1.0
+            i += wc;
+            continue;
+        }
+
+        if op == OP_TYPE_IMAGE && wc >= 9 && inst[1] == img_ty {
+            if inst[3] != DIM_2D || inst[4] != 0 || inst[5] != 0 || inst[6] != 0 || inst[7] != 2 {
+                return Err(format!("unexpected OpTypeImage operands: {inst:?}"));
+            }
+            let mut copy = inst.to_vec();
+            copy[3] = DIM_SUBPASS_DATA;
+            copy[8] = 0; // ImageFormat::Unknown (required for SubpassData)
+            out.extend_from_slice(&copy);
+            patched_img_type = true;
+            i += wc;
+            continue;
+        }
+
+        out.extend_from_slice(inst);
+
+        if op == OP_CAPABILITY && !inserted_cap {
+            out.push((2 << 16) | OP_CAPABILITY);
+            out.push(CAP_INPUT_ATTACHMENT);
+            inserted_cap = true;
+        } else if op == OP_DECORATE
+            && wc >= 4
+            && inst[1] == var_id
+            && inst[2] == DEC_BINDING
+            && inst[3] == target_binding
+        {
+            out.push((4 << 16) | OP_DECORATE);
+            out.push(var_id);
+            out.push(DEC_INPUT_ATT_INDEX);
+            out.push(input_att_idx);
+            inserted_att_idx = true;
+        }
+
+        i += wc;
+    }
+
+    if !inserted_cap || !patched_img_type || !inserted_att_idx {
+        return Err(format!("incomplete patch: cap={inserted_cap} img={patched_img_type} att_idx={inserted_att_idx}"));
+    }
+    Ok(out)
+}
+
+/// Converts `naga`-emitted separate `texture2D`/`texture2DArray` + `sampler` globals
+/// into spec-compliant SPIR-V 1.0 `OpTypeSampledImage` `UniformConstant` globals
+/// (`VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER`), removing the dummy sampler global
+/// and `OpSampledImage` combinators.
+fn patch_spv_combined_samplers(words: &[u32]) -> Result<Vec<u32>, String> {
+    use std::collections::{BTreeSet, HashMap, HashSet};
+
+    const SPV_MAGIC: u32 = 0x0723_0203;
+    const OP_NAME: u32 = 5;
+    const OP_TYPE_IMAGE: u32 = 25;
+    const OP_TYPE_SAMPLER: u32 = 26;
+    const OP_TYPE_SAMPLED_IMAGE: u32 = 27;
+    const OP_TYPE_POINTER: u32 = 32;
+    const OP_VARIABLE: u32 = 59;
+    const OP_LOAD: u32 = 61;
+    const OP_DECORATE: u32 = 71;
+    const OP_SAMPLED_IMAGE: u32 = 86;
+    const SC_UNIFORM_CONSTANT: u32 = 0;
+
+    if words.len() < 5 || words[0] != SPV_MAGIC {
+        return Err("invalid SPIR-V header".into());
+    }
+
+    let mut image_types: HashSet<u32> = HashSet::new();
+    let mut sampler_types: HashSet<u32> = HashSet::new();
+    let mut orig_si_to_img: HashMap<u32, u32> = HashMap::new();
+    let mut ptrs: HashMap<u32, (u32, u32)> = HashMap::new();
+    let mut vars: Vec<(u32, u32, u32)> = Vec::new();
+    let mut loads: Vec<(u32, u32, u32)> = Vec::new();
+    let mut sampled_images: Vec<(u32, u32, u32)> = Vec::new(); // (res_id, img_val, samp_val)
+
+    let mut i = 5usize;
+    while i < words.len() {
+        let head = words[i];
+        let wc = (head >> 16) as usize;
+        let op = head & 0xFFFF;
+        if wc == 0 || i + wc > words.len() {
+            return Err(format!("truncated SPIR-V instruction at word {i}"));
+        }
+        let inst = &words[i..i + wc];
+        match op {
+            OP_TYPE_IMAGE if wc >= 9 && inst[7] == 1 => {
+                image_types.insert(inst[1]);
+            }
+            OP_TYPE_SAMPLER if wc == 2 => {
+                sampler_types.insert(inst[1]);
+            }
+            OP_TYPE_SAMPLED_IMAGE if wc == 3 => {
+                orig_si_to_img.insert(inst[1], inst[2]);
+            }
+            OP_TYPE_POINTER if wc == 4 => {
+                ptrs.insert(inst[1], (inst[2], inst[3]));
+            }
+            OP_VARIABLE if wc >= 4 => {
+                vars.push((inst[2], inst[1], inst[3]));
+            }
+            OP_LOAD if wc >= 4 => {
+                loads.push((inst[2], inst[1], inst[3]));
+            }
+            OP_SAMPLED_IMAGE if wc == 5 => {
+                sampled_images.push((inst[2], inst[3], inst[4]));
+            }
+            _ => {}
+        }
+        i += wc;
+    }
+
+    let mut img_vars: HashMap<u32, u32> = HashMap::new();
+    let mut samp_vars: HashSet<u32> = HashSet::new();
+    for &(var_id, ptr_ty, sc) in &vars {
+        if sc != SC_UNIFORM_CONSTANT {
+            continue;
+        }
+        if let Some(&(psc, pointee)) = ptrs.get(&ptr_ty) {
+            if psc == SC_UNIFORM_CONSTANT {
+                if image_types.contains(&pointee) {
+                    img_vars.insert(var_id, pointee);
+                } else if sampler_types.contains(&pointee) {
+                    samp_vars.insert(var_id);
+                }
+            }
+        }
+    }
+    if img_vars.is_empty() || samp_vars.is_empty() {
+        return Err(format!(
+            "expected sampled image and sampler globals (img={}, samp={})",
+            img_vars.len(),
+            samp_vars.len()
+        ));
+    }
+
+    let mut samp_ptr_tys: HashSet<u32> = HashSet::new();
+    for (&ptr_ty, &(_, pointee)) in &ptrs {
+        if sampler_types.contains(&pointee) {
+            samp_ptr_tys.insert(ptr_ty);
+        }
+    }
+
+    let mut img_loads: HashMap<u32, u32> = HashMap::new();
+    let mut samp_loads: HashSet<u32> = HashSet::new();
+    for &(load_id, _res_ty, ptr_id) in &loads {
+        if let Some(&img_ty) = img_vars.get(&ptr_id) {
+            img_loads.insert(load_id, img_ty);
+        } else if samp_vars.contains(&ptr_id) {
+            samp_loads.insert(load_id);
+        }
+    }
+
+    let mut val_remap: HashMap<u32, u32> = HashMap::new();
+    for &(res_id, img_val, samp_val) in &sampled_images {
+        if !img_loads.contains_key(&img_val) || !samp_loads.contains(&samp_val) {
+            return Err(format!("unexpected OpSampledImage %{res_id} operands (%{img_val}, %{samp_val})"));
+        }
+        val_remap.insert(res_id, img_val);
+    }
+    if val_remap.is_empty() {
+        return Err("no OpSampledImage instructions found to collapse".into());
+    }
+
+    let unique_img_tys: BTreeSet<u32> = img_vars.values().copied().collect();
+    let mut next_id = words[3];
+    let mut new_si_for_img: HashMap<u32, u32> = HashMap::new();
+    let mut new_ptr_for_img: HashMap<u32, u32> = HashMap::new();
+    for img_ty in unique_img_tys {
+        let si_ty = next_id;
+        let ptr_si_ty = next_id + 1;
+        next_id += 2;
+        new_si_for_img.insert(img_ty, si_ty);
+        new_ptr_for_img.insert(img_ty, ptr_si_ty);
+    }
+    let mut type_remap: HashMap<u32, u32> = HashMap::new();
+    for (&orig_si, &img_ty) in &orig_si_to_img {
+        if let Some(&new_si) = new_si_for_img.get(&img_ty) {
+            type_remap.insert(orig_si, new_si);
+        }
+    }
+
+    let mut removed_ids: HashSet<u32> = HashSet::new();
+    removed_ids.extend(&samp_vars);
+    removed_ids.extend(&samp_loads);
+    removed_ids.extend(&samp_ptr_tys);
+    removed_ids.extend(&sampler_types);
+    removed_ids.extend(val_remap.keys().copied());
+    removed_ids.extend(type_remap.keys().copied());
+
+    let mut out = Vec::with_capacity(words.len() + 16);
+    out.extend_from_slice(&[words[0], words[1], words[2], next_id, words[4]]);
+
+    let mut rewritten_samples = 0usize;
+    i = 5;
+    while i < words.len() {
+        let head = words[i];
+        let wc = (head >> 16) as usize;
+        let op = head & 0xFFFF;
+        let inst = &words[i..i + wc];
+
+        match op {
+            OP_NAME if wc >= 2 && removed_ids.contains(&inst[1]) => {}
+            OP_DECORATE if wc >= 2 && removed_ids.contains(&inst[1]) => {}
+            OP_TYPE_SAMPLER if wc == 2 && sampler_types.contains(&inst[1]) => {}
+            OP_TYPE_POINTER if wc == 4 && samp_ptr_tys.contains(&inst[1]) => {}
+            OP_TYPE_SAMPLED_IMAGE if wc == 3 && type_remap.contains_key(&inst[1]) => {}
+            OP_TYPE_IMAGE if wc >= 9 && new_si_for_img.contains_key(&inst[1]) => {
+                out.extend_from_slice(inst);
+                let si_ty = new_si_for_img[&inst[1]];
+                let ptr_si_ty = new_ptr_for_img[&inst[1]];
+                out.extend_from_slice(&[(3 << 16) | OP_TYPE_SAMPLED_IMAGE, si_ty, inst[1]]);
+                out.extend_from_slice(&[(4 << 16) | OP_TYPE_POINTER, ptr_si_ty, SC_UNIFORM_CONSTANT, si_ty]);
+            }
+            OP_VARIABLE if wc >= 4 && samp_vars.contains(&inst[2]) => {}
+            OP_VARIABLE if wc >= 4 && img_vars.contains_key(&inst[2]) => {
+                let mut copy = inst.to_vec();
+                copy[1] = new_ptr_for_img[&img_vars[&inst[2]]];
+                out.extend_from_slice(&copy);
+            }
+            OP_LOAD if wc >= 4 && samp_loads.contains(&inst[2]) => {}
+            OP_LOAD if wc >= 4 && img_loads.contains_key(&inst[2]) => {
+                let mut copy = inst.to_vec();
+                copy[1] = new_si_for_img[&img_loads[&inst[2]]];
+                out.extend_from_slice(&copy);
+            }
+            OP_SAMPLED_IMAGE if wc == 5 && val_remap.contains_key(&inst[2]) => {}
+            87..=94 | 109 if wc >= 4 => {
+                let mut copy = inst.to_vec();
+                if let Some(&mapped) = val_remap.get(&copy[3]) {
+                    copy[3] = mapped;
+                    rewritten_samples += 1;
+                }
+                out.extend_from_slice(&copy);
+            }
+            _ => {
+                out.extend_from_slice(inst);
+            }
+        }
+        i += wc;
+    }
+
+    if rewritten_samples == 0 {
+        return Err("combined_samplers patch rewrote zero image sample instructions".into());
+    }
+    Ok(out)
+}
+
+/// GLSL compute `barrier()` synchronizes the whole local workgroup and
+/// makes prior shared stores visible. Naga 30's GLSL frontend uses all
+/// flags, including SUB_GROUP, which selects Subgroup execution scope in
+/// its SPIR-V writer. Restore GLSL semantics before validating the IR.
+fn glsl_workgroup_barriers(body: &mut naga::Block) {
+    use naga::{Barrier, Statement};
+    for stmt in body.iter_mut() {
+        match stmt {
+            Statement::ControlBarrier(flags) if *flags == Barrier::all() => *flags = Barrier::WORK_GROUP,
+            Statement::Block(inner) => glsl_workgroup_barriers(inner),
+            Statement::If { accept, reject, .. } => {
+                glsl_workgroup_barriers(accept);
+                glsl_workgroup_barriers(reject);
+            }
+            Statement::Loop { body, continuing, .. } => {
+                glsl_workgroup_barriers(body);
+                glsl_workgroup_barriers(continuing);
+            }
+            Statement::Switch { cases, .. } => {
+                for case in cases {
+                    glsl_workgroup_barriers(&mut case.body);
+                }
+            }
+            _ => {}
+        }
+    }
 }

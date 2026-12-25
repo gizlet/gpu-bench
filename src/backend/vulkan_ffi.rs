@@ -47,6 +47,9 @@ pub const VK_NULL_HANDLE: u64 = 0;
 pub const VK_FALSE: VkBool32 = 0;
 pub const VK_TRUE: VkBool32 = 1;
 pub const VK_SUCCESS: VkResult = 0;
+/// Target application API version for `GraphicsApi::Vulkan` (Vulkan 1.0 core).
+/// A future Vulkan 1.3-only suite should request `(1 << 22) | (3 << 12)` and
+/// enforce a 1.3.0 physical-device probe gate rather than overloading 1.0.
 pub const VK_API_VERSION_1_0: u32 = 1 << 22;
 pub const VK_SUBPASS_EXTERNAL: u32 = !0u32;
 pub const VK_QUEUE_FAMILY_IGNORED: u32 = !0u32;
@@ -97,11 +100,22 @@ pub const VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: u32 = 3;
 pub const VK_PHYSICAL_DEVICE_TYPE_CPU: u32 = 4;
 
 // Formats
+pub const VK_FORMAT_R4G4B4A4_UNORM_PACK16: u32 = 2;
+pub const VK_FORMAT_R5G6B5_UNORM_PACK16: u32 = 4;
+pub const VK_FORMAT_R5G5B5A1_UNORM_PACK16: u32 = 6;
 pub const VK_FORMAT_R8_UNORM: u32 = 9;
 pub const VK_FORMAT_R8G8_UNORM: u32 = 16;
+pub const VK_FORMAT_R8G8_UINT: u32 = 20;
 pub const VK_FORMAT_R8G8B8A8_UNORM: u32 = 37;
+pub const VK_FORMAT_R8G8B8A8_SNORM: u32 = 38;
+pub const VK_FORMAT_R8G8B8A8_UINT: u32 = 41;
 pub const VK_FORMAT_R8G8B8A8_SRGB: u32 = 43;
+pub const VK_FORMAT_A8B8G8R8_UNORM_PACK32: u32 = 51;
+pub const VK_FORMAT_R16G16_UNORM: u32 = 77;
 pub const VK_FORMAT_R16G16_SFLOAT: u32 = 83;
+pub const VK_FORMAT_R16G16B16A16_SNORM: u32 = 92;
+pub const VK_FORMAT_R16G16B16A16_UINT: u32 = 95;
+pub const VK_FORMAT_R16G16B16A16_SINT: u32 = 96;
 pub const VK_FORMAT_R16G16B16A16_SFLOAT: u32 = 97;
 pub const VK_FORMAT_R32G32_SFLOAT: u32 = 103;
 pub const VK_FORMAT_R32G32B32_SFLOAT: u32 = 106;
@@ -113,8 +127,11 @@ pub const VK_FORMAT_D32_SFLOAT_S8_UINT: u32 = 130;
 // Flags & enums
 pub const VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR: VkFlags = 0x0000_0001;
 pub const VK_QUEUE_GRAPHICS_BIT: VkFlags = 0x0000_0001;
-pub const VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT: VkFlags = 0x0000_0200;
+pub const VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT: VkFlags = 0x0000_0040;
 pub const VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT: VkFlags = 0x0000_0080;
+pub const VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT: VkFlags = 0x0000_0200;
+pub const VK_FORMAT_FEATURE_BLIT_SRC_BIT: VkFlags = 0x0000_0400;
+pub const VK_FORMAT_FEATURE_BLIT_DST_BIT: VkFlags = 0x0000_0800;
 
 pub const VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT: VkFlags = 0x01;
 pub const VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT: VkFlags = 0x02;
@@ -134,6 +151,9 @@ pub const VK_IMAGE_USAGE_TRANSFER_DST_BIT: VkFlags = 0x02;
 pub const VK_IMAGE_USAGE_SAMPLED_BIT: VkFlags = 0x04;
 pub const VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT: VkFlags = 0x10;
 pub const VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT: VkFlags = 0x20;
+pub const VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT: VkFlags = 0x40;
+pub const VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT: VkFlags = 0x80;
+const _: () = assert!(VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT == 0);
 pub const VK_SAMPLE_COUNT_1_BIT: VkFlags = 0x01;
 pub const VK_SHARING_MODE_EXCLUSIVE: u32 = 0;
 
@@ -177,6 +197,7 @@ pub const VK_VERTEX_INPUT_RATE_INSTANCE: u32 = 1;
 
 pub const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST: u32 = 3;
 pub const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP: u32 = 4;
+pub const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN: u32 = 5;
 pub const VK_POLYGON_MODE_FILL: u32 = 0;
 pub const VK_CULL_MODE_NONE: VkFlags = 0;
 pub const VK_CULL_MODE_BACK_BIT: VkFlags = 2;
@@ -193,14 +214,26 @@ pub const VK_STENCIL_OP_KEEP: u32 = 0;
 pub const VK_STENCIL_OP_REPLACE: u32 = 2;
 pub const VK_STENCIL_OP_INCREMENT_AND_CLAMP: u32 = 3;
 pub const VK_STENCIL_OP_INVERT: u32 = 5;
+pub const VK_STENCIL_FACE_FRONT_AND_BACK: VkFlags = 0x0000_0003;
 
 pub const VK_BLEND_FACTOR_ZERO: u32 = 0;
 pub const VK_BLEND_FACTOR_ONE: u32 = 1;
+pub const VK_BLEND_FACTOR_SRC_COLOR: u32 = 2;
+pub const VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR: u32 = 3;
 pub const VK_BLEND_FACTOR_DST_COLOR: u32 = 4;
 pub const VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR: u32 = 5;
 pub const VK_BLEND_FACTOR_SRC_ALPHA: u32 = 6;
 pub const VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA: u32 = 7;
 pub const VK_BLEND_FACTOR_DST_ALPHA: u32 = 8;
+pub const VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA: u32 = 9;
+pub const VK_BLEND_FACTOR_CONSTANT_COLOR: u32 = 10;
+pub const VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR: u32 = 11;
+pub const VK_BLEND_FACTOR_CONSTANT_ALPHA: u32 = 12;
+pub const VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA: u32 = 13;
+pub const VK_BLEND_FACTOR_SRC1_COLOR: u32 = 15;
+pub const VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR: u32 = 16;
+pub const VK_BLEND_FACTOR_SRC1_ALPHA: u32 = 17;
+pub const VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA: u32 = 18;
 
 pub const VK_BLEND_OP_ADD: u32 = 0;
 pub const VK_BLEND_OP_SUBTRACT: u32 = 1;
@@ -216,10 +249,14 @@ pub const VK_COLOR_COMPONENT_ALL: VkFlags = 0xF;
 
 pub const VK_DYNAMIC_STATE_VIEWPORT: u32 = 0;
 pub const VK_DYNAMIC_STATE_SCISSOR: u32 = 1;
+pub const VK_DYNAMIC_STATE_BLEND_CONSTANTS: u32 = 4;
+pub const VK_DYNAMIC_STATE_STENCIL_REFERENCE: u32 = 8;
 
 pub const VK_DESCRIPTOR_TYPE_SAMPLER: u32 = 0;
+pub const VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: u32 = 1;
 pub const VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE: u32 = 2;
 pub const VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: u32 = 6;
+pub const VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: u32 = 10;
 pub const VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT: VkFlags = 0x01;
 
 pub const VK_ATTACHMENT_LOAD_OP_LOAD: u32 = 0;
@@ -244,6 +281,7 @@ pub const VK_PIPELINE_STAGE_TRANSFER_BIT: VkFlags = 0x1000;
 pub const VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT: VkFlags = 0x2000;
 pub const VK_PIPELINE_STAGE_ALL_COMMANDS_BIT: VkFlags = 0x1_0000;
 
+pub const VK_ACCESS_INPUT_ATTACHMENT_READ_BIT: VkFlags = 0x0000_0010;
 pub const VK_ACCESS_SHADER_READ_BIT: VkFlags = 0x0000_0020;
 pub const VK_ACCESS_COLOR_ATTACHMENT_READ_BIT: VkFlags = 0x0000_0080;
 pub const VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT: VkFlags = 0x0000_0100;
@@ -251,6 +289,9 @@ pub const VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT: VkFlags = 0x0000_0200;
 pub const VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT: VkFlags = 0x0000_0400;
 pub const VK_ACCESS_TRANSFER_READ_BIT: VkFlags = 0x0000_0800;
 pub const VK_ACCESS_TRANSFER_WRITE_BIT: VkFlags = 0x0000_1000;
+pub const VK_ACCESS_MEMORY_READ_BIT: VkFlags = 0x0000_8000;
+pub const VK_ACCESS_MEMORY_WRITE_BIT: VkFlags = 0x0001_0000;
+pub const VK_DEPENDENCY_BY_REGION_BIT: VkFlags = 0x0000_0001;
 
 pub fn vk_result_name(r: VkResult) -> &'static str {
     match r {
@@ -313,8 +354,120 @@ pub struct VkPhysicalDeviceProperties {
     pub deviceType: u32,
     pub deviceName: [c_char; 256],
     pub pipelineCacheUUID: [u8; 16],
+    /// C places `VkPhysicalDeviceLimits` (which holds `VkDeviceSize` fields) at an
+    /// 8-byte aligned offset (296); without this pad the driver writes past the struct.
+    pub _pad_limits: u32,
     pub limits: [u8; 504],
     pub sparseProperties: [u32; 5],
+    pub _pad_tail: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<VkPhysicalDeviceProperties>() == 824);
+
+impl VkPhysicalDeviceProperties {
+    /// Reads a `u32` field of `VkPhysicalDeviceLimits` at its C byte offset.
+    pub fn limit_u32(&self, offset: usize) -> u32 {
+        u32::from_ne_bytes(self.limits[offset..offset + 4].try_into().unwrap())
+    }
+}
+
+// Byte offsets inside VkPhysicalDeviceLimits (Vulkan 1.0, LP64).
+pub const VK_LIMIT_MAX_IMAGE_DIMENSION_3D: usize = 8;
+pub const VK_LIMIT_MAX_PER_STAGE_STORAGE_BUFFERS: usize = 76;
+pub const VK_LIMIT_MAX_PER_STAGE_STORAGE_IMAGES: usize = 84;
+pub const VK_LIMIT_MAX_COMPUTE_SHARED_MEMORY: usize = 216;
+pub const VK_LIMIT_MAX_COMPUTE_WG_COUNT: usize = 220;
+pub const VK_LIMIT_MAX_COMPUTE_WG_INVOCATIONS: usize = 232;
+pub const VK_LIMIT_MAX_COMPUTE_WG_SIZE: usize = 236;
+pub const VK_LIMIT_FRAMEBUFFER_COLOR_SAMPLE_COUNTS: usize = 376;
+pub const VK_LIMIT_FRAMEBUFFER_DEPTH_SAMPLE_COUNTS: usize = 380;
+
+// G12 constants (all core Vulkan 1.0)
+pub const VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO: u32 = 29;
+pub const VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER: u32 = 44;
+pub const VK_STRUCTURE_TYPE_MEMORY_BARRIER: u32 = 46;
+pub const VK_FORMAT_D16_UNORM: u32 = 124;
+pub const VK_FORMAT_D32_SFLOAT: u32 = 126;
+pub const VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK: u32 = 147;
+pub const VK_FORMAT_ASTC_4X4_UNORM_BLOCK: u32 = 157;
+pub const VK_IMAGE_TYPE_3D: u32 = 2;
+pub const VK_IMAGE_VIEW_TYPE_3D: u32 = 2;
+pub const VK_SAMPLE_COUNT_4_BIT: u32 = 4;
+pub const VK_IMAGE_USAGE_STORAGE_BIT: u32 = 0x8;
+pub const VK_IMAGE_LAYOUT_GENERAL: u32 = 1;
+pub const VK_BUFFER_USAGE_STORAGE_BUFFER_BIT: u32 = 0x20;
+pub const VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: u32 = 3;
+pub const VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: u32 = 7;
+pub const VK_SHADER_STAGE_COMPUTE_BIT: u32 = 0x20;
+pub const VK_PIPELINE_BIND_POINT_COMPUTE: u32 = 1;
+pub const VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT: u32 = 0x800;
+pub const VK_ACCESS_SHADER_WRITE_BIT: u32 = 0x40;
+pub const VK_QUEUE_COMPUTE_BIT: u32 = 0x2;
+pub const VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT: u32 = 0x1;
+pub const VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT: u32 = 0x2;
+pub const VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT: u32 = 0x1000;
+
+#[repr(C)]
+pub struct VkComputePipelineCreateInfo {
+    pub sType: u32,
+    pub pNext: *const c_void,
+    pub flags: VkFlags,
+    pub stage: VkPipelineShaderStageCreateInfo,
+    pub layout: VkPipelineLayout,
+    pub basePipelineHandle: VkPipeline,
+    pub basePipelineIndex: i32,
+}
+
+#[repr(C)]
+pub struct VkMemoryBarrier {
+    pub sType: u32,
+    pub pNext: *const c_void,
+    pub srcAccessMask: VkFlags,
+    pub dstAccessMask: VkFlags,
+}
+
+/// Hardware capabilities probed at device creation for the G12 workloads.
+#[derive(Clone, Debug, Default)]
+pub struct VkG12Caps {
+    /// `textureCompressionETC2` feature (enabled on the device when supported).
+    pub feat_etc2: bool,
+    /// `textureCompressionASTC_LDR` feature (enabled on the device when supported).
+    pub feat_astc_ldr: bool,
+    pub etc2_rgb8_features: VkFlags,
+    pub astc_4x4_features: VkFlags,
+    /// Sampled + depth-attachment shadow format (D16 → D24S8 → D32) and whether LINEAR filtering is supported.
+    pub shadow_depth: Option<(u32, bool)>,
+    pub framebuffer_color_samples: VkFlags,
+    pub framebuffer_depth_samples: VkFlags,
+    pub queue_compute: bool,
+    pub rgba8_features: VkFlags,
+    pub max_image_dim_3d: u32,
+    pub max_stage_storage_buffers: u32,
+    pub max_stage_storage_images: u32,
+    pub max_compute_shared: u32,
+    pub max_compute_invocations: u32,
+    pub max_compute_wg_size: [u32; 3],
+    pub max_compute_wg_count: [u32; 3],
+}
+
+pub fn vk_format_name(f: u32) -> &'static str {
+    match f {
+        VK_FORMAT_R4G4B4A4_UNORM_PACK16 => "R4G4B4A4_UNORM_PACK16",
+        VK_FORMAT_R5G6B5_UNORM_PACK16 => "R5G6B5_UNORM_PACK16",
+        VK_FORMAT_R5G5B5A1_UNORM_PACK16 => "R5G5B5A1_UNORM_PACK16",
+        VK_FORMAT_R8_UNORM => "R8_UNORM",
+        VK_FORMAT_R8G8_UNORM => "R8G8_UNORM",
+        VK_FORMAT_R8G8B8A8_SRGB => "R8G8B8A8_SRGB",
+        VK_FORMAT_A8B8G8R8_UNORM_PACK32 => "A8B8G8R8_UNORM_PACK32",
+        VK_FORMAT_D16_UNORM => "D16_UNORM",
+        VK_FORMAT_D24_UNORM_S8_UINT => "D24_UNORM_S8_UINT",
+        VK_FORMAT_D32_SFLOAT => "D32_SFLOAT",
+        VK_FORMAT_D32_SFLOAT_S8_UINT => "D32_SFLOAT_S8_UINT",
+        VK_FORMAT_R8G8B8A8_UNORM => "R8G8B8A8_UNORM",
+        VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK => "ETC2_R8G8B8_UNORM_BLOCK",
+        VK_FORMAT_ASTC_4X4_UNORM_BLOCK => "ASTC_4x4_UNORM_BLOCK",
+        _ => "?",
+    }
 }
 
 #[repr(C)]
@@ -1001,6 +1154,15 @@ pub struct VkImageBlit {
 }
 
 #[repr(C)]
+pub struct VkImageCopy {
+    pub srcSubresource: VkImageSubresourceLayers,
+    pub srcOffset: VkOffset3D,
+    pub dstSubresource: VkImageSubresourceLayers,
+    pub dstOffset: VkOffset3D,
+    pub extent: VkExtent3D,
+}
+
+#[repr(C)]
 pub struct VkFenceCreateInfo {
     pub sType: u32,
     pub pNext: *const c_void,
@@ -1142,10 +1304,13 @@ pub struct VkFns {
     pub reset_fences: unsafe extern "system" fn(VkDevice, u32, *const VkFence) -> VkResult,
 
     pub cmd_begin_render_pass: unsafe extern "system" fn(VkCommandBuffer, *const VkRenderPassBeginInfo, u32),
+    pub cmd_next_subpass: Option<unsafe extern "system" fn(VkCommandBuffer, u32)>,
     pub cmd_end_render_pass: unsafe extern "system" fn(VkCommandBuffer),
     pub cmd_bind_pipeline: unsafe extern "system" fn(VkCommandBuffer, u32, VkPipeline),
     pub cmd_set_viewport: unsafe extern "system" fn(VkCommandBuffer, u32, u32, *const VkViewport),
     pub cmd_set_scissor: unsafe extern "system" fn(VkCommandBuffer, u32, u32, *const VkRect2D),
+    pub cmd_set_blend_constants: Option<unsafe extern "system" fn(VkCommandBuffer, *const [f32; 4])>,
+    pub cmd_set_stencil_reference: Option<unsafe extern "system" fn(VkCommandBuffer, VkFlags, u32)>,
     pub cmd_bind_descriptor_sets: unsafe extern "system" fn(
         VkCommandBuffer,
         u32,
@@ -1177,8 +1342,21 @@ pub struct VkFns {
         unsafe extern "system" fn(VkCommandBuffer, VkBuffer, VkImage, u32, u32, *const VkBufferImageCopy),
     pub cmd_copy_image_to_buffer:
         unsafe extern "system" fn(VkCommandBuffer, VkImage, u32, VkBuffer, u32, *const VkBufferImageCopy),
+    pub cmd_copy_image: unsafe extern "system" fn(VkCommandBuffer, VkImage, u32, VkImage, u32, u32, *const VkImageCopy),
     pub cmd_blit_image:
         unsafe extern "system" fn(VkCommandBuffer, VkImage, u32, VkImage, u32, u32, *const VkImageBlit, u32),
+    /// Core 1.0 compute entry points, optional so incomplete ICDs fail only the compute test.
+    pub create_compute_pipelines: Option<
+        unsafe extern "system" fn(
+            VkDevice,
+            VkPipelineCache,
+            u32,
+            *const VkComputePipelineCreateInfo,
+            *const c_void,
+            *mut VkPipeline,
+        ) -> VkResult,
+    >,
+    pub cmd_dispatch: Option<unsafe extern "system" fn(VkCommandBuffer, u32, u32, u32)>,
 }
 
 pub struct VkContext {
@@ -1192,6 +1370,15 @@ pub struct VkContext {
     pub depth_format: u32,
     pub mrt_rg16f_format: u32,
     pub has_attrib_divisor: bool,
+    pub has_dual_src_blend: bool,
+    pub fmt_r5g6b5: VkFlags,
+    pub fmt_r4g4b4a4: VkFlags,
+    pub fmt_r5g5b5a1: VkFlags,
+    pub fmt_a8b8g8r8_pack32: VkFlags,
+    pub fmt_r8_unorm: VkFlags,
+    pub fmt_r8g8_unorm: VkFlags,
+    pub fmt_r8g8b8a8_srgb: VkFlags,
+    pub g12: VkG12Caps,
     pub info: ApiInfo,
 }
 
@@ -1491,14 +1678,16 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             ));
         };
 
-        let api_maj = props.apiVersion >> 22;
+        let api_maj = (props.apiVersion >> 22) & 0x7F;
         let api_min = (props.apiVersion >> 12) & 0x3FF;
         let api_patch = props.apiVersion & 0xFFF;
-        if api_maj < 1 {
+        let min_maj = crate::api::VULKAN_MIN_API_MAJOR;
+        let min_min = crate::api::VULKAN_MIN_API_MINOR;
+        if (api_maj, api_min) < (min_maj, min_min) {
             destroy_instance(instance, std::ptr::null());
             return Err((
-                format!("Vulkan {api_maj}.{api_min}.{api_patch} found, but Vulkan 1.0+ is required"),
-                format!("设备仅支持 Vulkan {api_maj}.{api_min}.{api_patch}，需要 Vulkan 1.0+"),
+                format!("Vulkan {api_maj}.{api_min}.{api_patch} found, but Vulkan {min_maj}.{min_min}+ is required"),
+                format!("设备仅支持 Vulkan {api_maj}.{api_min}.{api_patch}，需要 Vulkan {min_maj}.{min_min}+"),
             ));
         }
 
@@ -1531,8 +1720,14 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
         let mut avail_feats = VkPhysicalDeviceFeatures::default();
         get_phys_feats(physical, &mut avail_feats);
         let mut req_feats = VkPhysicalDeviceFeatures::default();
-        // Index 1 in VkPhysicalDeviceFeatures is `independentBlend`
+        // Indices in VkPhysicalDeviceFeatures: 1 = fullDrawIndexUint32, 3 = independentBlend, 7 = dualSrcBlend
         req_feats.raw[1] = avail_feats.raw[1];
+        req_feats.raw[3] = avail_feats.raw[3];
+        req_feats.raw[7] = avail_feats.raw[7];
+        let has_dual_src_blend = avail_feats.raw[7] != 0;
+        // 20 = textureCompressionETC2, 21 = textureCompressionASTC_LDR (G12 tex_compressed)
+        req_feats.raw[20] = avail_feats.raw[20];
+        req_feats.raw[21] = avail_feats.raw[21];
 
         let prio = 1.0f32;
         let qci = VkDeviceQueueCreateInfo {
@@ -1583,6 +1778,17 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
                     ));
                 }
                 std::mem::transmute(p)
+            }};
+        }
+
+        macro_rules! opt_dev_fn {
+            ($name:literal) => {{
+                let p = get_dev_proc(device, concat!($name, "\0").as_ptr().cast());
+                if p.is_null() {
+                    None
+                } else {
+                    Some(std::mem::transmute(p))
+                }
             }};
         }
 
@@ -1644,10 +1850,13 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             reset_fences: dev_fn!("vkResetFences"),
 
             cmd_begin_render_pass: dev_fn!("vkCmdBeginRenderPass"),
+            cmd_next_subpass: opt_dev_fn!("vkCmdNextSubpass"),
             cmd_end_render_pass: dev_fn!("vkCmdEndRenderPass"),
             cmd_bind_pipeline: dev_fn!("vkCmdBindPipeline"),
             cmd_set_viewport: dev_fn!("vkCmdSetViewport"),
             cmd_set_scissor: dev_fn!("vkCmdSetScissor"),
+            cmd_set_blend_constants: opt_dev_fn!("vkCmdSetBlendConstants"),
+            cmd_set_stencil_reference: opt_dev_fn!("vkCmdSetStencilReference"),
             cmd_bind_descriptor_sets: dev_fn!("vkCmdBindDescriptorSets"),
             cmd_bind_vertex_buffers: dev_fn!("vkCmdBindVertexBuffers"),
             cmd_bind_index_buffer: dev_fn!("vkCmdBindIndexBuffer"),
@@ -1656,7 +1865,10 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             cmd_pipeline_barrier: dev_fn!("vkCmdPipelineBarrier"),
             cmd_copy_buffer_to_image: dev_fn!("vkCmdCopyBufferToImage"),
             cmd_copy_image_to_buffer: dev_fn!("vkCmdCopyImageToBuffer"),
+            cmd_copy_image: dev_fn!("vkCmdCopyImage"),
             cmd_blit_image: dev_fn!("vkCmdBlitImage"),
+            create_compute_pipelines: opt_dev_fn!("vkCreateComputePipelines"),
+            cmd_dispatch: opt_dev_fn!("vkCmdDispatch"),
         };
 
         let mut queue: VkQueue = std::ptr::null_mut();
@@ -1682,15 +1894,64 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             VK_FORMAT_R16G16B16A16_SFLOAT
         };
 
+        // G12 capability probe (formats, sample counts, compute queue, limits)
+        let fmt_feats = |f: u32| {
+            let mut fp = VkFormatProperties::default();
+            get_fmt_props(physical, f, &mut fp);
+            fp.optimalTilingFeatures
+        };
+        let shadow_need = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        let shadow_depth = [VK_FORMAT_D16_UNORM, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT]
+            .into_iter()
+            .map(|f| (f, fmt_feats(f)))
+            .find(|&(_, ft)| ft & shadow_need == shadow_need)
+            .map(|(f, ft)| (f, ft & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT != 0));
+        let queue_compute = {
+            let mut qcount = 0u32;
+            get_queue_fams(physical, &mut qcount, std::ptr::null_mut());
+            let mut qfams = vec![VkQueueFamilyProperties::default(); qcount as usize];
+            get_queue_fams(physical, &mut qcount, qfams.as_mut_ptr());
+            qfams.get(queue_family as usize).is_some_and(|q| q.queueFlags & VK_QUEUE_COMPUTE_BIT != 0)
+        };
+        let lim3 = |o: usize| [props.limit_u32(o), props.limit_u32(o + 4), props.limit_u32(o + 8)];
+        let g12 = VkG12Caps {
+            feat_etc2: avail_feats.raw[20] != 0,
+            feat_astc_ldr: avail_feats.raw[21] != 0,
+            etc2_rgb8_features: fmt_feats(VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK),
+            astc_4x4_features: fmt_feats(VK_FORMAT_ASTC_4X4_UNORM_BLOCK),
+            shadow_depth,
+            framebuffer_color_samples: props.limit_u32(VK_LIMIT_FRAMEBUFFER_COLOR_SAMPLE_COUNTS),
+            framebuffer_depth_samples: props.limit_u32(VK_LIMIT_FRAMEBUFFER_DEPTH_SAMPLE_COUNTS),
+            queue_compute,
+            rgba8_features: fmt_feats(VK_FORMAT_R8G8B8A8_UNORM),
+            max_image_dim_3d: props.limit_u32(VK_LIMIT_MAX_IMAGE_DIMENSION_3D),
+            max_stage_storage_buffers: props.limit_u32(VK_LIMIT_MAX_PER_STAGE_STORAGE_BUFFERS),
+            max_stage_storage_images: props.limit_u32(VK_LIMIT_MAX_PER_STAGE_STORAGE_IMAGES),
+            max_compute_shared: props.limit_u32(VK_LIMIT_MAX_COMPUTE_SHARED_MEMORY),
+            max_compute_invocations: props.limit_u32(VK_LIMIT_MAX_COMPUTE_WG_INVOCATIONS),
+            max_compute_wg_size: lim3(VK_LIMIT_MAX_COMPUTE_WG_SIZE),
+            max_compute_wg_count: lim3(VK_LIMIT_MAX_COMPUTE_WG_COUNT),
+        };
+
+        let api_version = format!("{api_maj}.{api_min}.{api_patch}");
         let info = ApiInfo {
             api: GraphicsApi::Vulkan,
-            dialect: "spirv-1.0".into(),
+            dialect: crate::api::VULKAN_TARGET_DIALECT.into(),
+            api_version: Some(api_version.clone()),
             driver_vendor: vendor_name(props.vendorID).into(),
             driver_renderer: dev_name,
-            driver_version: format!("Vulkan {api_maj}.{api_min}.{api_patch} (drv 0x{:x})", props.driverVersion),
-            shader_version: "SPIR-V 1.0".into(),
+            driver_version: format!("Vulkan {api_version} (drv 0x{:x})", props.driverVersion),
+            shader_version: crate::api::VULKAN_TARGET_SHADER_VERSION.into(),
             software_renderer: software,
         };
+
+        let fmt_r5g6b5 = fmt_feats(VK_FORMAT_R5G6B5_UNORM_PACK16);
+        let fmt_r4g4b4a4 = fmt_feats(VK_FORMAT_R4G4B4A4_UNORM_PACK16);
+        let fmt_r5g5b5a1 = fmt_feats(VK_FORMAT_R5G5B5A1_UNORM_PACK16);
+        let fmt_a8b8g8r8_pack32 = fmt_feats(VK_FORMAT_A8B8G8R8_UNORM_PACK32);
+        let fmt_r8_unorm = fmt_feats(VK_FORMAT_R8_UNORM);
+        let fmt_r8g8_unorm = fmt_feats(VK_FORMAT_R8G8_UNORM);
+        let fmt_r8g8b8a8_srgb = fmt_feats(VK_FORMAT_R8G8B8A8_SRGB);
 
         Ok(VkContext {
             vk,
@@ -1703,6 +1964,15 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             depth_format,
             mrt_rg16f_format,
             has_attrib_divisor,
+            has_dual_src_blend,
+            fmt_r5g6b5,
+            fmt_r4g4b4a4,
+            fmt_r5g5b5a1,
+            fmt_a8b8g8r8_pack32,
+            fmt_r8_unorm,
+            fmt_r8g8_unorm,
+            fmt_r8g8b8a8_srgb,
+            g12,
             info,
         })
     }

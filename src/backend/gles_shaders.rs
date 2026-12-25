@@ -229,7 +229,7 @@ void main() {
 }
 ";
 
-// ---- Full 20 Shaders ----
+// ---- Full 27 Shaders ----
 
 pub const G1_TRANS_FS: &str = "
 VARY vec2 vUv;
@@ -496,6 +496,316 @@ void main() {
     FRAG = vec4(r, g, bv, 1.0);
 }
 ";
+
+const G3_PREPROCESSOR_BODY: &str = r#"
+#
+#define GB_EMPTY
+#define GB_EMPTY_FN(a, b)
+#define GB_ZERO() 40.0
+  #  define GB_INDENTED 160.0
+#define GB_CMT /* inline */ 64.0 // trailing comment
+
+#define GB_MT_EXPR 30.0 + 25.0 * 4.0
+#define GB_MT_PAREN (30.0 + 25.0)
+#define GB_MT_DECL float gb_mt_v = 18.0 * 3.0;
+
+#define GB_SQ(v) ((v) * (v))
+#define GB_MIX3(a, b, c) ((a) + (b) * 2.0 - (c))
+#define GB_UNPAREN(a, b) a * b
+
+#define GB_BASE 12.0
+#define GB_DBL(x) ((x) + (x))
+#define GB_QUAD(x) GB_DBL(GB_DBL(x))
+#define GB_OCT_BASE GB_DBL(GB_QUAD(GB_BASE))
+#define GB_CHAIN(x, y) GB_DBL(GB_MIX3(x, GB_DBL(y), GB_BASE))
+#define GB_APPLY GB_DBL
+
+#define GB_SECOND(a, b) (b)
+#define GB_PAIR_DOT(u, v) dot(u, v)
+#define GB_TRIPLE_PICK(a, b, c) ((a).x + (b).y + (c).z)
+
+#define GB_OBJ_SP (x)
+#define GB_OBJ_SP_ADD (x) +
+#define GB_FN_NOSP(x) ((x) * 3.0 + 14.0)
+#define GB_FN_VAR(x) ((x) * 5.0)
+
+#define GB_DEF_ZERO 0
+#define GB_DEF_ONE 1
+#define GB_DEF_EMPTY
+
+#define GB_N3 3
+#define GB_N4 4
+#define GB_SUM(a, b) ((a) + (b))
+
+#define GB_SEL 2
+
+#define GB_SPLICE_FN(a, b, c) \
+    ((a) + \
+     (b) * 2.0 + \
+     (c) * 3.0)
+#define GB_SPLICE_OBJ \
+    (90.0 + \
+     74.0)
+#if (11 + \
+     13) == \
+    24
+#define GB_SPLICE_COND 198.0
+#else
+#define GB_SPLICE_COND 32.0
+#endif
+
+#define GB_TOK_PART 88.0
+#define GB_LINE_JOIN(x) \
+    GB_DBL(x) + 46.0
+
+#if defined(GB_DEF_ZERO) && defined GB_DEF_ZERO && !GB_DEF_ZERO
+#define GB_C7_R 200.0
+#else
+#define GB_C7_R 40.0
+#endif
+#if defined(GB_DEF_EMPTY) && defined GB_DEF_EMPTY && !defined(GB_NOT_DEF) && !defined GB_NOT_DEF
+#define GB_C7_G 120.0
+#else
+#define GB_C7_G 40.0
+#endif
+#if (defined(GB_DEF_ONE) + defined GB_DEF_ZERO + defined(GB_NOT_DEF)) == 2
+#define GB_C7_B 84.0
+#else
+#define GB_C7_B 220.0
+#endif
+
+#if (2 + GB_N3 * GB_N4 == 14) && ((2 + GB_N3) * GB_N4 == 20) && (19 - 7 - 5 == 7) && (29 / 6 == 4)
+#define GB_C8_R 68.0
+#else
+#define GB_C8_R 220.0
+#endif
+#if (-GB_N3 * -GB_N4 == 12) && (+7 == 7) && (GB_SUM(10, 15) == 25) && (17 % 5 == 2)
+#define GB_C8_G 176.0
+#else
+#define GB_C8_G 40.0
+#endif
+#if (3 < 5) && (5 <= 5) && (7 > 4) && (7 >= 7) && (6 != 9) && !(1 == 2) && (0 || (1 && 1))
+#define GB_C8_B 224.0
+#else
+#define GB_C8_B 40.0
+#endif
+
+#if ((1 << 4) | 0x05) == 21 && (0xF0 >> 4) == 15
+#define GB_C9_R 228.0
+#else
+#define GB_C9_R 40.0
+#endif
+#if (0x3C & 0x0F) == 12 && (12 ^ 5) == 9 && ((~5) & 15) == 10
+#define GB_C9_G 92.0
+#else
+#define GB_C9_G 220.0
+#endif
+#if ((0x1A + 0x06) == 32) && ((1 << (1 + 2)) == 8) && ((0xFF & ~0x0F) == 0xF0)
+#define GB_C9_B 136.0
+#else
+#define GB_C9_B 40.0
+#endif
+
+#if 1
+#define GB_C10_R 56.0
+#elif 1
+#error must not trigger after true #if
+#define GB_C10_R 240.0
+#else
+#define GB_C10_R 240.0
+#endif
+#if GB_SEL == 1
+#define GB_C10_G 40.0
+#elif GB_SEL == 2
+#define GB_C10_G 212.0
+#elif GB_SEL == 2
+#define GB_C10_G 40.0
+#else
+#define GB_C10_G 40.0
+#endif
+#if GB_SEL == 0
+#define GB_C10_B 240.0
+#elif GB_SEL == 1
+#define GB_C10_B 240.0
+#else
+#define GB_C10_B 104.0
+#endif
+
+#ifdef GB_DEF_ZERO
+#ifndef GB_NOT_DEF
+#if 0
+#ifdef GB_DEF_ONE
+#error skipped nested error
+#elif 1
+#error skipped nested elif error
+#else
+#error skipped nested else error
+#endif
+#define GB_C11_R 240.0
+#else
+#define GB_C11_R 192.0
+#endif
+#else
+#define GB_C11_R 40.0
+#endif
+#else
+#define GB_C11_R 40.0
+#endif
+#ifndef GB_DEF_EMPTY
+#define GB_C11_G 40.0
+#else
+#define GB_C11_G 148.0
+#endif
+#ifdef GB_NOT_DEF
+#define GB_C11_B 40.0
+#else
+#define GB_C11_B 220.0
+#endif
+
+#if !defined(GL_EXT_nonexistent_gpubench_probe) && !defined(GL_EXT_nonexistent_gpubench_probe_dis)
+#define GB_EXT_OK 172.0
+#else
+#define GB_EXT_OK 32.0
+#endif
+#if __LINE__ > 0
+#define GB_LINE_OK 60.0
+#else
+#define GB_LINE_OK 220.0
+#endif
+
+float gb_self_fn(float v) {
+    return v + 32.0;
+}
+#define gb_self_fn(v) (gb_self_fn((v) * 2.0) + 18.0)
+
+VARY vec2 vUv;
+uniform vec4 uParams;
+
+void main() {
+    float cx = clamp(floor(vUv.x * 4.0), 0.0, 3.0);
+    float cy = clamp(floor(vUv.y * 4.0), 0.0, 3.0);
+    float cell = cy * 4.0 + cx;
+    vec3 rgb = vec3(32.0);
+    if (cell < 0.5) {
+        GB_EMPTY_FN(1.0, 2.0)
+        float c0_r = GB_EMPTY 40.0 GB_EMPTY + GB_ZERO();
+        float c0_g = GB_INDENTED;
+        float c0_b = GB_CMT + 128.0;
+        rgb = vec3(c0_r, c0_g, c0_b);
+    } else if (cell < 1.5) {
+        GB_MT_DECL
+        float c1_r = 2.0 * GB_MT_EXPR;
+        float c1_g = 2.0 * GB_MT_PAREN;
+        float c1_b = gb_mt_v + 150.0;
+        rgb = vec3(c1_r, c1_g, c1_b);
+    } else if (cell < 2.5) {
+        float c2_r = GB_SQ(12.0);
+        float c2_g = GB_MIX3(100.0, 60.0, 25.0);
+        float c2_b = GB_UNPAREN(10.0 + 5.0, 2.0 + 4.0) + 40.0;
+        rgb = vec3(c2_r, c2_g, c2_b);
+    } else if (cell < 3.5) {
+        float c3_r = GB_OCT_BASE;
+        float c3_g = GB_CHAIN(30.0, 20.0);
+        float c3_b = GB_APPLY(70.0);
+        rgb = vec3(c3_r, c3_g, c3_b);
+    } else if (cell < 4.5) {
+        float c4_r = GB_PAIR_DOT(vec2(max(1.0, 6.0), min(8.0, 20.0)), vec2(15.0, 12.0));
+        float c4_g = GB_TRIPLE_PICK(vec3(20.0, 1.0, 2.0), vec3(3.0, 75.0, 4.0), vec3(5.0, 6.0, 110.0));
+        float c4_b = GB_SECOND(vec4(1.0, 2.0, (3.0 + 4.0), max(5.0, min(6.0, 7.0))), (clamp(max(48.0, 12.0), 0.0, 255.0) + 24.0));
+        rgb = vec3(c4_r, c4_g, c4_b);
+    } else if (cell < 5.5) {
+        float x = 110.0;
+        float GB_FN_VAR = 52.0;
+        float c5_r = GB_OBJ_SP + 70.0;
+        float c5_g = GB_OBJ_SP_ADD(40.0);
+        float c5_b = GB_FN_NOSP(20.0) + GB_FN_VAR + GB_FN_VAR(8.0);
+        rgb = vec3(c5_r, c5_g, c5_b);
+    } else if (cell < 6.5) {
+        float c6_r = gb_self_fn(50.0);
+        float gb_self_obj = 60.0;
+        #define gb_self_obj (gb_self_obj + 48.0)
+        float c6_g = gb_self_obj;
+        #undef gb_self_obj
+        float c6_b = GB_MIX3(
+            140.0,
+            45.0,
+            20.0
+        );
+        rgb = vec3(c6_r, c6_g, c6_b);
+    } else if (cell < 7.5) {
+        rgb = vec3(GB_C7_R, GB_C7_G, GB_C7_B);
+    } else if (cell < 8.5) {
+        rgb = vec3(GB_C8_R, GB_C8_G, GB_C8_B);
+    } else if (cell < 9.5) {
+        rgb = vec3(GB_C9_R, GB_C9_G, GB_C9_B);
+    } else if (cell < 10.5) {
+        rgb = vec3(GB_C10_R, GB_C10_G, GB_C10_B);
+    } else if (cell < 11.5) {
+        rgb = vec3(GB_C11_R, GB_C11_G, GB_C11_B);
+    } else if (cell < 12.5) {
+        #define GB_TMP 40.0
+        #undef GB_TMP
+        #undef GB_NEVER_DEFINED_NAME
+        #ifdef GB_TMP
+        float c12_r0 = 240.0;
+        #else
+        float c12_r0 = 112.0;
+        #endif
+        float GB_TMP = 12.0;
+        #define GB_MORPH 20.0
+        #undef GB_MORPH
+        #define GB_MORPH(x) ((x) + 160.0)
+        float c12_g = GB_MORPH(24.0);
+        #undef GB_MORPH
+        #define GB_MORPH 76.0
+        float c12_b = GB_MORPH;
+        #undef GB_MORPH
+        rgb = vec3(c12_r0 + GB_TMP, c12_g, c12_b);
+    } else if (cell < 13.5) {
+        rgb = vec3(GB_SPLICE_FN(20.0, 30.0, 42.0), GB_SPLICE_OBJ, GB_SPLICE_COND);
+    } else if (cell < 14.5) {
+        float c14_r = GB_TOK_\
+PART;
+        float c14_g = GB_LINE_JOIN(37.0);
+        float c14_b = 100.0 + \
+            56.0;
+        rgb = vec3(c14_r, c14_g, c14_b);
+    } else {
+        rgb = vec3(GB_EXT_OK, GB_VER_OK, GB_LINE_OK);
+    }
+    float p = floor(fract(uParams.x) * 16.0);
+    FRAG = vec4(clamp(rgb + vec3(p, -p * 0.5, p * 0.5), 0.0, 255.0) / 255.0, 1.0);
+}
+"#;
+
+/// Builds the GLSL preprocessor conformance shader for `d`.
+/// Places `#version` on line 1 (no preceding line splice) and unknown `#extension`
+/// `: warn` / `: disable` probes immediately after `#version`, before any
+/// non-preprocessor tokens (`precision`, `out`, etc.) as required by the spec.
+pub fn g3_preprocessor_fs(d: GlDialect) -> String {
+    let base_hdr = fs_header(d);
+    let mut lines = base_hdr.lines();
+    let ver = lines.next().unwrap_or("");
+    let rest: Vec<&str> = lines.collect();
+    let ver_check = match d {
+        GlDialect::Es2 => "__VERSION__ == 100 && defined(GL_ES) && GL_ES == 1",
+        GlDialect::Es3 => "__VERSION__ == 300 && defined(GL_ES) && GL_ES == 1",
+        GlDialect::Gl33CompatEs2 | GlDialect::Gl33CompatEs3 => "__VERSION__ == 330 && !defined(GL_ES)",
+    };
+    let rest = rest.join("\n");
+    let mut out = String::with_capacity(G3_PREPROCESSOR_BODY.len() + 512);
+    out.push_str(ver);
+    out.push('\n');
+    out.push_str("#extension GL_EXT_nonexistent_gpubench_probe : warn\n");
+    out.push_str("#extension GL_EXT_nonexistent_gpubench_probe_dis : disable\n");
+    out.push_str(&rest);
+    out.push('\n');
+    out.push_str("#if ");
+    out.push_str(ver_check);
+    out.push_str("\n#define GB_VER_OK 216.0\n#else\n#define GB_VER_OK 32.0\n#endif\n");
+    out.push_str(G3_PREPROCESSOR_BODY);
+    out
+}
 
 pub const G4_INT_VS: &str = "
 in vec2 aPos;
@@ -987,3 +1297,568 @@ void main() {
     fragOut = vec4(vColor, 1.0);
 }
 ";
+
+// ---- G10: Extension-Accelerated Paths & Real Fallbacks ----
+
+pub const G10_FBFETCH_BASE_FS: &str = "
+VARY vec2 vUv;
+uniform vec4 uParams;
+float tri(float t) { return 1.0 - abs(fract(t) * 2.0 - 1.0); }
+void main() {
+    float ph = uParams.x;
+    vec3 c = vec3(
+        0.16 + 0.68 * vUv.x,
+        0.18 + 0.64 * vUv.y,
+        0.20 + 0.56 * tri(vUv.x * 1.25 + vUv.y * 0.95 + ph * 0.5)
+    );
+    FRAG = vec4(clamp(c, 0.0, 1.0), 1.0);
+}
+";
+
+pub const G10_FBFETCH_SAMPLE_FS: &str = "
+VARY vec2 vUv;
+uniform sampler2D uPrev;
+uniform vec4 uParams;
+float tri(float t) { return 1.0 - abs(fract(t) * 2.0 - 1.0); }
+void main() {
+    vec3 dst = TEX(uPrev, vUv).rgb;
+    float ph = uParams.x;
+    float fk = uParams.y;
+    float a = vUv.x * (0.9 + 0.3 * fk) + vUv.y * (0.55 + 0.2 * fk) + ph * 0.5 + fk * 0.185;
+    float b = vUv.x * (0.45 + 0.25 * fk) - vUv.y * (0.85 + 0.15 * fk) + ph * 0.35 + fk * 0.265;
+    vec3 src = vec3(
+        0.22 + 0.46 * tri(a),
+        0.20 + 0.48 * tri(b + 0.25),
+        0.24 + 0.44 * tri(a + b * 0.6 + 0.35)
+    );
+    vec3 res = clamp(dst * dst * 0.65 + src * (1.0 - dst * 0.5), 0.0, 1.0);
+    FRAG = vec4(res, 1.0);
+}
+";
+
+pub fn g10_fbfetch_ext_fs(d: GlDialect, non_coherent: bool) -> String {
+    let ext =
+        if non_coherent { "GL_EXT_shader_framebuffer_fetch_non_coherent" } else { "GL_EXT_shader_framebuffer_fetch" };
+    let body = "
+    float ph = uParams.x;
+    float fk = uParams.y;
+    float a = vUv.x * (0.9 + 0.3 * fk) + vUv.y * (0.55 + 0.2 * fk) + ph * 0.5 + fk * 0.185;
+    float b = vUv.x * (0.45 + 0.25 * fk) - vUv.y * (0.85 + 0.15 * fk) + ph * 0.35 + fk * 0.265;
+    vec3 src = vec3(
+        0.22 + 0.46 * (1.0 - abs(fract(a) * 2.0 - 1.0)),
+        0.20 + 0.48 * (1.0 - abs(fract(b + 0.25) * 2.0 - 1.0)),
+        0.24 + 0.44 * (1.0 - abs(fract(a + b * 0.6 + 0.35) * 2.0 - 1.0))
+    );
+    vec3 res = clamp(dst * dst * 0.65 + src * (1.0 - dst * 0.5), 0.0, 1.0);
+";
+    match d {
+        GlDialect::Es2 => format!(
+            "#version 100\n#extension {ext} : require\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nvarying vec2 vUv;\nuniform vec4 uParams;\nvoid main() {{\n    vec3 dst = gl_LastFragData[0].rgb;{body}    gl_FragColor = vec4(res, 1.0);\n}}\n"
+        ),
+        _ => {
+            let qual = if non_coherent { "layout(noncoherent, location = 0)" } else { "layout(location = 0)" };
+            format!(
+                "#version 300 es\n#extension {ext} : require\nprecision highp float;\nin vec2 vUv;\nuniform vec4 uParams;\n{qual} inout vec4 fragOut;\nvoid main() {{\n    vec3 dst = fragOut.rgb;{body}    fragOut = vec4(res, 1.0);\n}}\n"
+            )
+        }
+    }
+}
+
+pub const G10_COPY_TILE_FS: &str = "
+VARY vec2 vUv;
+uniform vec4 uParams;
+void main() {
+    float ph = uParams.x;
+    vec2 pix = floor(vUv * vec2(640.0, 480.0));
+    vec2 tile = clamp(floor(pix / 80.0), vec2(0.0), vec2(7.0, 5.0));
+    vec2 local = (pix - tile * 80.0 + 0.5) / 80.0;
+    float tid = tile.y * 8.0 + tile.x;
+    float r = 0.18 + 0.52 * (0.5 + 0.5 * sin(tid * 1.73 + 0.40 + ph)) + 0.18 * local.x;
+    float g = 0.18 + 0.52 * (0.5 + 0.5 * sin(tid * 2.41 + 1.90 + ph * 0.7)) + 0.18 * local.y;
+    float b = 0.18 + 0.52 * (0.5 + 0.5 * sin(tid * 3.17 + 3.50)) + 0.16 * (0.5 * local.x + 0.5 * local.y);
+    FRAG = vec4(clamp(vec3(r, g, b), 0.0, 1.0), 1.0);
+}
+";
+
+pub const G10_COPY_QUAD_FS: &str = "
+VARY vec2 vUv;
+uniform sampler2D uSrc;
+void main() {
+    FRAG = TEX(uSrc, vUv);
+}
+";
+
+pub const G10_BLEND_EXT_FS: &str = "
+VARY vec2 vUv;
+uniform vec4 uParams;
+float tri(float t) { return 1.0 - abs(fract(t) * 2.0 - 1.0); }
+void main() {
+    float ph = uParams.x;
+    float fk = uParams.y;
+    if (uParams.z > 0.5) {
+        vec3 s1 = vec3(
+            0.25 + 0.40 * tri(vUv.x * 0.67 - fk * 0.11 + ph * 0.16 + 0.25),
+            0.25 + 0.40 * tri(vUv.y * 0.76 + fk * 0.10),
+            0.25 + 0.40 * tri((vUv.x + vUv.y) * 0.51 - fk * 0.08 + 0.25)
+        );
+        FRAG = vec4(s1, 1.0);
+    } else {
+        FRAG = vec4(
+            0.14 + 0.18 * tri(vUv.x * 0.8 + fk * 0.14 + ph * 0.16),
+            0.12 + 0.16 * tri(vUv.y * 0.72 + fk * 0.17 + ph * 0.11 + 0.25),
+            0.10 + 0.14 * tri((vUv.x + vUv.y) * 0.6 + fk * 0.11),
+            0.35 + 0.30 * tri((vUv.x - vUv.y) * 0.64 + fk * 0.13 + 0.25)
+        );
+    }
+}
+";
+
+pub fn g10_blend_ext_dual_fs(d: GlDialect) -> String {
+    let body = "
+    float ph = uParams.x;
+    float fk = uParams.y;
+    vec4 s0 = vec4(
+        0.14 + 0.18 * (1.0 - abs(fract(vUv.x * 0.8 + fk * 0.14 + ph * 0.16) * 2.0 - 1.0)),
+        0.12 + 0.16 * (1.0 - abs(fract(vUv.y * 0.72 + fk * 0.17 + ph * 0.11 + 0.25) * 2.0 - 1.0)),
+        0.10 + 0.14 * (1.0 - abs(fract((vUv.x + vUv.y) * 0.6 + fk * 0.11) * 2.0 - 1.0)),
+        0.35 + 0.30 * (1.0 - abs(fract((vUv.x - vUv.y) * 0.64 + fk * 0.13 + 0.25) * 2.0 - 1.0))
+    );
+    vec4 s1 = vec4(
+        0.25 + 0.40 * (1.0 - abs(fract(vUv.x * 0.67 - fk * 0.11 + ph * 0.16 + 0.25) * 2.0 - 1.0)),
+        0.25 + 0.40 * (1.0 - abs(fract(vUv.y * 0.76 + fk * 0.10) * 2.0 - 1.0)),
+        0.25 + 0.40 * (1.0 - abs(fract((vUv.x + vUv.y) * 0.51 - fk * 0.08 + 0.25) * 2.0 - 1.0)),
+        1.0
+    );
+";
+    match d {
+        GlDialect::Es2 => format!(
+            "#version 100\n#extension GL_EXT_blend_func_extended : require\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nvarying vec2 vUv;\nuniform vec4 uParams;\nvoid main() {{{body}    gl_FragColor = s0;\n    gl_SecondaryFragColorEXT = s1;\n}}\n"
+        ),
+        GlDialect::Es3 => format!(
+            "#version 300 es\n#extension GL_EXT_blend_func_extended : require\nprecision highp float;\nin vec2 vUv;\nuniform vec4 uParams;\nlayout(location = 0, index = 0) out vec4 fragOut0;\nlayout(location = 0, index = 1) out vec4 fragOut1;\nvoid main() {{{body}    fragOut0 = s0;\n    fragOut1 = s1;\n}}\n"
+        ),
+        GlDialect::Gl33CompatEs2 | GlDialect::Gl33CompatEs3 => format!(
+            "#version 330 core\nin vec2 vUv;\nuniform vec4 uParams;\nlayout(location = 0, index = 0) out vec4 fragOut0;\nlayout(location = 0, index = 1) out vec4 fragOut1;\nvoid main() {{{body}    fragOut0 = s0;\n    fragOut1 = s1;\n}}\n"
+        ),
+    }
+}
+
+// ---- G11: Real Engine Frame-Graph, Streaming Dynamic Draws & Heavy Ubershader ----
+
+pub const G11_FG_SCENE_VS: &str = "
+ATTR vec3 aPos;
+ATTR vec3 aNrm;
+ATTR vec3 aColor;
+uniform vec4 uParams;
+VARY vec3 vColor;
+void main() {
+    float ph = uParams.x;
+    vec3 n = normalize(aNrm);
+    float lit = 0.30 + 0.70 * max(n.z, 0.0);
+    float jitter = (n.z < 0.99) ? (0.04 * sin(ph + aPos.x * 6.0)) : 0.0;
+    vColor = clamp(aColor * lit + vec3(jitter), 0.0, 1.0);
+    gl_Position = vec4(aPos, 1.0);
+}
+";
+
+pub const G11_FG_SCENE_FS: &str = "
+VARY vec3 vColor;
+void main() {
+    FRAG = vec4(vColor, 1.0);
+}
+";
+
+pub const G11_FG_POST_FS: &str = "
+VARY vec2 vUv;
+uniform sampler2D uT0;
+uniform sampler2D uT1;
+uniform vec4 uParams;
+uniform vec4 uStep;
+void main() {
+    float m = uParams.x;
+    vec2 d = uStep.xy;
+    vec3 outc = vec3(0.0);
+    if (m < 0.5) {
+        vec3 s0 = TEX(uT0, vUv + vec2(-d.x, -d.y)).rgb;
+        vec3 s1 = TEX(uT0, vUv + vec2( d.x, -d.y)).rgb;
+        vec3 s2 = TEX(uT0, vUv + vec2(-d.x,  d.y)).rgb;
+        vec3 s3 = TEX(uT0, vUv + vec2( d.x,  d.y)).rgb;
+        outc = 0.25 * (s0 + s1 + s2 + s3);
+    } else if (m < 1.5) {
+        vec3 s0 = TEX(uT0, vUv + vec2(-d.x, -d.y)).rgb;
+        vec3 s1 = TEX(uT0, vUv + vec2( d.x, -d.y)).rgb;
+        vec3 s2 = TEX(uT0, vUv + vec2(-d.x,  d.y)).rgb;
+        vec3 s3 = TEX(uT0, vUv + vec2( d.x,  d.y)).rgb;
+        vec3 avg = 0.25 * (s0 + s1 + s2 + s3);
+        outc = clamp(max(avg - vec3(0.55), vec3(0.0)) * 1.8, 0.0, 1.0);
+    } else if (m < 2.5) {
+        vec3 c0 = TEX(uT0, vUv).rgb;
+        vec3 p1 = TEX(uT0, vUv + d).rgb;
+        vec3 m1 = TEX(uT0, vUv - d).rgb;
+        vec3 p2 = TEX(uT0, vUv + 2.0 * d).rgb;
+        vec3 m2 = TEX(uT0, vUv - 2.0 * d).rgb;
+        outc = clamp(c0 * 0.25 + (p1 + m1) * 0.21 + (p2 + m2) * 0.165, 0.0, 1.0);
+    } else if (m < 3.5) {
+        outc = TEX(uT0, vUv).rgb * 0.45;
+    } else if (m < 4.5) {
+        vec3 c0 = TEX(uT0, vUv).rgb;
+        vec3 c1 = TEX(uT1, vUv).rgb;
+        outc = clamp(c0 * 0.72 + c1 * 0.38, 0.0, 1.0);
+    } else {
+        outc = TEX(uT0, vUv).rgb;
+    }
+    FRAG = vec4(outc, 1.0);
+}
+";
+
+pub const G11_STREAM_VS: &str = "
+ATTR vec3 aPos;
+ATTR vec4 aNorm;
+ATTR vec2 aUv;
+ATTR vec4 aColor;
+uniform vec4 uTransform;
+uniform vec4 uLightSkin[4];
+VARY vec3 vNorm;
+VARY vec2 vUv;
+VARY vec3 vColor;
+void main() {
+    float act = min(abs(uLightSkin[1].w), 1.0);
+    vec2 p = aPos.xy * uTransform.xy + uTransform.zw + uLightSkin[2].xy * act;
+    vNorm = aNorm.xyz;
+    vUv = aUv;
+    vColor = aColor.rgb;
+    gl_Position = vec4(p, 0.0, 1.0);
+}
+";
+
+pub const G11_STREAM_FS: &str = "
+VARY vec3 vNorm;
+VARY vec2 vUv;
+VARY vec3 vColor;
+uniform vec4 uLightSkin[4];
+uniform sampler2D uTex;
+void main() {
+    vec3 n = normalize(vNorm);
+    vec3 l = normalize(uLightSkin[0].xyz);
+    float diff = max(dot(n, l), 0.0);
+    float lit = uLightSkin[0].w + (1.0 - uLightSkin[0].w) * diff;
+    vec3 tex = TEX(uTex, vUv).rgb;
+    float d2 = diff * diff;
+    float d4 = d2 * d2;
+    float spec = d4 * d4;
+    vec3 col = clamp(tex * vColor * uLightSkin[1].rgb * lit + uLightSkin[3].rgb * spec, 0.0, 1.0);
+    FRAG = vec4(col, 1.0);
+}
+";
+
+pub fn g11_uber_vs(d: GlDialect) -> String {
+    if d.is_es2() {
+        format!(
+            "{}
+ATTR vec3 aPos;
+ATTR vec3 aNrm;
+ATTR vec2 aUv;
+ATTR vec4 aBoneIdx;
+ATTR vec4 aBoneW;
+uniform mat4 uBones[16];
+uniform vec4 uTileRect;
+uniform vec4 uParams;
+uniform vec4 uFlagBits0;
+uniform vec4 uLightPos[3];
+VARY vec4 vWorldPos;
+VARY vec4 vNormFog;
+VARY vec4 vUvDiff;
+VARY vec4 vSpecTint;
+void main() {{
+    vec4 sp = vec4(aPos, 1.0);
+    vec3 sn = normalize(aNrm);
+    if (uFlagBits0.x > 0.5) {{
+        int b0 = int(aBoneIdx.x);
+        int b1 = int(aBoneIdx.y);
+        int b2 = int(aBoneIdx.z);
+        int b3 = int(aBoneIdx.w);
+        mat4 skin = uBones[b0] * aBoneW.x
+                  + uBones[b1] * aBoneW.y
+                  + uBones[b2] * aBoneW.z
+                  + uBones[b3] * aBoneW.w;
+        sp = skin * vec4(aPos, 1.0);
+        mat3 sm3 = mat3(skin[0].xyz, skin[1].xyz, skin[2].xyz);
+        sn = normalize(sm3 * aNrm);
+    }}
+    vec3 wpos = vec3(sp.x + uTileRect.x * 0.5, sp.y + uTileRect.y * 0.5, sp.z);
+    vec3 eye = vec3(0.0, 0.2, 2.5);
+    vec3 toEye = eye - wpos;
+    float viewDist = length(toEye);
+    float fogF = clamp(exp(-viewDist * uParams.z), 0.0, 1.0);
+    vec3 viewDir = normalize(toEye);
+    vec3 l0 = normalize(uLightPos[0].xyz - wpos);
+    vec3 l1 = normalize(uLightPos[1].xyz - wpos);
+    float d0 = max(dot(sn, l0), 0.0);
+    float d1 = max(dot(sn, l1), 0.0);
+    vec3 hv0 = normalize(l0 + viewDir);
+    vWorldPos = vec4(wpos, viewDist);
+    vNormFog = vec4(sn, fogF);
+    vUvDiff = vec4(aUv, d0, d1);
+    vSpecTint = vec4(hv0, uParams.w);
+    gl_Position = vec4(uTileRect.xy + sp.xy * uTileRect.zw, clamp(-sp.z * 0.5, -0.9, 0.9), 1.0);
+}}
+",
+            vs_header(d)
+        )
+    } else {
+        format!(
+            "{}
+in vec3 aPos;
+in vec3 aNrm;
+in vec2 aUv;
+in vec4 aBoneIdx;
+in vec4 aBoneW;
+uniform mat4 uBones[16];
+uniform vec4 uTileRect;
+uniform vec4 uParams;
+uniform int uFlags;
+uniform vec4 uLightPos[3];
+out vec4 vWorldPos;
+out vec4 vNormFog;
+out vec4 vUvDiff;
+out vec4 vSpecTint;
+void main() {{
+    vec4 sp = vec4(aPos, 1.0);
+    vec3 sn = normalize(aNrm);
+    if ((uFlags & 1) != 0) {{
+        int b0 = int(aBoneIdx.x);
+        int b1 = int(aBoneIdx.y);
+        int b2 = int(aBoneIdx.z);
+        int b3 = int(aBoneIdx.w);
+        mat4 skin = uBones[b0] * aBoneW.x
+                  + uBones[b1] * aBoneW.y
+                  + uBones[b2] * aBoneW.z
+                  + uBones[b3] * aBoneW.w;
+        sp = skin * vec4(aPos, 1.0);
+        sn = normalize(mat3(skin) * aNrm);
+    }}
+    vec3 wpos = vec3(sp.x + uTileRect.x * 0.5, sp.y + uTileRect.y * 0.5, sp.z);
+    vec3 eye = vec3(0.0, 0.2, 2.5);
+    vec3 toEye = eye - wpos;
+    float viewDist = length(toEye);
+    float fogF = clamp(exp(-viewDist * uParams.z), 0.0, 1.0);
+    vec3 viewDir = normalize(toEye);
+    vec3 l0 = normalize(uLightPos[0].xyz - wpos);
+    vec3 l1 = normalize(uLightPos[1].xyz - wpos);
+    float d0 = max(dot(sn, l0), 0.0);
+    float d1 = max(dot(sn, l1), 0.0);
+    vec3 hv0 = normalize(l0 + viewDir);
+    vWorldPos = vec4(wpos, viewDist);
+    vNormFog = vec4(sn, fogF);
+    vUvDiff = vec4(aUv, d0, d1);
+    vSpecTint = vec4(hv0, uParams.w);
+    gl_Position = vec4(uTileRect.xy + sp.xy * uTileRect.zw, clamp(-sp.z * 0.5, -0.9, 0.9), 1.0);
+}}
+",
+            vs_es3_raw_header(d)
+        )
+    }
+}
+
+pub fn g11_uber_fs(d: GlDialect) -> String {
+    if d.is_es2() {
+        format!(
+            "{}
+VARY vec4 vWorldPos;
+VARY vec4 vNormFog;
+VARY vec4 vUvDiff;
+VARY vec4 vSpecTint;
+uniform vec4 uFlagBits0;
+uniform float uFlagBit4;
+uniform vec4 uLightPos[3];
+uniform vec4 uLightCol[3];
+uniform sampler2D uAlbedo;
+uniform sampler2D uDetail;
+void main() {{
+    vec3 n = normalize(vNormFog.xyz);
+    vec3 wpos = vWorldPos.xyz;
+    vec3 viewDir = normalize(vec3(0.0, 0.2, 2.5) - wpos);
+    vec3 texA = TEX(uAlbedo, vUvDiff.xy).rgb;
+    vec3 texD = TEX(uDetail, vUvDiff.xy).rgb;
+    vec3 albedo = texA * (0.72 + 0.28 * texD);
+
+    vec3 diffAcc = albedo * 0.14;
+    vec3 specAcc = vec3(0.0);
+    if (uFlagBits0.y > 0.5) {{
+        vec3 l0 = normalize(uLightPos[0].xyz - wpos);
+        vec3 l1 = normalize(uLightPos[1].xyz - wpos);
+        vec3 l2 = normalize(uLightPos[2].xyz - wpos);
+        diffAcc += albedo * uLightCol[0].rgb * max(dot(n, l0), 0.0) * 0.42;
+        diffAcc += albedo * uLightCol[1].rgb * max(dot(n, l1), 0.0) * 0.42;
+        diffAcc += albedo * uLightCol[2].rgb * max(dot(n, l2), 0.0) * 0.42;
+        if (uFlagBits0.z > 0.5) {{
+            vec3 h0 = normalize(l0 + viewDir);
+            vec3 h1 = normalize(l1 + viewDir);
+            vec3 h2 = normalize(l2 + viewDir);
+            float nh0 = max(dot(n, h0), 0.0);
+            float nh1 = max(dot(n, h1), 0.0);
+            float nh2 = max(dot(n, h2), 0.0);
+            float p0_2 = nh0 * nh0; float p0_4 = p0_2 * p0_2; float p0_8 = p0_4 * p0_4; float p0_16 = p0_8 * p0_8; float p0_32 = p0_16 * p0_16; float p0_64 = p0_32 * p0_32;
+            float p1_2 = nh1 * nh1; float p1_4 = p1_2 * p1_2; float p1_8 = p1_4 * p1_4; float p1_16 = p1_8 * p1_8; float p1_32 = p1_16 * p1_16; float p1_64 = p1_32 * p1_32;
+            float p2_2 = nh2 * nh2; float p2_4 = p2_2 * p2_2; float p2_8 = p2_4 * p2_4; float p2_16 = p2_8 * p2_8; float p2_32 = p2_16 * p2_16; float p2_64 = p2_32 * p2_32;
+            specAcc += uLightCol[0].rgb * (p0_16 * 0.38 + p0_64 * 0.28);
+            specAcc += uLightCol[1].rgb * (p1_16 * 0.38 + p1_64 * 0.28);
+            specAcc += uLightCol[2].rgb * (p2_16 * 0.38 + p2_64 * 0.28);
+        }}
+    }}
+    vec3 rimV = vec3(0.0);
+    if (uFlagBits0.z > 0.5) {{
+        float r1 = clamp(1.0 - max(dot(n, viewDir), 0.0), 0.0, 1.0);
+        float rf = r1 * r1 * r1;
+        rimV = vec3(rf * 0.35, rf * 0.55, rf * 0.85);
+    }}
+    vec3 col = (diffAcc * (0.85 + 0.10 * vUvDiff.z + 0.05 * vUvDiff.w) + specAcc + rimV) * vSpecTint.w;
+    if (uFlagBits0.w > 0.5) {{
+        col = mix(vec3(0.22, 0.34, 0.48), col, vNormFog.w);
+    }}
+    if (uFlagBit4 > 0.5) {{
+        mat3 grade = mat3(
+            1.08, -0.03,  0.02,
+            0.04,  1.05, -0.03,
+           -0.04,  0.02,  1.06
+        );
+        vec3 g = max(grade * col, vec3(0.0));
+        col = clamp((g * (2.51 * g + 0.03)) / (g * (2.43 * g + 0.59) + 0.14), 0.0, 1.0);
+    }} else {{
+        col = clamp(col, 0.0, 1.0);
+    }}
+    FRAG = vec4(col, 1.0);
+}}
+",
+            fs_header(d)
+        )
+    } else {
+        format!(
+            "{}
+in vec4 vWorldPos;
+in vec4 vNormFog;
+in vec4 vUvDiff;
+in vec4 vSpecTint;
+uniform int uFlags;
+uniform vec4 uLightPos[3];
+uniform vec4 uLightCol[3];
+uniform sampler2D uAlbedo;
+uniform sampler2D uDetail;
+out vec4 fragOut;
+void main() {{
+    vec3 n = normalize(vNormFog.xyz);
+    vec3 wpos = vWorldPos.xyz;
+    vec3 viewDir = normalize(vec3(0.0, 0.2, 2.5) - wpos);
+    vec3 texA = texture(uAlbedo, vUvDiff.xy).rgb;
+    vec3 texD = texture(uDetail, vUvDiff.xy).rgb;
+    vec3 albedo = texA * (0.72 + 0.28 * texD);
+
+    vec3 diffAcc = albedo * 0.14;
+    vec3 specAcc = vec3(0.0);
+    if ((uFlags & 2) != 0) {{
+        vec3 l0 = normalize(uLightPos[0].xyz - wpos);
+        vec3 l1 = normalize(uLightPos[1].xyz - wpos);
+        vec3 l2 = normalize(uLightPos[2].xyz - wpos);
+        diffAcc += albedo * uLightCol[0].rgb * max(dot(n, l0), 0.0) * 0.42;
+        diffAcc += albedo * uLightCol[1].rgb * max(dot(n, l1), 0.0) * 0.42;
+        diffAcc += albedo * uLightCol[2].rgb * max(dot(n, l2), 0.0) * 0.42;
+        if ((uFlags & 4) != 0) {{
+            vec3 h0 = normalize(l0 + viewDir);
+            vec3 h1 = normalize(l1 + viewDir);
+            vec3 h2 = normalize(l2 + viewDir);
+            float nh0 = max(dot(n, h0), 0.0);
+            float nh1 = max(dot(n, h1), 0.0);
+            float nh2 = max(dot(n, h2), 0.0);
+            float p0_2 = nh0 * nh0; float p0_4 = p0_2 * p0_2; float p0_8 = p0_4 * p0_4; float p0_16 = p0_8 * p0_8; float p0_32 = p0_16 * p0_16; float p0_64 = p0_32 * p0_32;
+            float p1_2 = nh1 * nh1; float p1_4 = p1_2 * p1_2; float p1_8 = p1_4 * p1_4; float p1_16 = p1_8 * p1_8; float p1_32 = p1_16 * p1_16; float p1_64 = p1_32 * p1_32;
+            float p2_2 = nh2 * nh2; float p2_4 = p2_2 * p2_2; float p2_8 = p2_4 * p2_4; float p2_16 = p2_8 * p2_8; float p2_32 = p2_16 * p2_16; float p2_64 = p2_32 * p2_32;
+            specAcc += uLightCol[0].rgb * (p0_16 * 0.38 + p0_64 * 0.28);
+            specAcc += uLightCol[1].rgb * (p1_16 * 0.38 + p1_64 * 0.28);
+            specAcc += uLightCol[2].rgb * (p2_16 * 0.38 + p2_64 * 0.28);
+        }}
+    }}
+    vec3 rimV = vec3(0.0);
+    if ((uFlags & 4) != 0) {{
+        float r1 = clamp(1.0 - max(dot(n, viewDir), 0.0), 0.0, 1.0);
+        float rf = r1 * r1 * r1;
+        rimV = vec3(rf * 0.35, rf * 0.55, rf * 0.85);
+    }}
+    vec3 col = (diffAcc * (0.85 + 0.10 * vUvDiff.z + 0.05 * vUvDiff.w) + specAcc + rimV) * vSpecTint.w;
+    if ((uFlags & 8) != 0) {{
+        col = mix(vec3(0.22, 0.34, 0.48), col, vNormFog.w);
+    }}
+    if ((uFlags & 16) != 0) {{
+        mat3 grade = mat3(
+            1.08, -0.03,  0.02,
+            0.04,  1.05, -0.03,
+           -0.04,  0.02,  1.06
+        );
+        vec3 g = max(grade * col, vec3(0.0));
+        col = clamp((g * (2.51 * g + 0.03)) / (g * (2.43 * g + 0.59) + 0.14), 0.0, 1.0);
+    }} else {{
+        col = clamp(col, 0.0, 1.0);
+    }}
+    fragOut = vec4(col, 1.0);
+}}
+",
+            fs_es3_raw_header(d)
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g3_preprocessor_shader_follows_glsl_directive_rules() {
+        for d in [GlDialect::Es2, GlDialect::Es3, GlDialect::Gl33CompatEs2, GlDialect::Gl33CompatEs3] {
+            let src = g3_preprocessor_fs(d);
+            let mut lines = src.lines();
+            let first = lines.next().expect("non-empty shader");
+            assert!(first.starts_with("#version "), "{d:?}: first line must be #version, got {first:?}");
+            assert!(!first.ends_with('\\'), "{d:?}: #version line must not end with backslash");
+
+            let mut seen_non_pp = false;
+            let mut ext_count = 0;
+            for line in lines {
+                let trimmed = line.trim_start();
+                if let Some(after_hash) = trimmed.strip_prefix('#') {
+                    let directive = after_hash.trim_start();
+                    if directive.starts_with("extension") {
+                        assert!(!seen_non_pp, "{d:?}: #extension appeared after non-preprocessor token: {line}");
+                        assert!(
+                            directive.contains(": warn") || directive.contains(": disable"),
+                            "{d:?}: probe #extension must use warn or disable: {line}"
+                        );
+                        assert!(!directive.contains(": require"), "{d:?}: #extension must not use require: {line}");
+                        ext_count += 1;
+                    }
+                    if let Some(rest) = directive
+                        .strip_prefix("define")
+                        .and_then(|r| r.starts_with(char::is_whitespace).then(|| r.trim_start()))
+                    {
+                        let name: String =
+                            rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                        assert!(!name.starts_with("gl_"), "{d:?}: must not define reserved macro {name}");
+                        assert!(!name.starts_with("GL_"), "{d:?}: must not define reserved macro {name}");
+                        assert!(!name.contains("__"), "{d:?}: must not define macro containing __: {name}");
+                    }
+                } else if !trimmed.is_empty() && !trimmed.starts_with("//") {
+                    seen_non_pp = true;
+                }
+                if trimmed.contains('\\') {
+                    assert!(
+                        line.ends_with('\\'),
+                        "{d:?}: line splice backslash must be immediately before newline: {line:?}"
+                    );
+                }
+            }
+            assert_eq!(ext_count, 2, "{d:?}: expected both :warn and :disable #extension probes");
+            assert!(!src.contains("##"), "{d:?}: GLSL does not support token-pasting ##");
+            assert!(src.contains("GB_OBJ_SP (x)"), "{d:?}: missing #define F (x) object-like probe");
+            assert!(src.contains("GB_FN_NOSP(x)"), "{d:?}: missing #define F(x) function-like probe");
+            assert!(src.contains("GB_TOK_\\\nPART"), "{d:?}: missing token-splitting line splice");
+        }
+    }
+}

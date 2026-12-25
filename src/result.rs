@@ -1,7 +1,10 @@
 //! Result file Schema v2 (with full v1 backward-compatible loading), coverage
 //! summaries, pixel/crash diagnostics, and side-by-side comparison tables.
 
-use crate::api::{ApiInfo, GraphicsApi, Suite, TestMode, TestStatus};
+use crate::api::{
+    format_detail_api_label, format_target_dialect, parse_vulkan_version, ApiInfo, GraphicsApi, Suite, TestMode,
+    TestStatus,
+};
 use crate::score::{self, BenchTest, FullTestId, TestId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -121,6 +124,130 @@ pub struct Diagnostic {
     pub stderr_tail: Vec<String>,
 }
 
+/// Executed route, chosen after extension lookup and pipeline creation.
+/// An equivalent multi-draw result does not prove single-draw support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderPath {
+    FramebufferFetch,
+    NonCoherentFetch,
+    InputAttachment,
+    PingPong,
+    CopyImage,
+    Blit,
+    TexturedQuad,
+    DualSource,
+    TwoDraws,
+    /// `glCopyTexSubImage2D` framebuffer → texture copies (native GLES path).
+    CopyTexSubImage,
+}
+
+impl RenderPath {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FramebufferFetch => "FB fetch",
+            Self::NonCoherentFetch => "FB fetch + barrier",
+            Self::InputAttachment => "Subpass",
+            Self::PingPong => "Ping-pong",
+            Self::CopyImage => "CopyImage",
+            Self::Blit => "Blit",
+            Self::TexturedQuad => "Quad",
+            Self::DualSource => "Dual source",
+            Self::TwoDraws => "Two draws",
+            Self::CopyTexSubImage => "CopyTexSubImage",
+        }
+    }
+
+    pub fn fallback(self) -> bool {
+        matches!(self, Self::PingPong | Self::Blit | Self::TexturedQuad | Self::TwoDraws)
+    }
+}
+
+/// How a multisampled image was resolved (both are native hardware paths).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResolveRoute {
+    /// `glBlitFramebuffer` from a multisampled FBO.
+    Blit,
+    /// Vulkan subpass `pResolveAttachments`.
+    SubpassResolve,
+}
+
+/// Depth storage format actually requested from the driver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DepthFormat {
+    D16Unorm,
+    D24UnormS8Uint,
+    D32Sfloat,
+    D32SfloatS8Uint,
+}
+
+impl DepthFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::D16Unorm => "D16",
+            Self::D24UnormS8Uint => "D24S8",
+            Self::D32Sfloat => "D32F",
+            Self::D32SfloatS8Uint => "D32FS8",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SampleFilter {
+    Linear,
+    Nearest,
+}
+
+/// Hardware route selected at runtime (G12): formats, filter, resolve and
+/// submission shape. Every combination is a native path that renders the same
+/// verified pixels, so it never changes the test mode; it is recorded so
+/// comparisons can flag runs that took different routes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HwRoute {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolve: Option<ResolveRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_format: Option<DepthFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<SampleFilter>,
+    /// Number of separately submitted scissor bands per frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bands: Option<u32>,
+}
+
+impl HwRoute {
+    pub fn label(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(r) = self.resolve {
+            let n = self.samples.map(|n| format!("{n}x ")).unwrap_or_default();
+            parts.push(match r {
+                ResolveRoute::Blit => format!("{n}blit resolve"),
+                ResolveRoute::SubpassResolve => format!("{n}subpass resolve"),
+            });
+        } else if let Some(n) = self.samples {
+            parts.push(format!("{n}x"));
+        }
+        if let Some(d) = self.depth_format {
+            parts.push(d.label().into());
+        }
+        if let Some(f) = self.filter {
+            parts.push(match f {
+                SampleFilter::Linear => "linear".into(),
+                SampleFilter::Nearest => "nearest".into(),
+            });
+        }
+        if let Some(b) = self.bands {
+            parts.push(format!("{b} bands"));
+        }
+        parts.join(" ")
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TestResult {
     #[serde(default)]
@@ -129,6 +256,10 @@ pub struct TestResult {
     pub status: TestStatus,
     #[serde(default)]
     pub mode: TestMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render_path: Option<RenderPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hw_route: Option<HwRoute>,
     pub value: f64,
     pub unit: String,
     pub score: f64,
@@ -148,6 +279,47 @@ pub struct TestResult {
 }
 
 impl TestResult {
+    pub fn with_path(mut self, path: Option<RenderPath>) -> Self {
+        self.render_path = path;
+        if path.is_some_and(RenderPath::fallback) {
+            self.mode = TestMode::Reduced;
+        }
+        self
+    }
+
+    /// Records the selected hardware route; never changes the mode.
+    pub fn with_hw_route(mut self, route: Option<HwRoute>) -> Self {
+        self.hw_route = route;
+        self
+    }
+
+    /// Whether two results took the same render path and hardware route.
+    pub fn same_route(&self, other: &TestResult) -> bool {
+        self.mode == other.mode && self.render_path == other.render_path && self.hw_route == other.hw_route
+    }
+
+    pub fn has_route(&self) -> bool {
+        self.render_path.is_some() || self.hw_route.is_some()
+    }
+
+    /// Route without the mode, e.g. `"Dual source"` or `"4x blit resolve D24S8"`.
+    pub fn route_detail(&self) -> Option<String> {
+        let parts: Vec<String> = self
+            .render_path
+            .map(|p| p.label().to_string())
+            .into_iter()
+            .chain(self.hw_route.as_ref().map(HwRoute::label).filter(|l| !l.is_empty()))
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+
+    pub fn route_label(&self) -> String {
+        match self.route_detail() {
+            Some(detail) => format!("{} · {}", self.mode.label(), detail),
+            None => self.mode.label().into(),
+        }
+    }
+
     /// Short one-line failure/crash summary for UI detail cards and compare rows.
     pub fn short_diagnostic(&self) -> Option<String> {
         if self.status == TestStatus::Pass {
@@ -302,6 +474,7 @@ impl BenchResult {
                     } else {
                         "gl33".into()
                     },
+                    api_version: None,
                     driver_vendor: self.device.gl_vendor.clone(),
                     driver_renderer: self.device.gl_renderer.clone(),
                     driver_version: self.device.gl_version.clone(),
@@ -318,13 +491,22 @@ impl BenchResult {
             }
             self.recompute_coverage();
         } else {
+            self.api_info.api = self.api;
             if self.api_info.driver_renderer.is_empty() && !self.device.gl_renderer.is_empty() {
-                self.api_info.api = self.api;
                 self.api_info.driver_vendor = self.device.gl_vendor.clone();
                 self.api_info.driver_renderer = self.device.gl_renderer.clone();
                 self.api_info.driver_version = self.device.gl_version.clone();
                 self.api_info.shader_version = self.device.glsl_version.clone();
                 self.api_info.software_renderer = self.device.software_renderer;
+            }
+            if self.api_info.driver_version.is_empty() && !self.device.gl_version.is_empty() {
+                self.api_info.driver_version = self.device.gl_version.clone();
+            }
+            if self.api_info.shader_version.is_empty() && !self.device.glsl_version.is_empty() {
+                self.api_info.shader_version = self.device.glsl_version.clone();
+            }
+            if self.api == GraphicsApi::Vulkan && self.api_info.api_version.is_none() {
+                self.api_info.api_version = parse_vulkan_version(&self.api_info.driver_version);
             }
             if self.coverage.total == 0 && !self.tests.is_empty() {
                 self.recompute_coverage();
@@ -346,6 +528,58 @@ impl BenchResult {
         } else {
             &self.device.gl_version
         }
+    }
+
+    pub fn shader_version(&self) -> &str {
+        if !self.api_info.shader_version.is_empty() {
+            &self.api_info.shader_version
+        } else {
+            &self.device.glsl_version
+        }
+    }
+
+    /// Driver-exposed API version (e.g. `"1.0.0"`, `"1.0.354"`, `"1.3.290"` for
+    /// Vulkan), falling back to `device.gl_version` when `api_info` was omitted.
+    pub fn exposed_api_version(&self) -> Option<String> {
+        if self.api == GraphicsApi::Vulkan {
+            if self.api_info.api == GraphicsApi::Vulkan {
+                if let Some(v) = self.api_info.exposed_api_version() {
+                    return Some(v);
+                }
+            }
+            parse_vulkan_version(&self.api_info.driver_version)
+                .or_else(|| parse_vulkan_version(&self.device.gl_version))
+        } else {
+            self.api_info.api_version.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+        }
+    }
+
+    /// Concise API label with the exposed Vulkan version when known (e.g.
+    /// `"Vulkan 1.0.0"`, `"Vulkan 1.0.354"`, `"Vulkan 1.3.290"`), or the static
+    /// target profile label (`"Vulkan 1.0"`, `"GLES 2.0"`, `"GLES 3.0"`).
+    pub fn api_display_label(&self) -> String {
+        if self.api == GraphicsApi::Vulkan {
+            if let Some(ver) = self.exposed_api_version() {
+                return format!("Vulkan {ver}");
+            }
+        }
+        self.api.label().to_string()
+    }
+
+    /// Human-readable target API / shader dialect (e.g. `"Vulkan 1.0 / SPIR-V 1.0"`).
+    pub fn api_target_dialect(&self) -> String {
+        format_target_dialect(self.api, &self.api_info.dialect, self.shader_version())
+    }
+
+    /// Detailed API label including exposed driver version and target dialect
+    /// (e.g. `"Vulkan 1.0.0 (target Vulkan 1.0 / SPIR-V 1.0)"`, `"GLES 3.0 (es3)"`).
+    pub fn api_detail_label(&self) -> String {
+        format_detail_api_label(
+            self.api,
+            self.exposed_api_version().as_deref(),
+            &self.api_info.dialect,
+            self.shader_version(),
+        )
     }
 
     pub fn is_software(&self) -> bool {
@@ -502,6 +736,97 @@ impl BenchResult {
         format!("{kind}-{}-{}-{date}-{time}.json", self.api.key(), if slug.is_empty() { "device" } else { &slug })
     }
 
+    /// Percentages require the same measured work. Status transitions and
+    /// raw values remain visible even when performance cannot be compared.
+    pub fn comparison_issue(&self, other: &Self, tests: impl IntoIterator<Item = BenchTest>) -> Option<&'static str> {
+        if self.bench_version != other.bench_version {
+            return Some("VER DIFF");
+        }
+        if self.suite != other.suite {
+            return Some("SET DIFF");
+        }
+        for test in tests {
+            let passed = |r: &&TestResult| r.status == TestStatus::Pass;
+            match (self.test_any(test).filter(passed), other.test_any(test).filter(passed)) {
+                (None, None) => continue,
+                (Some(a), Some(b)) => {
+                    if !a.same_route(b) {
+                        return Some("PATH DIFF");
+                    }
+                    if a.unit != b.unit || a.unit != test.unit() {
+                        return Some("UNIT DIFF");
+                    }
+                    if [a, b]
+                        .iter()
+                        .any(|t| !t.verified || !t.mode.is_applicable() || !t.value.is_finite() || t.value <= 0.0)
+                    {
+                        return Some("UNVERIFIED");
+                    }
+                }
+                _ => return Some("SET DIFF"),
+            }
+        }
+        None
+    }
+
+    pub fn summary_issue(&self, other: &Self) -> Option<&'static str> {
+        self.comparison_issue(other, BenchTest::for_suite(self.suite))
+    }
+
+    pub fn summary_delta(&self, other: &Self, a: Option<f64>, b: Option<f64>) -> String {
+        match (self.summary_issue(other), a, b) {
+            (Some(reason), _, _) => reason.into(),
+            (None, Some(x), Some(y)) => score::percent(x, y),
+            _ => "—".into(),
+        }
+    }
+
+    pub fn test_delta(&self, other: &Self, test: BenchTest) -> String {
+        let (a, b) = (self.test_any(test), other.test_any(test));
+        if a.zip(b).is_some_and(|(x, y)| x.status == TestStatus::Pass && y.status == TestStatus::Pass) {
+            if let Some(issue) = self.comparison_issue(other, [test]) {
+                return issue.into();
+            }
+        }
+        compare_test_delta(a, b)
+    }
+
+    /// Keep a single slow workload visible even if the composite improves.
+    fn largest_loss(&self, other: &Self) -> Option<(BenchTest, f64)> {
+        if self.api != other.api || self.is_software() || other.is_software() {
+            return None;
+        }
+        BenchTest::for_suite(self.suite)
+            .into_iter()
+            .filter_map(|test| {
+                let (a, b) = self.test_any(test).zip(other.test_any(test))?;
+                if a.status != TestStatus::Pass
+                    || b.status != TestStatus::Pass
+                    || self.comparison_issue(other, [test]).is_some()
+                {
+                    return None;
+                }
+                let ratio = a.value / b.value;
+                (ratio < 1.).then_some((test, ratio))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Only compare limits that both reports actually recorded. Frequency
+    /// limits explain changes in test conditions but do not change the work.
+    pub fn clock_differences(&self, other: &Self) -> Vec<String> {
+        [
+            ("CPU", self.device.cpu_max_mhz, other.device.cpu_max_mhz),
+            ("GPU", self.device.gpu_max_mhz, other.device.gpu_max_mhz),
+        ]
+        .into_iter()
+        .filter_map(|(unit, a, b)| {
+            let (a, b) = (a?, b?);
+            (a != 0 && b != 0 && a != b).then(|| format!("{unit} {a} vs {b} MHz"))
+        })
+        .collect()
+    }
+
     /// Software, API, suite, driver or version differences between two results.
     pub fn caveats(&self, other: &BenchResult) -> Vec<&'static str> {
         let mut out = Vec::new();
@@ -513,13 +838,27 @@ impl BenchResult {
         }
         if self.api != other.api {
             out.push("api");
+        } else {
+            if self.api == GraphicsApi::Vulkan {
+                let va = self.exposed_api_version();
+                let vb = other.exposed_api_version();
+                if va.is_some() && vb.is_some() && va != vb {
+                    out.push("api_version");
+                }
+            }
+            if !self.api_target_dialect().eq_ignore_ascii_case(&other.api_target_dialect()) {
+                out.push("dialect");
+            }
         }
         if self.device.platform != other.device.platform {
             out.push("platform");
-        } else if self.driver_version() != other.driver_version() || self.driver_renderer() != other.driver_renderer() {
-            out.push("driver");
-        } else if self.device.os != other.device.os || self.device.kernel != other.device.kernel {
-            out.push("system");
+        } else {
+            if self.driver_version() != other.driver_version() || self.driver_renderer() != other.driver_renderer() {
+                out.push("driver");
+            }
+            if self.device.os != other.device.os || self.device.kernel != other.device.kernel {
+                out.push("system");
+            }
         }
         if self.is_software() || other.is_software() {
             out.push("software");
@@ -555,13 +894,14 @@ pub fn short_time(ran_at: &str) -> String {
 }
 
 /// Format status transition or perf delta between two tests.
-pub fn compare_test_delta(ta: Option<&TestResult>, tb: Option<&TestResult>) -> String {
+fn compare_test_delta(ta: Option<&TestResult>, tb: Option<&TestResult>) -> String {
     let short = |s: TestStatus| match s {
         TestStatus::Unsupported => "N/A",
         other => other.as_str(),
     };
     match (ta, tb) {
         (Some(a), Some(b)) => match (a.status, b.status) {
+            (TestStatus::Pass, TestStatus::Pass) if !a.same_route(b) => "PATH DIFF".into(),
             (TestStatus::Pass, TestStatus::Pass) => score::percent(a.value, b.value),
             (TestStatus::Pass, TestStatus::Fail | TestStatus::Crash | TestStatus::Timeout) => {
                 format!("{}→PASS", short(b.status))
@@ -584,7 +924,7 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
             "{tag}  {} · {}  [{} · {}]  {}  {}",
             r.device.short(),
             r.device.platform_label(),
-            r.api.label(),
+            r.api_detail_label(),
             r.suite.key().to_uppercase(),
             short_renderer(r.driver_renderer()),
             r.ran_at
@@ -592,12 +932,27 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
     };
     let _ = writeln!(out, "{}", header_line("A", a));
     let _ = writeln!(out, "{}", header_line("B", b));
+    let clocks = a.clock_differences(b);
+    if !clocks.is_empty() {
+        let _ = writeln!(out, "Different clock limits (A vs B)  {}", clocks.join(" · "));
+    }
     let _ = writeln!(out);
 
     let is_full = a.suite == Suite::Full || b.suite == Suite::Full;
+    if let Some((test, ratio)) = a.largest_loss(b) {
+        let _ = writeln!(out, "Largest slowdown for A vs B   {}  {:+.1}%", test.key(), 100. * (ratio - 1.));
+    }
+    let width = |r: &BenchResult| {
+        r.tests.values().filter_map(TestResult::route_detail).map(|v| v.chars().count()).max().unwrap_or(0).max(18)
+    };
+    let (wa, wb) = (width(a), width(b));
     let fmt_opt = |v: Option<f64>| v.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into());
 
-    let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", "summary", "A", "B", "A vs B");
+    let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", "summary", "A", "B", "A vs B");
+    let api_a = a.api_display_label();
+    let api_b = b.api_display_label();
+    let api_diff = if a.api == b.api && api_a == api_b { "same" } else { "different" };
+    let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", "api", api_a, api_b, api_diff);
     let cov_diff = if a.coverage.applicable > 0 && b.coverage.applicable > 0 {
         let d = a.coverage.passed as i64 - b.coverage.passed as i64;
         if d > 0 {
@@ -612,40 +967,32 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
     };
     let _ = writeln!(
         out,
-        "{:<22} {:>18} {:>18} {:>12}",
+        "{:<22} {:>wa$} {:>wb$} {:>12}",
         "coverage",
         a.coverage.ratio_str(),
         b.coverage.ratio_str(),
         cov_diff
     );
     let (ca, cb) = (a.composite_now(), b.composite_now());
-    let cdiff = match (ca, cb) {
-        (Some(x), Some(y)) => score::percent(x, y),
-        _ => "—".into(),
-    };
-    let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", "composite", fmt_opt(ca), fmt_opt(cb), cdiff);
+    let cdiff = a.summary_delta(b, ca, cb);
+    let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", "composite", fmt_opt(ca), fmt_opt(cb), cdiff);
     if is_full {
         let (pa, pb) = (a.partial_composite_now().or(ca), b.partial_composite_now().or(cb));
-        let pdiff = match (pa, pb) {
-            (Some(x), Some(y)) => score::percent(x, y),
-            _ => "—".into(),
-        };
-        let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", "partial_composite", fmt_opt(pa), fmt_opt(pb), pdiff);
+        let pdiff = a.summary_delta(b, pa, pb);
+        let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", "partial_composite", fmt_opt(pa), fmt_opt(pb), pdiff);
     }
     let _ = writeln!(out);
 
-    let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", "test", "status A", "status B", "A vs B perf");
-    let cell = |bt: BenchTest, t: Option<&TestResult>| match t {
+    let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", "test", "status A", "status B", "A vs B perf");
+    let cell = |t: Option<&TestResult>| match t {
         None => "—".into(),
         Some(t) => match t.status {
-            TestStatus::Pass => format!("PASS {} {}", score::format_value(t.value), bt.unit()),
-            TestStatus::Fail => {
-                if let Some(chk) = &t.check {
-                    format!("FAIL Δ={}>{}", chk.max_delta, chk.tolerance)
-                } else {
-                    "FAIL".into()
-                }
-            }
+            TestStatus::Pass => format!("PASS {} {}", score::format_value(t.value), t.unit),
+            TestStatus::Fail => match &t.check {
+                Some(chk) if chk.max_delta > chk.tolerance => format!("FAIL Δ={}>{}", chk.max_delta, chk.tolerance),
+                Some(chk) if !chk.chain_ok => "FAIL chain".into(),
+                _ => "FAIL".into(),
+            },
             TestStatus::Crash => {
                 let sig = t
                     .diagnostic
@@ -666,17 +1013,30 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
         if ta.is_none() && tb.is_none() {
             continue;
         }
-        let delta = compare_test_delta(ta, tb);
-        let _ = writeln!(out, "{:<22} {:>18} {:>18} {:>12}", bt.key(), cell(bt, ta), cell(bt, tb), delta);
+        let delta = a.test_delta(b, bt);
+        let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", bt.key(), cell(ta), cell(tb), delta);
+        if ta.is_some_and(TestResult::has_route) || tb.is_some_and(TestResult::has_route) {
+            let route =
+                |test: Option<&TestResult>| test.and_then(TestResult::route_detail).unwrap_or_else(|| "—".into());
+            let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$}", "  render path", route(ta), route(tb));
+        }
         if let BenchTest::Basic(TestId::Scene) = bt {
             if let (Some(na), Some(nb)) = (ta.and_then(|t| t.native.as_ref()), tb.and_then(|t| t.native.as_ref())) {
                 let _ = writeln!(
                     out,
-                    "{:<22} {:>18} {:>18} {:>12}",
+                    "{:<22} {:>wa$} {:>wb$} {:>12}",
                     "  native avg FPS",
                     format!("{:.1} @{}x{}", na.avg_fps, na.resolution[0], na.resolution[1]),
                     format!("{:.1} @{}x{}", nb.avg_fps, nb.resolution[0], nb.resolution[1]),
-                    score::percent(na.avg_fps, nb.avg_fps)
+                    if let Some(reason) = a.comparison_issue(b, [bt]) {
+                        reason.into()
+                    } else if na.resolution != nb.resolution || na.resolution.iter().any(|&x| x <= 0) {
+                        "SIZE DIFF".into()
+                    } else if !delta.ends_with('%') || na.avg_fps <= 0. {
+                        "—".into()
+                    } else {
+                        score::percent(na.avg_fps, nb.avg_fps)
+                    }
                 );
             }
         }
@@ -692,19 +1052,26 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
     }
 
     for caveat in a.caveats(b) {
-        let _ = writeln!(
-            out,
-            "note: {}",
-            match caveat {
-                "bench" => "different benchmark versions; scores are not comparable",
-                "suite" => "different test suites (Basic vs Full)",
-                "api" => "different graphics APIs; gap includes API & driver pipeline overhead",
-                "driver" => "different GPU drivers or versions; gap includes driver differences",
-                "platform" => "different platforms; gap includes the OS and graphics stack",
-                "system" => "different OS or kernel versions",
-                _ => "a software renderer ran on the CPU",
-            }
-        );
+        let msg = match caveat {
+            "bench" => "different benchmark versions; scores are not comparable".into(),
+            "suite" => "different test suites (Basic vs Full)".into(),
+            "api" => "different graphics APIs; gap includes API & driver pipeline overhead".into(),
+            "api_version" => format!(
+                "different exposed Vulkan API versions (A: {}, B: {})",
+                a.api_display_label(),
+                b.api_display_label()
+            ),
+            "dialect" => format!(
+                "different target/shader dialects (A: {}, B: {})",
+                a.api_target_dialect(),
+                b.api_target_dialect()
+            ),
+            "driver" => "different GPU drivers or versions; gap includes driver differences".into(),
+            "platform" => "different platforms; gap includes the OS and graphics stack".into(),
+            "system" => "different OS or kernel versions".into(),
+            _ => "a software renderer ran on the CPU".into(),
+        };
+        let _ = writeln!(out, "note: {msg}");
     }
     if a.coverage.failed + a.coverage.crashed + a.coverage.timed_out > 0 {
         let _ = writeln!(
@@ -741,14 +1108,28 @@ mod tests {
             native_resolution: [640, 480],
             ..DeviceInfo::default()
         };
-        let info = ApiInfo {
-            api,
-            dialect: if api == GraphicsApi::Vulkan { "spirv-1.3".into() } else { "es3".into() },
-            driver_vendor: "Mesa".into(),
-            driver_renderer: "Mali-G31 (Panfrost)".into(),
-            driver_version: "OpenGL ES 3.2 Mesa 26.3.2".into(),
-            shader_version: "OpenGL ES GLSL ES 3.00".into(),
-            software_renderer: false,
+        let info = if api == GraphicsApi::Vulkan {
+            ApiInfo {
+                api,
+                dialect: "spirv-1.0".into(),
+                api_version: Some("1.0.0".into()),
+                driver_vendor: "ARM".into(),
+                driver_renderer: "Mali-G31 (Gizlet G31)".into(),
+                driver_version: "Vulkan 1.0.0 (drv 0x0)".into(),
+                shader_version: "SPIR-V 1.0".into(),
+                software_renderer: false,
+            }
+        } else {
+            ApiInfo {
+                api,
+                dialect: api.default_dialect().into(),
+                api_version: None,
+                driver_vendor: "Mesa".into(),
+                driver_renderer: "Mali-G31 (Panfrost)".into(),
+                driver_version: "OpenGL ES 3.2 Mesa 26.3.2".into(),
+                shader_version: "OpenGL ES GLSL ES 3.00".into(),
+                software_renderer: false,
+            }
         };
         let mut r = BenchResult::new(dev, api, Suite::Basic, info);
         r.ran_at = "2026-12-18T09:30:12Z".into();
@@ -780,11 +1161,16 @@ mod tests {
         };
         let info = ApiInfo {
             api,
-            dialect: "es3".into(),
+            dialect: api.default_dialect().into(),
+            api_version: (api == GraphicsApi::Vulkan).then(|| parse_vulkan_version(driver)).flatten(),
             driver_vendor: "Gizlet".into(),
             driver_renderer: driver.into(),
             driver_version: driver.into(),
-            shader_version: "OpenGL ES GLSL ES 3.00".into(),
+            shader_version: if api == GraphicsApi::Vulkan {
+                "SPIR-V 1.0".into()
+            } else {
+                "OpenGL ES GLSL ES 3.00".into()
+            },
             software_renderer: false,
         };
         let mut r = BenchResult::new(dev, api, Suite::Full, info);
@@ -807,6 +1193,80 @@ mod tests {
         }
         r.finish();
         r
+    }
+
+    #[test]
+    fn effective_routes_survive_json_and_prevent_misleading_extension_deltas() {
+        let mut a = sample_full(1.0, GraphicsApi::Vulkan, "first");
+        let mut b = a.clone();
+        let key = FullTestId::RopBlendExtended.key();
+        let old = a.tests[key].clone();
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("render_path"));
+        let legacy: TestResult = serde_json::from_str(&json).unwrap();
+        let native = old.clone().with_path(Some(RenderPath::DualSource));
+        assert_eq!(compare_test_delta(Some(&native), Some(&legacy)), "PATH DIFF");
+        assert_ne!(compare_test_delta(Some(&native), Some(&native)), "PATH DIFF");
+        let fallback = old.clone().with_path(Some(RenderPath::TwoDraws));
+        assert_eq!(fallback.value, old.value);
+        assert_eq!(fallback.mode, TestMode::Reduced);
+        assert_eq!(native.mode, TestMode::Core);
+        a.tests.insert(key.into(), native);
+        b.tests.insert(key.into(), fallback);
+        let b: BenchResult = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert_eq!(a.summary_issue(&b), Some("PATH DIFF"));
+        let text = compare_table(&a, &b);
+        for label in ["PATH DIFF", "Dual source", "Two draws"] {
+            assert!(text.contains(label));
+        }
+    }
+
+    #[test]
+    fn hw_routes_round_trip_stay_core_and_flag_different_routes() {
+        let mut a = sample_full(1.0, GraphicsApi::Gles3, "first");
+        let mut b = a.clone();
+        let key = FullTestId::FboMsaaResolve.key();
+        let old = a.tests[key].clone();
+        assert!(!serde_json::to_string(&old).unwrap().contains("hw_route"));
+        let blit = HwRoute {
+            resolve: Some(ResolveRoute::Blit),
+            samples: Some(4),
+            depth_format: Some(DepthFormat::D24UnormS8Uint),
+            ..Default::default()
+        };
+        let subpass = HwRoute { resolve: Some(ResolveRoute::SubpassResolve), ..blit.clone() };
+        let ta = old.clone().with_hw_route(Some(blit.clone()));
+        let tb = old.clone().with_hw_route(Some(subpass));
+        assert_eq!(ta.mode, old.mode);
+        assert_eq!(ta.route_label(), format!("{} · 4x blit resolve D24S8", old.mode.label()));
+        let json = serde_json::to_string(&ta).unwrap();
+        assert!(
+            json.contains("\"resolve\":\"blit\"") && json.contains("\"depth_format\":\"d24_unorm_s8_uint\""),
+            "{json}"
+        );
+        let back: TestResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.hw_route, Some(blit));
+        assert_eq!(compare_test_delta(Some(&ta), Some(&tb)), "PATH DIFF");
+        assert_ne!(compare_test_delta(Some(&ta), Some(&back)), "PATH DIFF");
+        // Same filter, different depth format (D16 vs D24S8 PCF) is also a different route
+        let d16 = old.clone().with_hw_route(Some(HwRoute {
+            depth_format: Some(DepthFormat::D16Unorm),
+            filter: Some(SampleFilter::Linear),
+            ..Default::default()
+        }));
+        let d24 = old.clone().with_hw_route(Some(HwRoute {
+            depth_format: Some(DepthFormat::D24UnormS8Uint),
+            filter: Some(SampleFilter::Linear),
+            ..Default::default()
+        }));
+        assert!(!d16.same_route(&d24));
+        a.tests.insert(key.into(), ta);
+        b.tests.insert(key.into(), tb);
+        assert_eq!(a.summary_issue(&b), Some("PATH DIFF"));
+        let text = compare_table(&a, &b);
+        for label in ["PATH DIFF", "4x blit resolve D24S8", "4x subpass resolve D24S8"] {
+            assert!(text.contains(label), "{label}\n{text}");
+        }
     }
 
     #[test]
@@ -889,10 +1349,122 @@ mod tests {
         assert!(!f.verified);
         assert!(f.composite.is_none());
         assert!((f.partial_composite.unwrap() - 900.0).abs() < 1e-6);
-        assert_eq!(f.coverage.passed, 18);
+        assert_eq!(f.coverage.passed, FullTestId::ALL.len() as u32 - 2);
         assert_eq!(f.coverage.failed, 1);
         assert_eq!(f.coverage.crashed, 1);
         assert_eq!(f.exit_code(), 4);
+
+        let vk = sample_full(1.0, GraphicsApi::Vulkan, "Mali-G31 (PanVK)");
+        assert!(vk.verified);
+        assert_eq!(vk.coverage.total, FullTestId::ALL.len() as u32);
+        assert_eq!(vk.coverage.applicable, FullTestId::applicable_count(GraphicsApi::Vulkan) as u32);
+        assert_eq!(vk.coverage.passed, FullTestId::applicable_count(GraphicsApi::Vulkan) as u32);
+        assert_eq!(vk.coverage.unsupported, 1);
+        assert_eq!(vk.tests["cf_preprocessor"].status, TestStatus::Unsupported);
+    }
+
+    #[test]
+    fn compare_only_reports_losses_for_matching_verified_work() {
+        let b = sample_full(1., GraphicsApi::Gles3, "reference");
+        let mut a = sample_full(1.5, GraphicsApi::Gles3, "candidate");
+        let atlas = BenchTest::Full(FullTestId::FboFeedbackAtlas);
+        let key = atlas.key();
+        a.tests.get_mut(key).unwrap().value = b.tests[key].value * 0.5;
+        assert!(compare_table(&a, &b).contains("Largest slowdown for A vs B   fbo_feedback_atlas  -50.0%"));
+        a.bench_version -= 1;
+        assert_eq!(a.test_delta(&b, atlas), "VER DIFF");
+        assert!(!compare_table(&a, &b).contains('%'));
+        a.bench_version = b.bench_version;
+        a.tests.get_mut(key).unwrap().verified = false;
+        assert_eq!(a.test_delta(&b, atlas), "UNVERIFIED");
+        assert!(a.largest_loss(&b).is_none());
+        a.tests.get_mut(key).unwrap().verified = true;
+        a.tests.get_mut(key).unwrap().mode = TestMode::Reduced;
+        assert_eq!(a.test_delta(&b, atlas), "PATH DIFF");
+        a.tests.get_mut(key).unwrap().mode = TestMode::Core;
+        a.tests.get_mut(key).unwrap().unit = "FPS".into();
+        assert_eq!(a.test_delta(&b, atlas), "UNIT DIFF");
+        assert!(a.largest_loss(&b).is_none());
+    }
+
+    #[test]
+    fn clock_limits_preserve_driver_and_system_warnings_without_changing_scores() {
+        let mut a = sample_full(1., GraphicsApi::Gles3, "candidate");
+        let mut b = sample_full(1., GraphicsApi::Gles3, "reference");
+        a.device.cpu_max_mhz = Some(1008);
+        b.device.cpu_max_mhz = Some(1296);
+        b.device.os = "Gizlet OS vfactory".into();
+        a.device.gpu_max_mhz = Some(480);
+        b.device.gpu_max_mhz = Some(480);
+        let report = compare_table(&a, &b);
+        assert!(report.contains("Different clock limits (A vs B)  CPU 1008 vs 1296 MHz"));
+        assert!(report.contains("different GPU drivers"));
+        assert!(report.contains("different OS or kernel versions"));
+        assert_eq!(a.clock_differences(&b), ["CPU 1008 vs 1296 MHz"]);
+        b.device.gpu_max_mhz = Some(560);
+        assert_eq!(b.clock_differences(&a), ["CPU 1296 vs 1008 MHz", "GPU 560 vs 480 MHz"]);
+        assert_eq!(a.summary_issue(&b), None);
+        assert_eq!(a.composite_now(), b.composite_now());
+    }
+
+    #[test]
+    fn missing_or_zero_clock_limits_are_unknown() {
+        let mut a = sample_basic(1., GraphicsApi::Gles3);
+        let mut b = a.clone();
+        a.device.cpu_max_mhz = Some(1008);
+        b.device.gpu_max_mhz = Some(480);
+        assert!(a.clock_differences(&b).is_empty());
+        b.device.cpu_max_mhz = Some(0);
+        assert!(!compare_table(&a, &b).contains("Different clock limits"));
+        a.device.gpu_max_mhz = Some(400);
+        assert_eq!(a.clock_differences(&b), ["GPU 400 vs 480 MHz"]);
+    }
+
+    #[test]
+    fn same_pass_count_can_hide_different_partial_workloads() {
+        let mut a = sample_full(1., GraphicsApi::Gles3, "a");
+        let mut b = sample_full(2., GraphicsApi::Gles3, "b");
+        let left = BenchTest::Full(FullTestId::FboFeedbackAtlas);
+        let right = BenchTest::Full(FullTestId::FboMultipassChain);
+        a.tests.remove(left.key());
+        b.tests.remove(right.key());
+        assert_eq!(a.comparison_issue(&b, [left, right]), Some("SET DIFF"));
+        assert!(compare_table(&a, &b).lines().any(|l| l.contains("partial_composite") && l.contains("SET DIFF")));
+        a.tests.remove(right.key());
+        b.tests.remove(left.key());
+        assert_eq!(a.summary_issue(&b), None);
+    }
+
+    #[test]
+    fn native_fps_requires_the_same_resolution() {
+        let mut a = sample_basic(1., GraphicsApi::Gles3);
+        let key = TestId::Scene.key();
+        a.tests.get_mut(key).unwrap().native =
+            Some(NativeStats { resolution: [640, 480], avg_fps: 60., frames: 120, ..Default::default() });
+        let mut b = a.clone();
+        b.tests.get_mut(key).unwrap().native.as_mut().unwrap().resolution = [1024, 768];
+        assert!(compare_table(&a, &b).lines().any(|l| l.contains("native avg FPS") && l.contains("SIZE DIFF")));
+    }
+
+    #[test]
+    fn failed_feedback_chain_with_good_pixels_never_claims_a_tolerance_violation() {
+        let b = sample_full(1., GraphicsApi::Gles3, "b");
+        let mut a = b.clone();
+        let t = a.tests.get_mut("fbo_feedback_atlas").unwrap();
+        t.status = TestStatus::Fail;
+        t.verified = false;
+        t.check = Some(CheckSummary {
+            probes_total: 307200,
+            probes_passed: 307200,
+            max_delta: 1,
+            tolerance: 6,
+            chain_ok: false,
+            first_mismatch: None,
+        });
+        a.finish();
+        let table = compare_table(&a, &b);
+        assert!(table.contains("FAIL chain"));
+        assert!(!table.contains("Δ=1>6"));
     }
 
     #[test]
@@ -912,13 +1484,127 @@ mod tests {
         });
         a.finish();
 
+        let total = FullTestId::ALL.len();
         let table = compare_table(&a, &b);
-        assert!(table.contains("19/20"), "{table}");
-        assert!(table.contains("20/20"), "{table}");
+        assert!(table.contains(&format!("{}/{total}", total - 1)), "{table}");
+        assert!(table.contains(&format!("{total}/{total}")), "{table}");
         assert!(table.contains("FAIL Δ=184>3"), "{table}");
         assert!(table.contains("px(120,96)"), "{table}");
         assert!(table.contains("REGRESSED"), "{table}");
         assert!(table.contains("different GPU drivers"), "{table}");
+    }
+
+    #[test]
+    fn legacy_v0_2_0_vulkan_json_parses_and_normalizes() {
+        let json = r#"{
+            "schema": 2,
+            "app": "io.gizlet.gpu-bench",
+            "app_version": "0.2.0",
+            "bench_version": 2,
+            "reference": "r36s-v30-v2",
+            "ran_at": "2026-12-18T16:11:34Z",
+            "api": "vulkan",
+            "suite": "full",
+            "device": {
+                "platform": "gizlet-os",
+                "model": "R36MAX2 (1024x768)",
+                "os": "Gizlet OS vfactory",
+                "cpu": "4× Cortex-A35",
+                "gl_vendor": "ARM",
+                "gl_renderer": "Mali-G31 MC1",
+                "gl_version": "Vulkan 1.0.354 (drv 0x6802008)",
+                "glsl_version": "SPIR-V 1.0"
+            },
+            "api_info": {
+                "api": "vulkan",
+                "dialect": "spirv-1.0",
+                "driver_vendor": "ARM",
+                "driver_renderer": "Mali-G31 MC1",
+                "driver_version": "Vulkan 1.0.354 (drv 0x6802008)",
+                "shader_version": "SPIR-V 1.0",
+                "software_renderer": false
+            },
+            "composite": 912.0,
+            "verified": true,
+            "tests": {}
+        }"#;
+        let mut r: BenchResult = serde_json::from_str(json).unwrap();
+        assert_eq!(r.api_info.api_version, None);
+        assert_eq!(r.api_display_label(), "Vulkan 1.0.354");
+        assert_eq!(r.api_detail_label(), "Vulkan 1.0.354 (target Vulkan 1.0 / SPIR-V 1.0)");
+        r.normalize_legacy();
+        assert_eq!(r.api_info.api_version.as_deref(), Some("1.0.354"));
+        assert_eq!(r.composite, Some(912.0));
+        assert_eq!(r.api_info.driver_version, "Vulkan 1.0.354 (drv 0x6802008)");
+
+        let no_api_info = r#"{
+            "schema": 2,
+            "app": "io.gizlet.gpu-bench",
+            "app_version": "0.2.0",
+            "bench_version": 2,
+            "ran_at": "2026-12-18T17:39:17Z",
+            "api": "vulkan",
+            "suite": "basic",
+            "device": {
+                "platform": "gizlet-os",
+                "model": "R36MAX2 (1024x768)",
+                "os": "Gizlet OS vfactory",
+                "cpu": "4× Cortex-A35",
+                "gl_renderer": "Mali-G31 (Gizlet G31)",
+                "gl_version": "Vulkan 1.0.0 (drv 0x0)",
+                "glsl_version": "SPIR-V 1.0"
+            },
+            "verified": true,
+            "tests": {}
+        }"#;
+        let r2: BenchResult = serde_json::from_str(no_api_info).unwrap();
+        assert_eq!(r2.api_display_label(), "Vulkan 1.0.0");
+        assert_eq!(r2.api_detail_label(), "Vulkan 1.0.0 (target Vulkan 1.0 / SPIR-V 1.0)");
+    }
+
+    #[test]
+    fn compare_vulkan_versions_and_dialects() {
+        let mut g31 = sample_basic(1.0, GraphicsApi::Vulkan);
+        let mut panvk = sample_basic(1.0, GraphicsApi::Vulkan);
+        panvk.api_info.api_version = None; // simulate legacy v0.2.0 JSON
+        panvk.api_info.driver_renderer = "Mali-G31 MC1".into();
+        panvk.api_info.driver_version = "Vulkan 1.0.354 (drv 0x6802008)".into();
+        panvk.device.gl_version = panvk.api_info.driver_version.clone();
+
+        let table = compare_table(&g31, &panvk);
+        assert!(table.contains("[Vulkan 1.0.0 (target Vulkan 1.0 / SPIR-V 1.0) · BASIC]"), "{table}");
+        assert!(table.contains("[Vulkan 1.0.354 (target Vulkan 1.0 / SPIR-V 1.0) · BASIC]"), "{table}");
+        assert!(
+            table.contains("note: different exposed Vulkan API versions (A: Vulkan 1.0.0, B: Vulkan 1.0.354)"),
+            "{table}"
+        );
+        assert!(!table.contains("different target/shader dialects"), "{table}");
+
+        let mut vk13 = sample_basic(1.0, GraphicsApi::Vulkan);
+        vk13.api_info.api_version = Some("1.3.290".into());
+        vk13.api_info.driver_version = "Vulkan 1.3.290 (drv 0x100)".into();
+        vk13.api_info.dialect = "spirv-1.3".into();
+        vk13.api_info.shader_version = "SPIR-V 1.3".into();
+        vk13.device.platform = "linux".into();
+
+        let table13 = compare_table(&g31, &vk13);
+        assert!(
+            table13.contains("note: different exposed Vulkan API versions (A: Vulkan 1.0.0, B: Vulkan 1.3.290)"),
+            "{table13}"
+        );
+        assert!(
+            table13.contains(
+                "note: different target/shader dialects (A: Vulkan 1.0 / SPIR-V 1.0, B: Vulkan 1.0 / SPIR-V 1.3)"
+            ),
+            "{table13}"
+        );
+
+        g31.ran_at = "2026-12-18T10:00:00Z".into();
+        let same = sample_basic(1.0, GraphicsApi::Vulkan);
+        let same_table = compare_table(&g31, &same);
+        assert!(!same_table.contains("different exposed Vulkan API versions"), "{same_table}");
+        assert!(!same_table.contains("different target/shader dialects"), "{same_table}");
+        assert!(same_table.contains("same"), "{same_table}");
     }
 
     #[test]

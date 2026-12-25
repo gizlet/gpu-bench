@@ -1,4 +1,4 @@
-//! Isolated off-screen graphics backends (GLES 2.0, GLES 3.0, Vulkan 1.x) and
+//! Isolated off-screen graphics backends (GLES 2.0, GLES 3.0, Vulkan 1.0) and
 //! shared 4-FBO anti-cheat execution loop.
 
 pub mod gles_ffi;
@@ -49,6 +49,45 @@ pub struct RunCallbacks<'a> {
     pub on_preview: &'a mut dyn FnMut(&[u8]),
 }
 
+/// Tests whose clean probe frame is checked pixel-by-pixel against a full CPU frame.
+pub type FrameVerifier = fn(&[u8], bool, GraphicsApi) -> CheckSummary;
+
+pub fn full_frame_verifier(test: BenchTest) -> Option<FrameVerifier> {
+    match test {
+        BenchTest::Full(score::FullTestId::ShaderRegPressure) => Some(crate::cpu_ref_g12::verify_regp_frame),
+        BenchTest::Full(score::FullTestId::FboMsaaResolve) => {
+            Some(|rgba, chain, _| crate::cpu_ref_g12::verify_msaa_frame(rgba, chain))
+        }
+        BenchTest::Full(score::FullTestId::TexCompressed) => Some(crate::cpu_ref_g12::verify_texc_frame),
+        BenchTest::Full(score::FullTestId::ComputeSsbo) => {
+            Some(|rgba, chain, _| crate::cpu_ref_g12::verify_cs_frame(rgba, chain))
+        }
+        BenchTest::Full(score::FullTestId::Tex3dArrayCube) => {
+            Some(|rgba, chain, _| crate::cpu_ref_g12::verify_t3d_frame(rgba, chain))
+        }
+        BenchTest::Full(score::FullTestId::FboMultipassChain) => {
+            Some(|rgba, chain, _| crate::cpu_ref::verify_multipass_frame(rgba, chain))
+        }
+        BenchTest::Full(score::FullTestId::StreamDynamicDraw) => {
+            Some(|rgba, chain, _| crate::cpu_ref::verify_stream_frame(rgba, chain))
+        }
+        BenchTest::Full(score::FullTestId::StreamSplitIndexed) => {
+            Some(|rgba, chain, _| crate::split_indexed::verify(rgba, chain))
+        }
+        BenchTest::Full(score::FullTestId::Packed16FboEs2) => Some(crate::packed16_fbo::verify),
+        BenchTest::Full(score::FullTestId::MultisamplerDynamicRop) => {
+            Some(|rgba, chain, _| crate::multisampler_rop::verify(rgba, chain))
+        }
+        BenchTest::Full(score::FullTestId::VoxelCompactInstanced) => Some(crate::voxel_compact::verify),
+        BenchTest::Full(score::FullTestId::U32IndexMultivboFmt) => Some(crate::u32_multivbo::verify),
+        BenchTest::Full(score::FullTestId::CompactTexFboMip) => Some(crate::compact_tex_mip::verify),
+        BenchTest::Full(score::FullTestId::FboFeedbackAtlas) => {
+            Some(|rgba, chain, _| crate::cpu_ref_atlas::verify_atlas_frame(rgba, chain))
+        }
+        _ => None,
+    }
+}
+
 /// Optional fault-injection mode controlled by `GPU_BENCH_TEST_FAULT` for automated
 /// isolation and anti-cheat verification tests.
 pub fn injected_fault() -> Option<String> {
@@ -91,8 +130,8 @@ pub fn probe_api(api: GraphicsApi, allow_software: bool) -> ApiAvailability {
                 let _ = allow_software;
                 ApiAvailability::unavailable(
                     GraphicsApi::Vulkan,
-                    "Vulkan is not supported in WebAssembly browsers",
-                    "Web 浏览器不支持 Vulkan 接口",
+                    "Vulkan 1.0 is not supported in WebAssembly browsers",
+                    "Web 浏览器不支持 Vulkan 1.0 接口",
                 )
             }
             #[cfg(not(target_os = "emscripten"))]
@@ -126,7 +165,7 @@ pub fn run_test(
                     kind: "unsupported".into(),
                     signal: None,
                     stage: Some("Load".into()),
-                    message: format!("{} is not applicable on {}", test.key(), api.label()),
+                    message: format!("{} is not applicable on {}: {}", test.key(), api.label(), test.na_note(api).1),
                     stderr_tail: Vec::new(),
                 }),
                 ..TestResult::default()
@@ -142,7 +181,17 @@ pub fn run_test(
             #[cfg(target_os = "emscripten")]
             {
                 let _ = (seconds, warmup, allow_software, cb);
-                (None, fail_result(test, mode, "unsupported", "Load", "Vulkan is unavailable in browsers".into(), None))
+                (
+                    None,
+                    fail_result(
+                        test,
+                        mode,
+                        "unsupported",
+                        "Load",
+                        "Vulkan 1.0 is unavailable in browsers".into(),
+                        None,
+                    ),
+                )
             }
             #[cfg(not(target_os = "emscripten"))]
             {
@@ -168,7 +217,7 @@ pub fn run_stress(
             #[cfg(target_os = "emscripten")]
             {
                 let _ = (seconds, allow_software, on_sample, on_preview);
-                Err("Vulkan is unavailable in browsers".into())
+                Err("Vulkan 1.0 is unavailable in browsers".into())
             }
             #[cfg(not(target_os = "emscripten"))]
             {
@@ -266,5 +315,148 @@ pub fn build_pass_or_fail_result(
         check: Some(check),
         diagnostic,
         native: None,
+        render_path: None,
+        hw_route: None,
+    }
+}
+
+#[cfg(all(test, not(target_os = "emscripten")))]
+mod tests {
+    use super::spv;
+
+    #[test]
+    fn vulkan_subpass_and_dual_src_spirv_modules_are_valid_1_0() {
+        // 1. G10_FBFETCH_SUBPASS_FRAG: SPIR-V 1.0, InputAttachment cap, DimSubpassData, InputAttachmentIndex=0, OpImageRead
+        let w = spv::G10_FBFETCH_SUBPASS_FRAG;
+        assert!(w.len() >= 5 && w[0] == 0x0723_0203 && w[1] == 0x0001_0000);
+        let (mut caps, mut has_subpass_img, mut has_att_idx, mut has_img_read) = (Vec::new(), false, false, false);
+        let mut i = 5;
+        while i < w.len() {
+            let wc = (w[i] >> 16) as usize;
+            let op = w[i] & 0xFFFF;
+            assert!(wc > 0 && i + wc <= w.len());
+            match op {
+                17 => caps.push(w[i + 1]),
+                25 if wc >= 9 && w[i + 3] == 6 && w[i + 7] == 2 && w[i + 8] == 0 => has_subpass_img = true,
+                71 if wc >= 4 && w[i + 2] == 43 && w[i + 3] == 0 => has_att_idx = true,
+                98 => has_img_read = true,
+                _ => {}
+            }
+            i += wc;
+        }
+        assert_eq!(caps, vec![1, 40], "only Shader + InputAttachment capabilities allowed");
+        assert!(has_subpass_img, "missing DimSubpassData OpTypeImage");
+        assert!(has_att_idx, "missing InputAttachmentIndex 0 decoration");
+        assert!(has_img_read, "missing OpImageRead");
+
+        // 2. G10_BLEND_EXT_DUAL_FRAG: SPIR-V 1.0 with dual-source Index 0 and Index 1 decorations
+        let d = spv::G10_BLEND_EXT_DUAL_FRAG;
+        assert!(d.len() >= 5 && d[0] == 0x0723_0203 && d[1] == 0x0001_0000);
+        let (mut has_idx0, mut has_idx1) = (false, false);
+        let mut j = 5;
+        while j < d.len() {
+            let wc = (d[j] >> 16) as usize;
+            let op = d[j] & 0xFFFF;
+            assert!(wc > 0 && j + wc <= d.len());
+            if op == 71 && wc >= 4 && d[j + 2] == 32 {
+                if d[j + 3] == 0 {
+                    has_idx0 = true;
+                } else if d[j + 3] == 1 {
+                    has_idx1 = true;
+                }
+            }
+            j += wc;
+        }
+        assert!(has_idx0 && has_idx1, "dual-source shader must decorate outputs with Index 0 and Index 1");
+    }
+
+    #[test]
+    fn vulkan_combined_sampler_spirv_modules_use_sampled_image_globals() {
+        use std::collections::HashMap;
+        for (name, w) in
+            [("G11_MROP_PASS1_FRAG", spv::G11_MROP_PASS1_FRAG), ("G11_MROP_COMP_FRAG", spv::G11_MROP_COMP_FRAG)]
+        {
+            assert!(w.len() >= 5 && w[0] == 0x0723_0203 && w[1] == 0x0001_0000, "{name}: bad SPIR-V 1.0 header");
+            let bound = w[3];
+            let mut img_arrayed: HashMap<u32, u32> = HashMap::new(); // img_ty -> arrayed
+            let mut si_to_img: HashMap<u32, u32> = HashMap::new(); // si_ty -> img_ty
+            let mut ptr_to_si: HashMap<u32, u32> = HashMap::new(); // ptr_ty -> si_ty
+            let mut bindings: HashMap<u32, u32> = HashMap::new(); // var_id -> binding
+            let mut sets: HashMap<u32, u32> = HashMap::new(); // var_id -> set
+            let mut si_vars: HashMap<u32, u32> = HashMap::new(); // var_id -> si_ty
+            let mut si_loads: HashMap<u32, u32> = HashMap::new(); // load_id -> si_ty
+            let mut sample_ops = 0usize;
+
+            let mut i = 5usize;
+            while i < w.len() {
+                let wc = (w[i] >> 16) as usize;
+                let op = w[i] & 0xFFFF;
+                assert!(wc > 0 && i + wc <= w.len(), "{name}: truncated instruction at {i}");
+                let inst = &w[i..i + wc];
+                match op {
+                    25 if wc >= 9 => {
+                        assert!(inst[1] < bound);
+                        img_arrayed.insert(inst[1], inst[5]);
+                    }
+                    26 => panic!("{name}: unexpected OpTypeSampler left in combined-sampler shader"),
+                    27 if wc == 3 => {
+                        assert!(inst[1] < bound && img_arrayed.contains_key(&inst[2]));
+                        si_to_img.insert(inst[1], inst[2]);
+                    }
+                    32 if wc == 4 && inst[2] == 0 => {
+                        if si_to_img.contains_key(&inst[3]) {
+                            ptr_to_si.insert(inst[1], inst[3]);
+                        }
+                    }
+                    59 if wc >= 4 && inst[3] == 0 => {
+                        if let Some(&si_ty) = ptr_to_si.get(&inst[1]) {
+                            si_vars.insert(inst[2], si_ty);
+                        }
+                    }
+                    61 if wc >= 4 => {
+                        if let Some(&si_ty) = si_vars.get(&inst[3]) {
+                            assert_eq!(inst[1], si_ty, "{name}: OpLoad result type mismatch");
+                            si_loads.insert(inst[2], si_ty);
+                        }
+                    }
+                    71 if wc >= 4 => {
+                        if inst[2] == 33 {
+                            bindings.insert(inst[1], inst[3]);
+                        } else if inst[2] == 34 {
+                            sets.insert(inst[1], inst[3]);
+                        }
+                    }
+                    86 => panic!("{name}: unexpected OpSampledImage left in combined-sampler shader"),
+                    87..=94 if wc >= 4 => {
+                        assert!(
+                            si_loads.contains_key(&inst[3]),
+                            "{name}: image sample operand %{} is not loaded from a combined sampler global",
+                            inst[3]
+                        );
+                        sample_ops += 1;
+                    }
+                    _ => {}
+                }
+                i += wc;
+            }
+
+            assert_eq!(si_vars.len(), 3, "{name}: expected 3 OpTypeSampledImage UniformConstant globals");
+            assert!(sample_ops >= 4, "{name}: expected >= 4 image sample ops, got {sample_ops}");
+            let mut found_bindings: Vec<(u32, u32)> = si_vars
+                .iter()
+                .map(|(&var_id, &si_ty)| {
+                    assert_eq!(sets.get(&var_id), Some(&0), "{name}: var %{var_id} not in set 0");
+                    let b = *bindings.get(&var_id).expect("missing Binding decoration");
+                    let arrayed = img_arrayed[&si_to_img[&si_ty]];
+                    (b, arrayed)
+                })
+                .collect();
+            found_bindings.sort();
+            assert_eq!(
+                found_bindings,
+                vec![(1, 0), (2, 0), (3, 1)],
+                "{name}: expected bindings 1 (2D), 2 (2D), 3 (2D_ARRAY)"
+            );
+        }
     }
 }
