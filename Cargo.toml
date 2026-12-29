@@ -1,7 +1,7 @@
 [package]
 name = "gpu-bench"
 description = "Gizlet GPU Bench · 显卡跑分: a deterministic multi-API (GLES 2.0, GLES 3.0, Vulkan 1.0) GPU benchmark and instruction coverage suite for Gizlet OS handhelds, desktop and the web."
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 license = "MIT"
 rust-version = "1.88"
@@ -19,8 +19,8 @@ gizlet-os = ["raylib-sys/nobuild", "rayui/gizlet-os", "gizlet-device-input/evdev
 
 [dependencies]
 raylib-sys = "6.0"
-rayui = { git = "https://github.com/gizlet/rayui", tag = "v0.6.0" }
-gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v2.1.0", features = ["raylib"] }
+rayui = { git = "https://github.com/gizlet/rayui", tag = "v0.11.1" }
+gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v2.3.0", features = ["raylib"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
