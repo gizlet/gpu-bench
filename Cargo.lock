@@ -169,8 +169,8 @@ dependencies = [
 
 [[package]]
 name = "gizlet-device-input"
-version = "2.1.0"
-source = "git+https://github.com/gizlet/device-input?tag=v2.1.0#fa2b3626ebbae174829ede3bf3805324e5bbbe85"
+version = "2.3.0"
+source = "git+https://github.com/gizlet/device-input?tag=v2.3.0#21745f43194d21d177cdaecaaefb7c94a329bd6a"
 dependencies = [
  "libc",
  "raylib-sys",
@@ -185,7 +185,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "gpu-bench"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "gizlet-device-input",
  "libc",
@@ -412,8 +412,8 @@ dependencies = [
 
 [[package]]
 name = "rayui"
-version = "0.6.0"
-source = "git+https://github.com/gizlet/rayui?tag=v0.6.0#d1dc73ae36a016e53b2c6fff47f6e6becdaeac22"
+version = "0.11.1"
+source = "git+https://github.com/gizlet/rayui?tag=v0.11.1#24f4c4430bbf048f57f2f86e0b1b4fb67ace398f"
 dependencies = [
  "gizlet-device-input",
  "libc",
