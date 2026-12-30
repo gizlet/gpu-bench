@@ -1,5 +1,5 @@
 id = "io.gizlet.gpu-bench"
-version = "0.3.1"
+version = "0.3.2"
 name = "GPU Bench"
 kind = "app"
 category = "app"

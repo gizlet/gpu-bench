@@ -964,7 +964,7 @@ fn main() {
             ffi::SetWindowSize(ww, wh);
             ffi::SetWindowPosition((mw - ww) / 2, ((mh - wh) / 2).max(30));
         }
-        let mut batch = Box::new(ffi::rlLoadRenderBatch(24, 4096));
+        let mut batch = Box::new(rayui::paint::load_render_batch(24, 4096));
         ffi::rlSetRenderBatchActive(batch.as_mut());
         ffi::SetExitKey(0);
         if !WEB {
