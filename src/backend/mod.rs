@@ -3,9 +3,17 @@
 
 pub mod gles_ffi;
 pub mod gles_shaders;
+#[cfg(not(target_os = "emscripten"))]
+pub mod gles_sweep;
+#[cfg(not(target_os = "emscripten"))]
+pub mod gles_table;
 pub mod gles_work;
 #[cfg(not(target_os = "emscripten"))]
+pub mod sweep;
+#[cfg(not(target_os = "emscripten"))]
 pub mod vulkan_ffi;
+#[cfg(not(target_os = "emscripten"))]
+pub mod vulkan_table;
 #[cfg(not(target_os = "emscripten"))]
 pub mod vulkan_work;
 
@@ -16,8 +24,9 @@ pub mod spv {
 }
 
 use crate::api::{ApiAvailability, ApiInfo, GraphicsApi, TestMode, TestStatus};
+use crate::cpu_ref_g13::verify as g13;
 use crate::result::{CheckSummary, Diagnostic, TestResult};
-use crate::score::{self, BenchTest};
+use crate::score::{self, BenchTest, FullTestId};
 
 pub const PREVIEW_W: usize = 320;
 pub const PREVIEW_H: usize = 240;
@@ -84,6 +93,13 @@ pub fn full_frame_verifier(test: BenchTest) -> Option<FrameVerifier> {
         BenchTest::Full(score::FullTestId::FboFeedbackAtlas) => {
             Some(|rgba, chain, _| crate::cpu_ref_atlas::verify_atlas_frame(rgba, chain))
         }
+        BenchTest::Full(score::FullTestId::ApiCommands) => Some(|r, c, _| g13(FullTestId::ApiCommands, r, c)),
+        BenchTest::Full(score::FullTestId::ProgramPipeline) => Some(|r, c, _| g13(FullTestId::ProgramPipeline, r, c)),
+        BenchTest::Full(score::FullTestId::TexLayerUpdate) => Some(|r, c, _| g13(FullTestId::TexLayerUpdate, r, c)),
+        BenchTest::Full(score::FullTestId::FboMsTexture) => Some(|r, c, _| g13(FullTestId::FboMsTexture, r, c)),
+        BenchTest::Full(score::FullTestId::DrawIndirect) => Some(|r, c, _| g13(FullTestId::DrawIndirect, r, c)),
+        BenchTest::Full(score::FullTestId::QueryFence) => Some(|r, c, _| g13(FullTestId::QueryFence, r, c)),
+        BenchTest::Full(score::FullTestId::TexelBuffer) => Some(|r, c, _| g13(FullTestId::TexelBuffer, r, c)),
         _ => None,
     }
 }
@@ -173,6 +189,38 @@ pub fn run_test(
         );
     }
 
+    // The commands get a context of their own, which is gone before the one for
+    // the measurement comes: closing it ends the connection to the display.
+    #[cfg(not(target_os = "emscripten"))]
+    if test == BenchTest::Full(FullTestId::ApiCommands) {
+        (cb.on_stage)(WorkerStage::Load);
+        let tried = match api {
+            GraphicsApi::Vulkan => vulkan_work::try_commands(allow_software),
+            _ => gles_sweep::run(api, allow_software),
+        };
+        let (info, commands) = match tried {
+            Ok(tried) => tried,
+            Err(e) => return (None, fail_result(test, mode, "api_error", "Load", e, None)),
+        };
+        let (info, mut result) = if commands.complete() {
+            run_workload(api, test, seconds, warmup, allow_software, cb)
+        } else {
+            (Some(info), fail_result(test, mode, "commands_missing", "Load", commands.summary(), None))
+        };
+        result.commands = Some(commands);
+        return (info, result);
+    }
+    run_workload(api, test, seconds, warmup, allow_software, cb)
+}
+
+fn run_workload(
+    api: GraphicsApi,
+    test: BenchTest,
+    seconds: f64,
+    warmup: f64,
+    allow_software: bool,
+    cb: &mut RunCallbacks<'_>,
+) -> (Option<ApiInfo>, TestResult) {
     match api {
         GraphicsApi::Gles2 | GraphicsApi::Gles3 => {
             gles_work::run_single(api, test, seconds, warmup, allow_software, cb)
@@ -185,7 +233,7 @@ pub fn run_test(
                     None,
                     fail_result(
                         test,
-                        mode,
+                        test.mode_for(api),
                         "unsupported",
                         "Load",
                         "Vulkan 1.0 is unavailable in browsers".into(),
@@ -317,6 +365,7 @@ pub fn build_pass_or_fail_result(
         native: None,
         render_path: None,
         hw_route: None,
+        commands: None,
     }
 }
 

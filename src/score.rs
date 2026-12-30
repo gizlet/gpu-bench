@@ -1,14 +1,14 @@
-//! Basic (6) and Full (12 groups, 39 tests) test definitions, per-API
+//! Basic (6) and Full (13 groups, 46 tests) test definitions, per-API
 //! applicability matrices, reference values and weighted geometric scoring.
 
 use crate::api::{GraphicsApi, Suite, TestMode};
 
 /// Changes whenever any workload's geometry, pass count or anti-cheat chain changes.
-pub const BENCH_VERSION: u32 = 12;
+pub const BENCH_VERSION: u32 = 13;
 /// Names the reference values in effect (calibrated/targeted at R36S V30 Mali-G31).
-pub const REFERENCE: &str = "r36s-v30-v4.5";
-/// G1–G11 keep their v3 relative balance; G12 takes the remaining 12 % of the Full composite.
-const PRIOR_SCALE: f64 = 0.88;
+pub const REFERENCE: &str = "r36s-v30-v4.6";
+/// G1–G12 keep their relative balance; G13 takes the remaining 10 % of the Full composite.
+const PRIOR_SCALE: f64 = 0.792;
 /// Every scored test renders into a 4-FBO ring of this off-screen size.
 pub const OFFSCREEN: (i32, i32) = (640, 480);
 
@@ -23,7 +23,7 @@ pub enum TestId {
     Scene,
 }
 
-/// Full suite: the twelve instruction, extension, frame-graph & hardware-feature coverage groups.
+/// Full suite: the thirteen instruction, extension, frame-graph, hardware-feature & command coverage groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FullGroup {
     G1Fp32Math,
@@ -38,6 +38,7 @@ pub enum FullGroup {
     G10ExtAccel,
     G11EngineFramegraph,
     G12HwFeatures,
+    G13ApiCommands,
 }
 
 pub struct GroupSpec {
@@ -48,7 +49,7 @@ pub struct GroupSpec {
     pub en: &'static str,
 }
 
-const GROUP_SPECS: [GroupSpec; 12] = [
+const GROUP_SPECS: [GroupSpec; 13] = [
     GroupSpec {
         id: "G1_fp32_math",
         code: "G1",
@@ -129,14 +130,21 @@ const GROUP_SPECS: [GroupSpec; 12] = [
     GroupSpec {
         id: "G12_hw_features",
         code: "G12",
-        weight: 0.12,
+        weight: 0.108,
         zh: "寄存器压力、MSAA、压缩/3D 纹理与计算",
         en: "RegPressure, MSAA, Tex & Compute",
+    },
+    GroupSpec {
+        id: "G13_api_commands",
+        code: "G13",
+        weight: 0.10,
+        zh: "全部 API 命令与少见用法",
+        en: "API Commands & Rare Paths",
     },
 ];
 
 impl FullGroup {
-    pub const ALL: [FullGroup; 12] = [
+    pub const ALL: [FullGroup; 13] = [
         FullGroup::G1Fp32Math,
         FullGroup::G2BranchLoop,
         FullGroup::G3FuncTernary,
@@ -149,6 +157,7 @@ impl FullGroup {
         FullGroup::G10ExtAccel,
         FullGroup::G11EngineFramegraph,
         FullGroup::G12HwFeatures,
+        FullGroup::G13ApiCommands,
     ];
 
     pub fn spec(self) -> &'static GroupSpec {
@@ -156,7 +165,7 @@ impl FullGroup {
     }
 }
 
-/// Full suite: all 39 deterministic coverage + throughput tests.
+/// Full suite: all 46 deterministic coverage + throughput tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FullTestId {
     AluFp32Trans,
@@ -198,9 +207,16 @@ pub enum FullTestId {
     TexCompressed,
     Tex3dArrayCube,
     ComputeSsbo,
+    ApiCommands,
+    ProgramPipeline,
+    TexLayerUpdate,
+    FboMsTexture,
+    DrawIndirect,
+    QueryFence,
+    TexelBuffer,
 }
 
-/// Any benchmark test across Basic (6) and Full (39).
+/// Any benchmark test across Basic (6) and Full (46).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BenchTest {
     Basic(TestId),
@@ -308,7 +324,7 @@ const SPECS: [Spec; 6] = [
     },
 ];
 
-const FULL_SPECS: [FullSpec; 39] = [
+const FULL_SPECS: [FullSpec; 46] = [
     FullSpec {
         key: "alu_fp32_trans",
         group: FullGroup::G1Fp32Math,
@@ -985,6 +1001,132 @@ const FULL_SPECS: [FullSpec; 39] = [
         zh_about: "两级计算着色器：SSBO 写入 → 屏障 → 跨工作组/共享内存读取 → 图像存储 → 片元读取（需 GLES 3.1）",
         en_about: "2-stage compute: SSBO write, barrier, cross-group + shared-memory gather, image store (GLES 3.1)",
     },
+    FullSpec {
+        key: "api_commands",
+        group: FullGroup::G13ApiCommands,
+        unit: "K draws/s",
+        // Provisional v13 target, pending calibration on the reference board.
+        reference: 100.0,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "全部 API 命令逐个验证",
+        en: "Every API Command",
+        zh_about: "逐个调用 API 的全部命令（ES 2.0 142 个、ES 3.1 314 个、Vulkan 1.0 137 个）并核对效果，再测每帧 768 次带独立 Uniform 的绘制",
+        en_about: "Calls every command (ES 2.0: 142, ES 3.1: 314, Vulkan 1.0: 137) and checks what it did, then 768 draws with own uniforms",
+    },
+    FullSpec {
+        key: "program_pipeline",
+        group: FullGroup::G13ApiCommands,
+        unit: "K draws/s",
+        // Provisional v13 target, pending calibration on the reference board.
+        reference: 60.0,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Na,
+        es2_note_zh: "需要 GLES 3.1 程序管线",
+        es2_note_en: "needs GLES 3.1 program pipelines",
+        zh: "可分离着色器与程序管线",
+        en: "Program Pipelines",
+        zh_about: "4 个顶点程序与 6 个片元程序各自独立链接，用 24 条程序管线和 glUseProgramStages 自由组合，每帧 768 次绘制",
+        en_about: "4 vertex and 6 fragment programs linked apart, combined by 24 pipelines and glUseProgramStages, 768 draws a pass",
+    },
+    FullSpec {
+        key: "tex_layer_update",
+        group: FullGroup::G13ApiCommands,
+        unit: "MTexels/s",
+        // Provisional v13 target, pending calibration on the reference board.
+        reference: 100.0,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需要 GLES 3.0 数组纹理",
+        es2_note_en: "needs GLES 3.0 array textures",
+        zh: "数组纹理逐层更新与拷贝",
+        en: "Texture Layer Updates",
+        zh_about: "ETC2 数组纹理逐层局部更新，渲染到指定层，再把帧缓冲或图像拷贝到另一数组的各层",
+        en_about: "Partial ETC2 uploads into 8 array layers, rendering to single layers and copies into layers of another array",
+    },
+    FullSpec {
+        key: "fbo_ms_texture",
+        group: FullGroup::G13ApiCommands,
+        unit: "MPix/s",
+        // Provisional v13 target, pending calibration on the reference board.
+        reference: 30.0,
+        tolerance: 2,
+        es2_tolerance: 2,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需要 GLES 3.1 多重采样纹理",
+        es2_note_en: "needs GLES 3.1 multisample textures",
+        zh: "多重采样纹理逐样本读写",
+        en: "Multisample Textures",
+        zh_about: "4x 多重采样纹理：用采样掩码给每个样本画不同图案，再在片元着色器里逐样本读取并加权",
+        en_about: "4x multisample texture: the sample mask gives each sample its own picture, texelFetch reads and weighs them",
+    },
+    FullSpec {
+        key: "draw_indirect",
+        group: FullGroup::G13ApiCommands,
+        unit: "K draws/s",
+        // Provisional v13 target, pending calibration on the reference board.
+        reference: 60.0,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需要 GLES 3.1 间接绘制",
+        es2_note_en: "needs GLES 3.1 indirect draws",
+        zh: "间接绘制与顶点绑定切换",
+        en: "Indirect Draws",
+        zh_about: "每帧 384 次间接绘制（有索引与无索引交替，各 2 个实例），参数来自缓冲，每次切换实例缓冲的绑定位置",
+        en_about: "384 indirect draws a pass, with and without indices, 2 instances each, moving the instance binding for each draw",
+    },
+    FullSpec {
+        key: "query_fence",
+        group: FullGroup::G13ApiCommands,
+        unit: "K queries/s",
+        // Provisional v13 target, pending calibration on the reference board.
+        reference: 20.0,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需要 GLES 3.0 查询与栅栏",
+        es2_note_en: "needs GLES 3.0 queries and fences",
+        zh: "遮挡查询与栅栏同步",
+        en: "Occlusion Queries & Fences",
+        zh_about: "每帧 256 个遮挡查询，最多 4 帧同时在途，用栅栏等待后取回结果，写进非同步映射的缓冲并画成色块",
+        en_about: "256 occlusion queries a pass with 4 passes under way, results guarded by fences and drawn from a streamed buffer",
+    },
+    FullSpec {
+        key: "texel_buffer",
+        group: FullGroup::G13ApiCommands,
+        unit: "MTexels/s",
+        // Provisional v13 target, pending calibration on the reference board.
+        reference: 100.0,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Na,
+        es3: TestMode::Na,
+        vk: TestMode::Core,
+        es2_note_zh: "需要 Vulkan 1.0 纹素缓冲",
+        es2_note_en: "needs Vulkan 1.0 texel buffers",
+        zh: "纹素缓冲与缓冲写入命令",
+        en: "Texel Buffers",
+        zh_about: "片元着色器读取 160×120 的纹素缓冲，每帧用拷贝、内联更新和填充三种命令改写，并单独清除深度图像",
+        en_about: "Fragment shader reads a 160x120 texel buffer that copy, update and fill commands change; depth image cleared apart",
+    },
 ];
 
 impl TestId {
@@ -1004,7 +1146,7 @@ impl TestId {
 }
 
 impl FullTestId {
-    pub const ALL: [FullTestId; 39] = [
+    pub const ALL: [FullTestId; 46] = [
         FullTestId::AluFp32Trans,
         FullTestId::AluFp32Special,
         FullTestId::CfBranchDiv,
@@ -1044,6 +1186,13 @@ impl FullTestId {
         FullTestId::TexCompressed,
         FullTestId::Tex3dArrayCube,
         FullTestId::ComputeSsbo,
+        FullTestId::ApiCommands,
+        FullTestId::ProgramPipeline,
+        FullTestId::TexLayerUpdate,
+        FullTestId::FboMsTexture,
+        FullTestId::DrawIndirect,
+        FullTestId::QueryFence,
+        FullTestId::TexelBuffer,
     ];
 
     pub fn spec(self) -> &'static FullSpec {
@@ -1182,6 +1331,12 @@ impl BenchTest {
                 "Vulkan 使用预编译 SPIR-V，无运行时 GLSL 预处理",
                 "Vulkan uses precompiled SPIR-V (no runtime GLSL preprocessor)",
             ),
+            (BenchTest::Full(FullTestId::ProgramPipeline), GraphicsApi::Vulkan) => {
+                ("Vulkan 的管线总是包含全部着色器阶段", "A Vulkan pipeline always has all shader stages")
+            }
+            (BenchTest::Full(FullTestId::TexelBuffer), GraphicsApi::Gles3) => {
+                ("GLES 3.1 没有纹素缓冲", "GLES 3.1 has no texel buffers")
+            }
             _ => ("此测试在当前 API 下不适用", "Not applicable on this API"),
         }
     }
@@ -1326,15 +1481,15 @@ mod tests {
 
     #[test]
     fn full_applicability_matches_spec() {
-        assert_eq!(FullGroup::ALL.len(), 12);
-        assert_eq!(FullTestId::ALL.len(), 39);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 39);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 38);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 28);
+        assert_eq!(FullGroup::ALL.len(), 13);
+        assert_eq!(FullTestId::ALL.len(), 46);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 45);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 44);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 29);
         let es2_core = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Core).count();
         let es2_red = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Reduced).count();
         let es2_na = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Na).count();
-        assert_eq!((es2_core, es2_red, es2_na), (20, 8, 11));
+        assert_eq!((es2_core, es2_red, es2_na), (21, 8, 17));
         for id in [FullTestId::VoxelCompactInstanced, FullTestId::U32IndexMultivboFmt, FullTestId::CompactTexFboMip] {
             assert_eq!(id.mode_for(GraphicsApi::Gles2), TestMode::Na);
             assert_eq!(id.mode_for(GraphicsApi::Gles3), TestMode::Core);

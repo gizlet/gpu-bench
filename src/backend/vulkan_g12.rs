@@ -26,7 +26,7 @@ fn filter_of(linear: bool) -> SampleFilter {
     }
 }
 
-fn cap(msg: impl Into<String>) -> String {
+pub(super) fn cap(msg: impl Into<String>) -> String {
     format!("{CAP_PREFIX}{}", msg.into())
 }
 
@@ -50,16 +50,16 @@ pub(super) fn create(ctx: &VkContext, eng: &mut VkEngine, id: FullTestId) -> Res
 // ============================================================================
 
 /// Generic image (any type / sample count) with one or two views.
-struct G12Img {
-    image: VkImage,
+pub(super) struct G12Img {
+    pub(super) image: VkImage,
     mem: VkDeviceMemory,
-    view: VkImageView,
+    pub(super) view: VkImageView,
     /// Optional second view (depth-only sampled view of a depth/stencil image).
     view2: VkImageView,
 }
 
 impl G12Img {
-    fn new(
+    pub(super) fn new(
         ctx: &VkContext,
         image_type: u32,
         format: u32,
@@ -134,7 +134,7 @@ impl G12Img {
         Ok(Self { image, mem, view: VK_NULL_HANDLE, view2: VK_NULL_HANDLE })
     }
 
-    fn make_view(
+    pub(super) fn make_view(
         &self,
         ctx: &VkContext,
         view_type: u32,
@@ -166,7 +166,7 @@ impl G12Img {
         Ok(view)
     }
 
-    fn destroy(&self, ctx: &VkContext) {
+    pub(super) fn destroy(&self, ctx: &VkContext) {
         unsafe {
             if self.view2 != VK_NULL_HANDLE {
                 (ctx.vk.destroy_image_view)(ctx.device, self.view2, std::ptr::null());
@@ -180,7 +180,7 @@ impl G12Img {
     }
 }
 
-fn make_render_pass_g12(
+pub(super) fn make_render_pass_g12(
     ctx: &VkContext,
     atts: &[VkAttachmentDescription],
     sub: &VkSubpassDescription,
@@ -205,7 +205,7 @@ fn make_render_pass_g12(
     Ok(rp)
 }
 
-fn make_framebuffer_g12(
+pub(super) fn make_framebuffer_g12(
     ctx: &VkContext,
     rp: VkRenderPass,
     views: &[VkImageView],
@@ -231,7 +231,7 @@ fn make_framebuffer_g12(
     Ok(fb)
 }
 
-fn cmd_memory_barrier(
+pub(super) fn cmd_memory_barrier(
     ctx: &VkContext,
     cmd: VkCommandBuffer,
     src_stage: VkFlags,
@@ -308,7 +308,7 @@ fn set_viewport_scissor(ctx: &VkContext, cmd: VkCommandBuffer, vp: (i32, i32, i3
     }
 }
 
-fn quad_ubo(params: [f32; 4], extra: [f32; 4], refs: [f32; 4]) -> [f32; 24] {
+pub(super) fn quad_ubo(params: [f32; 4], extra: [f32; 4], refs: [f32; 4]) -> [f32; 24] {
     let mut u = [0.0f32; 24];
     u[..8].copy_from_slice(&[1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0]);
     u[8..12].copy_from_slice(&params);
@@ -317,7 +317,12 @@ fn quad_ubo(params: [f32; 4], extra: [f32; 4], refs: [f32; 4]) -> [f32; 24] {
     u
 }
 
-fn destroy_pipe_objs(ctx: &VkContext, pipes: &[VkPipeline], layout: VkPipelineLayout, dsl: VkDescriptorSetLayout) {
+pub(super) fn destroy_pipe_objs(
+    ctx: &VkContext,
+    pipes: &[VkPipeline],
+    layout: VkPipelineLayout,
+    dsl: VkDescriptorSetLayout,
+) {
     unsafe {
         for &p in pipes {
             if p != VK_NULL_HANDLE {

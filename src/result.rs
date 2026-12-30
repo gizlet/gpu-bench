@@ -124,6 +124,54 @@ pub struct Diagnostic {
     pub stderr_tail: Vec<String>,
 }
 
+/// A command that did not do what the specification says.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandFailure {
+    pub name: String,
+    pub why: String,
+}
+
+/// How many commands of the API do what the specification says.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandCoverage {
+    /// The version whose commands were tried, e.g. `OpenGL ES 3.1`.
+    pub version: String,
+    pub total: u32,
+    pub working: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<CommandFailure>,
+    /// Commands that nobody could judge, because one that they need fails.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unclear: Vec<CommandFailure>,
+}
+
+impl CommandCoverage {
+    pub fn complete(&self) -> bool {
+        self.working == self.total
+    }
+
+    pub fn ratio_str(&self) -> String {
+        format!("{}/{}", self.working, self.total)
+    }
+
+    /// The names of the commands that do not work, and of those that nobody could judge.
+    pub fn problems(&self) -> impl Iterator<Item = &CommandFailure> {
+        self.failed.iter().chain(&self.unclear)
+    }
+
+    /// `297 of 314 commands of OpenGL ES 3.1 work, not glBindProgramPipeline (missing), …`
+    pub fn summary(&self) -> String {
+        let mut out = format!("{} of {} commands of {} work", self.working, self.total, self.version);
+        for (i, p) in self.problems().take(4).enumerate() {
+            out += &format!("{}{} ({})", if i == 0 { ", not " } else { ", " }, p.name, p.why);
+        }
+        if self.problems().count() > 4 {
+            out += ", …";
+        }
+        out
+    }
+}
+
 /// Executed route, chosen after extension lookup and pipeline creation.
 /// An equivalent multi-draw result does not prove single-draw support.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,7 +249,15 @@ pub enum SampleFilter {
     Nearest,
 }
 
-/// Hardware route selected at runtime (G12): formats, filter, resolve and
+/// How the layers of an array texture are stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerFormat {
+    Etc2Rgb8,
+    Rgba8,
+}
+
+/// Hardware route selected at runtime (G12, G13): formats, filter, resolve and
 /// submission shape. Every combination is a native path that renders the same
 /// verified pixels, so it never changes the test mode; it is recorded so
 /// comparisons can flag runs that took different routes.
@@ -218,6 +274,8 @@ pub struct HwRoute {
     /// Number of separately submitted scissor bands per frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bands: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers: Option<LayerFormat>,
 }
 
 impl HwRoute {
@@ -243,6 +301,12 @@ impl HwRoute {
         }
         if let Some(b) = self.bands {
             parts.push(format!("{b} bands"));
+        }
+        if let Some(l) = self.layers {
+            parts.push(match l {
+                LayerFormat::Etc2Rgb8 => "ETC2".into(),
+                LayerFormat::Rgba8 => "RGBA8".into(),
+            });
         }
         parts.join(" ")
     }
@@ -276,6 +340,9 @@ pub struct TestResult {
     pub diagnostic: Option<Diagnostic>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeStats>,
+    /// Only `api_commands` tries every command of the API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands: Option<CommandCoverage>,
 }
 
 impl TestResult {
@@ -596,6 +663,11 @@ impl BenchResult {
 
     pub fn test_any(&self, t: BenchTest) -> Option<&TestResult> {
         self.tests.get(t.key())
+    }
+
+    /// Which commands of the API work, if this run tried them.
+    pub fn commands(&self) -> Option<&CommandCoverage> {
+        self.full_test(FullTestId::ApiCommands)?.commands.as_ref()
     }
 
     /// Basic scores recomputed from raw values.
@@ -1020,6 +1092,10 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
                 |test: Option<&TestResult>| test.and_then(TestResult::route_detail).unwrap_or_else(|| "—".into());
             let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$}", "  render path", route(ta), route(tb));
         }
+        if bt == BenchTest::Full(FullTestId::ApiCommands) {
+            let ratio = |r: &BenchResult| r.commands().map_or("—".into(), CommandCoverage::ratio_str);
+            let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$}", "  working commands", ratio(a), ratio(b));
+        }
         if let BenchTest::Basic(TestId::Scene) = bt {
             if let (Some(na), Some(nb)) = (ta.and_then(|t| t.native.as_ref()), tb.and_then(|t| t.native.as_ref())) {
                 let _ = writeln!(
@@ -1045,6 +1121,9 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
                 if tr.status != TestStatus::Pass && tr.status != TestStatus::Unsupported {
                     if let Some(diag) = tr.short_diagnostic() {
                         let _ = writeln!(out, "    [{tag}] {diag}");
+                    }
+                    for p in tr.commands.iter().flat_map(CommandCoverage::problems) {
+                        let _ = writeln!(out, "    [{tag}]   {}: {}", p.name, p.why);
                     }
                 }
             }
@@ -1349,7 +1428,7 @@ mod tests {
         assert!(!f.verified);
         assert!(f.composite.is_none());
         assert!((f.partial_composite.unwrap() - 900.0).abs() < 1e-6);
-        assert_eq!(f.coverage.passed, FullTestId::ALL.len() as u32 - 2);
+        assert_eq!(f.coverage.passed, FullTestId::applicable_count(GraphicsApi::Gles3) as u32 - 2);
         assert_eq!(f.coverage.failed, 1);
         assert_eq!(f.coverage.crashed, 1);
         assert_eq!(f.exit_code(), 4);
@@ -1359,8 +1438,9 @@ mod tests {
         assert_eq!(vk.coverage.total, FullTestId::ALL.len() as u32);
         assert_eq!(vk.coverage.applicable, FullTestId::applicable_count(GraphicsApi::Vulkan) as u32);
         assert_eq!(vk.coverage.passed, FullTestId::applicable_count(GraphicsApi::Vulkan) as u32);
-        assert_eq!(vk.coverage.unsupported, 1);
+        assert_eq!(vk.coverage.unsupported, 2);
         assert_eq!(vk.tests["cf_preprocessor"].status, TestStatus::Unsupported);
+        assert_eq!(vk.tests["program_pipeline"].status, TestStatus::Unsupported);
     }
 
     #[test]
@@ -1484,7 +1564,7 @@ mod tests {
         });
         a.finish();
 
-        let total = FullTestId::ALL.len();
+        let total = FullTestId::applicable_count(GraphicsApi::Gles3);
         let table = compare_table(&a, &b);
         assert!(table.contains(&format!("{}/{total}", total - 1)), "{table}");
         assert!(table.contains(&format!("{total}/{total}")), "{table}");
@@ -1492,6 +1572,39 @@ mod tests {
         assert!(table.contains("px(120,96)"), "{table}");
         assert!(table.contains("REGRESSED"), "{table}");
         assert!(table.contains("different GPU drivers"), "{table}");
+    }
+
+    #[test]
+    fn commands_that_do_not_work_are_named() {
+        let b = sample_full(1.0, GraphicsApi::Gles3, "Mali-G31 (Panfrost)");
+        let mut a = b.clone();
+        let key = FullTestId::ApiCommands.key();
+        let old = serde_json::to_string(&a.tests[key]).unwrap();
+        assert!(!old.contains("\"commands\""), "{old}");
+        assert!(a.commands().is_none());
+
+        let failure = |name: &str, why: &str| CommandFailure { name: name.into(), why: why.into() };
+        let commands = CommandCoverage {
+            version: "OpenGL ES 3.1".into(),
+            total: 314,
+            working: 308,
+            failed: ["glA", "glB", "glC", "glD", "glE"].map(|n| failure(n, "missing")).to_vec(),
+            unclear: vec![failure("glF", "needs glA")],
+        };
+        assert!(!commands.complete());
+        let summary = commands.summary();
+        assert!(summary.starts_with("308 of 314 commands of OpenGL ES 3.1 work, not glA (missing), glB"), "{summary}");
+        assert!(summary.ends_with("glD (missing), …"), "{summary}");
+        let t = a.tests.get_mut(key).unwrap();
+        t.status = TestStatus::Fail;
+        t.diagnostic = Some(Diagnostic { kind: "commands_missing".into(), message: summary, ..Default::default() });
+        t.commands = Some(commands);
+        a.finish();
+        let a: BenchResult = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+        assert_eq!(a.commands().unwrap().ratio_str(), "308/314");
+        let table = compare_table(&a, &b);
+        assert!(table.lines().any(|l| l.contains("working commands") && l.contains("308/314")), "{table}");
+        assert!(table.contains("[A]   glE: missing") && table.contains("[A]   glF: needs glA"), "{table}");
     }
 
     #[test]

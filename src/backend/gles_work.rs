@@ -1,6 +1,6 @@
 //! Complete GLES 2.0 / GLES 3.0 / Desktop GL 3.3 off-screen benchmark engine:
 //! 4-FBO anti-cheat ring + same-RenderPass 8×8 feedback chain + all 6 Basic
-//! and 34 Full instruction/pipeline/extension/frame-graph/hardware-feature workloads.
+//! and 45 Full instruction/pipeline/extension/frame-graph/hardware-feature/command workloads.
 
 #![allow(clippy::too_many_arguments)]
 
@@ -18,6 +18,9 @@ use std::time::Instant;
 
 #[path = "gles_g12.rs"]
 mod g12;
+
+#[path = "gles_g13.rs"]
+mod g13;
 
 #[path = "gles_atlas.rs"]
 mod atlas;
@@ -409,9 +412,14 @@ pub fn run_single(
 ) -> (Option<ApiInfo>, TestResult) {
     (cb.on_stage)(WorkerStage::Load);
     let mode_default = test.mode_for(api);
-    // GLES 3.1 compute needs an ES 3.1 context; every other test keeps the
+    // Some tests need an ES 3.1 context; every other test keeps the
     // original context request (create_context_es31 falls back to 3.0).
-    let ctx_res = if matches!(test, BenchTest::Full(FullTestId::ComputeSsbo)) {
+    let ctx_res = if matches!(
+        test,
+        BenchTest::Full(
+            FullTestId::ComputeSsbo | FullTestId::ProgramPipeline | FullTestId::FboMsTexture | FullTestId::DrawIndirect
+        )
+    ) {
         gles_ffi::create_context_es31(api, allow_software)
     } else {
         gles_ffi::create_context(api, allow_software)
@@ -772,6 +780,15 @@ fn create_workload(ctx: &GlContext, test: BenchTest) -> Result<Box<dyn GlesWorkl
             | FullTestId::ComputeSsbo),
         ) => g12::create(ctx, id),
         BenchTest::Full(FullTestId::FboFeedbackAtlas) => Ok(Box::new(atlas::G11FeedbackAtlas::new(ctx)?)),
+        BenchTest::Full(FullTestId::ApiCommands) => Ok(Box::new(g13::ApiCommands::new(ctx)?)),
+        BenchTest::Full(
+            id @ (FullTestId::ProgramPipeline
+            | FullTestId::TexLayerUpdate
+            | FullTestId::FboMsTexture
+            | FullTestId::DrawIndirect
+            | FullTestId::QueryFence
+            | FullTestId::TexelBuffer),
+        ) => g13::create(ctx, id),
     }
 }
 
@@ -5100,9 +5117,14 @@ impl WebGlesStepper {
                 let _ = drain_gl_errors(&self.ctx.gl);
                 let probes = self.work.probe(&self.ctx, self.ring.fbos[probe_slot]);
                 let _ = self.ring.read_pixel(&self.ctx.gl, probe_slot, 0, 0);
-                let check = cpu_ref::evaluate_probes(&probes, chain_ok, |x, y| {
-                    self.ring.read_pixel(&self.ctx.gl, probe_slot, x, y)
-                });
+                let check = match crate::backend::full_frame_verifier(self.test) {
+                    Some(verify) => {
+                        verify(&self.ring.read_frame(&self.ctx.gl, probe_slot), chain_ok, GraphicsApi::Gles2)
+                    }
+                    None => cpu_ref::evaluate_probes(&probes, chain_ok, |x, y| {
+                        self.ring.read_pixel(&self.ctx.gl, probe_slot, x, y)
+                    }),
+                };
                 self.last_slot = probe_slot;
                 self.seq += 1;
                 self.stage = WorkerStage::Done;

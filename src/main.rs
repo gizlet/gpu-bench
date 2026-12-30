@@ -1,12 +1,12 @@
 //! Gizlet GPU Bench · 显卡跑分: a deterministic multi-API (`GLES 2.0`,
 //! `GLES 3.0`, `Vulkan 1.0`) GPU benchmark and instruction-coverage suite
-//! (`Basic` 6 tests + `Full` 12 groups / 39 tests) for Gizlet OS handhelds,
+//! (`Basic` 6 tests + `Full` 13 groups / 46 tests) for Gizlet OS handhelds,
 //! Linux, macOS, Windows and the web.
 //!
 //! ```text
 //! gpu-bench                                          interactive UI (L1/R1 API switch)
 //! gpu-bench --probe-apis [--json] [--allow-software] probe GLES 2.0 / GLES 3.0 / Vulkan 1.0+
-//! gpu-bench --list-tests [--api API] [--suite S]     list Basic (6) / Full (33) tests
+//! gpu-bench --list-tests [--api API] [--suite S]     list Basic (6) / Full (46) tests
 //! gpu-bench --run-all [--api gles2|gles3|vulkan|all] [--suite basic|full]
 //!                     [--seconds S] [--timeout T] [--no-native]
 //!                     [--json PATH | --json-dir DIR] [--allow-software]
@@ -25,6 +25,7 @@ mod compact_tex_mip;
 mod cpu_ref;
 mod cpu_ref_atlas;
 mod cpu_ref_g12;
+mod cpu_ref_g13;
 mod device;
 mod gl;
 mod input;
@@ -73,7 +74,7 @@ usage:
   gpu-bench --compare A.json B.json | --list | --version
 
 apis:   gles2 (GLES 2.0), gles3 (GLES 3.0), vulkan (Vulkan 1.0 / SPIR-V 1.0), all
-suites: basic (6 tests), full (12 groups / 39 tests)
+suites: basic (6 tests), full (13 groups / 46 tests)
 exit:   0 all applicable PASS, 1 fatal I/O error, 2 bad args / API unavailable,
         3 pixel or chain check FAIL, 4 worker CRASH or TIMEOUT";
 
@@ -1008,6 +1009,8 @@ impl Main {
         let app = &mut self.app;
         let api = app.api;
         let allow_sw = app.allow_software;
+        // What is selected: a menu entry, or a test of the result.
+        let focus = std::env::var("GPU_BENCH_FOCUS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
         match cap.scene.as_str() {
             "pick" => {
                 app.pick = 2;
@@ -1015,15 +1018,17 @@ impl Main {
             }
             "run" => app.start(Plan::basic(api, 2.0, false, allow_sw)),
             "stress" => app.start(Plan::stress(api, 40.0, allow_sw)),
-            "result" => {
+            "result" | "details" => {
                 if let Some(s) = app.results.first() {
                     app.shown = Some(s.result.clone());
                 }
+                app.res_idx = focus;
+                app.res_expand = cap.scene == "details";
                 app.go(Screen::Result);
             }
             "compare" => app.open_compare(None),
             "cover" | "icon" => cap.scenery = work::create(TestId::Scene).ok(),
-            _ => app.menu = std::env::var("GPU_BENCH_FOCUS").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
+            _ => app.menu = focus,
         }
         app.since = -10.0;
     }
@@ -1166,7 +1171,7 @@ fn summary(r: &result::BenchResult) -> String {
             TestStatus::Pass => {
                 let _ = writeln!(
                     out,
-                    "  {:<22} {:>10} {:<10} score {:>7.0}  PASS ({})",
+                    "  {:<22} {:>10} {:<11} score {:>7.0}  PASS ({})",
                     bt.key(),
                     score::format_value(t.value),
                     bt.unit(),
@@ -1175,11 +1180,17 @@ fn summary(r: &result::BenchResult) -> String {
                 );
             }
             TestStatus::Unsupported => {
-                let _ = writeln!(out, "  {:<22} {:>10} {:<10} {:>13}  N/A", bt.key(), "—", "", "");
+                let _ = writeln!(out, "  {:<22} {:>10} {:<11} {:>13}  N/A", bt.key(), "—", "", "");
             }
             other => {
                 let diag = t.short_diagnostic().unwrap_or_default();
                 let _ = writeln!(out, "  {:<22} {:<10}  {}", bt.key(), other.as_str(), diag);
+            }
+        }
+        if let Some(c) = &t.commands {
+            let _ = writeln!(out, "  {:<22} {} of {}", "  working commands", c.ratio_str(), c.version);
+            for p in c.problems() {
+                let _ = writeln!(out, "    {:<32} {}", p.name, p.why);
             }
         }
         if let Some(n) = &t.native {
@@ -1327,7 +1338,7 @@ mod art {
         let tw = p.text(title, x + 34.0, h * 0.6, 96.0, Weight::Display, rgb(0xe6edf6));
         p.text(sub, x + 52.0 + tw, h * 0.6 + 52.0, 34.0, Weight::Bold, lime);
         p.text(
-            "GLES 2.0 · GLES 3.0 · Vulkan 1.0 · Basic 6 + Full 21",
+            &format!("GLES 2.0 · GLES 3.0 · Vulkan 1.0 · Basic 6 + Full {}", crate::score::FullTestId::ALL.len()),
             x + 36.0,
             h * 0.6 + 122.0,
             26.0,

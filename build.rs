@@ -90,7 +90,7 @@ fn generate_vulkan_spv(out_file: &Path) {
                 glsl_workgroup_barriers(&mut entry.function.body);
             }
         }
-        if src.contains("// @subpass_input") || src.contains("// @compact") {
+        if ["// @subpass_input", "// @texel_buffer", "// @compact"].iter().any(|m| src.contains(m)) {
             naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
         }
         let mut validator =
@@ -108,6 +108,10 @@ fn generate_vulkan_spv(out_file: &Path) {
         if src.contains("// @combined_samplers") {
             words = patch_spv_combined_samplers(&words)
                 .unwrap_or_else(|e| panic!("combined_samplers SPIR-V patch failed in {}: {e}", path.display()));
+        }
+        if src.contains("// @texel_buffer") {
+            words = patch_spv_texel_buffer(&words)
+                .unwrap_or_else(|e| panic!("texel_buffer SPIR-V patch failed in {}: {e}", path.display()));
         }
 
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap();
@@ -268,6 +272,60 @@ fn patch_spv_subpass_input(words: &[u32], target_binding: u32, input_att_idx: u3
 
     if !inserted_cap || !patched_img_type || !inserted_att_idx {
         return Err(format!("incomplete patch: cap={inserted_cap} img={patched_img_type} att_idx={inserted_att_idx}"));
+    }
+    Ok(out)
+}
+
+/// Turns the only `texture1D` of a shader into a uniform texel buffer
+/// (`textureBuffer`), which Naga does not know. `texelFetch` may be all that
+/// reads it, and loses its level of detail.
+fn patch_spv_texel_buffer(words: &[u32]) -> Result<Vec<u32>, String> {
+    const OP_CAPABILITY: u32 = 17;
+    const OP_TYPE_IMAGE: u32 = 25;
+    const OP_IMAGE_FETCH: u32 = 95;
+    const CAP_SAMPLED_1D: u32 = 43;
+    const CAP_SAMPLED_BUFFER: u32 = 46;
+    const DIM_1D: u32 = 0;
+    const DIM_BUFFER: u32 = 5;
+    const LOD: u32 = 2;
+
+    let mut out = words.get(..5).ok_or("invalid SPIR-V header")?.to_vec();
+    let (mut caps, mut types, mut fetches) = (0, 0, 0);
+    let mut rest = &words[5..];
+    while !rest.is_empty() {
+        let (op, len) = (rest[0] & 0xFFFF, (rest[0] >> 16) as usize);
+        if len == 0 || len > rest.len() {
+            return Err("truncated SPIR-V instruction".into());
+        }
+        let (inst, after) = rest.split_at(len);
+        rest = after;
+        match op {
+            OP_CAPABILITY if inst[1] == CAP_SAMPLED_1D => {
+                out.extend([inst[0], CAP_SAMPLED_BUFFER]);
+                caps += 1;
+            }
+            OP_TYPE_IMAGE if inst[3] == DIM_1D => {
+                // Depth, arrayed, multisampled, sampled.
+                if inst[4..8] != [0, 0, 0, 1] {
+                    return Err(format!("unexpected OpTypeImage operands: {inst:?}"));
+                }
+                out.extend_from_slice(&inst[..3]);
+                out.push(DIM_BUFFER);
+                out.extend_from_slice(&inst[4..]);
+                types += 1;
+            }
+            OP_TYPE_IMAGE => return Err("more images than the texel buffer".into()),
+            OP_IMAGE_FETCH if len == 7 && inst[5] == LOD => {
+                out.push((5 << 16) | OP_IMAGE_FETCH);
+                out.extend_from_slice(&inst[1..5]);
+                fetches += 1;
+            }
+            87..=107 => return Err(format!("unexpected image instruction {op}")),
+            _ => out.extend_from_slice(inst),
+        }
+    }
+    if (caps, types) != (1, 1) || fetches == 0 {
+        return Err(format!("incomplete patch: {caps} capabilities, {types} types, {fetches} fetches"));
     }
     Ok(out)
 }

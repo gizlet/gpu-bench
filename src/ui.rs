@@ -6,7 +6,7 @@ use crate::api::{GraphicsApi, Suite, TestMode, TestStatus};
 use crate::app::{App, Screen, MENU};
 use crate::bench::{Runner, Stage};
 use crate::input::{Button, Controls};
-use crate::result::{short_renderer, short_time, BenchResult, TestResult};
+use crate::result::{short_renderer, short_time, BenchResult, CommandCoverage, TestResult};
 use crate::score::{self, BenchTest, FullGroup, FullTestId, TestId};
 use crate::store;
 use crate::text::Lang;
@@ -128,7 +128,8 @@ fn header(p: &mut Painter, app: &App, title: &str) {
     let x = M + 20.0;
     let tw = p.text(title, x, 20.0, 34.0, Weight::Display, TEXT);
     if title != app.lang.pick("显卡跑分", "GPU Bench") || app.lang == Lang::Zh {
-        p.text("v0.2", x + tw + 12.0, 36.0, 15.0, Weight::Bold, FAINT);
+        let minor = crate::VERSION.rfind('.').unwrap_or(crate::VERSION.len());
+        p.text(&format!("v{}", &crate::VERSION[..minor]), x + tw + 12.0, 36.0, 15.0, Weight::Bold, FAINT);
     }
 
     match app.screen {
@@ -1051,6 +1052,15 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         let cov_detail = p.fit(&cov_detail, lw - 44.0, 14.0, Weight::Bold);
         p.text(&cov_detail, M + 22.0, y, 14.0, Weight::Bold, MUTED);
         y += 26.0;
+        if let Some(c) = res.commands() {
+            let line = tr(
+                lang,
+                format!("API 命令：{} 个可用", c.ratio_str()),
+                format!("API commands: {} work", c.ratio_str()),
+            );
+            p.text(&line, M + 22.0, y - 4.0, 15.0, Weight::Bold, if c.complete() { LIME } else { CORAL });
+            y += 22.0;
+        }
     } else {
         let composite = res.composite_now();
         p.text(lang.pick("综合分", "Composite"), M + 22.0, y, 17.0, Weight::Regular, MUTED);
@@ -1251,7 +1261,10 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
 
             let sub = match t {
                 Some(tr) if tr.status == TestStatus::Pass => {
-                    let suffix = if tr.has_route() { format!(" · {}", tr.route_label()) } else { String::new() };
+                    let mut suffix = if tr.has_route() { format!(" · {}", tr.route_label()) } else { String::new() };
+                    if let Some(c) = &tr.commands {
+                        suffix += &format!(" · {} {}", c.ratio_str(), lang.pick("个命令", "commands"));
+                    }
                     format!("{:.0} · {}{}", score::score_full(id, tr.value), test_value_text(bt, tr.value), suffix)
                 }
                 Some(tr) => tr.short_diagnostic().unwrap_or_else(|| tr.status.as_str().into()),
@@ -1311,9 +1324,13 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                 );
                 p.text(&hdr, mx + 24.0, dy, 16.0, Weight::Bold, AMBER);
                 dy += 26.0;
-                for l in p.wrap(&d.message, mw - 48.0, 15.0, Weight::Regular).iter().take(3) {
-                    p.text(l, mx + 24.0, dy, 15.0, Weight::Regular, TEXT);
-                    dy += 22.0;
+                if let Some(c) = &fr.commands {
+                    dy = command_list(p, lang, c, mx + 24.0, dy, mw - 48.0, my + mh - 42.0);
+                } else {
+                    for l in p.wrap(&d.message, mw - 48.0, 15.0, Weight::Regular).iter().take(3) {
+                        p.text(l, mx + 24.0, dy, 15.0, Weight::Regular, TEXT);
+                        dy += 22.0;
+                    }
                 }
                 if !d.stderr_tail.is_empty() {
                     dy += 8.0;
@@ -1343,6 +1360,9 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                     p.text(&l, mx + 24.0, dy, 16.0, Weight::Regular, TEXT);
                     dy += 24.0;
                 }
+                if let Some(c) = &fr.commands {
+                    command_list(p, lang, c, mx + 24.0, dy + 6.0, mw - 48.0, my + mh - 42.0);
+                }
             }
             p.text(
                 lang.pick("按 X 或 B 关闭", "Press X or B to close"),
@@ -1356,6 +1376,37 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     }
 
     hints
+}
+
+/// How many commands work, and what is wrong with the others, in two columns
+/// that end above `bottom`. Returns where the list ends.
+fn command_list(p: &mut Painter, lang: Lang, c: &CommandCoverage, x: f32, y: f32, w: f32, bottom: f32) -> f32 {
+    let head = tr(
+        lang,
+        format!("{}：{} 个命令可用", c.version, c.ratio_str()),
+        format!("{}: {} commands work", c.version, c.ratio_str()),
+    );
+    p.text(&head, x, y, 16.0, Weight::Bold, if c.complete() { LIME } else { CORAL });
+    let (top, line, column) = (y + 28.0, 19.0, w / 2.0);
+    let rows = (((bottom - top) / line) as usize).max(1);
+    let problems: Vec<_> = c.problems().collect();
+    // The last place says how many there are besides.
+    let fits = if problems.len() <= rows * 2 { problems.len() } else { rows * 2 - 1 };
+    let place = |i: usize| (x + (i / rows) as f32 * column, top + (i % rows) as f32 * line);
+    for (i, problem) in problems.iter().take(fits).enumerate() {
+        let (cx, cy) = place(i);
+        let name = p.fit(&problem.name, column * 0.62, 13.0, Weight::Bold);
+        let nw = p.text(&name, cx, cy, 13.0, Weight::Bold, TEXT);
+        let why = p.fit(&problem.why, (column - nw - 20.0).max(40.0), 13.0, Weight::Regular);
+        p.text(&why, cx + nw + 8.0, cy, 13.0, Weight::Regular, MUTED);
+    }
+    if fits < problems.len() {
+        let (cx, cy) = place(fits);
+        let n = problems.len() - fits;
+        let more = tr(lang, format!("还有 {n} 个，见成绩文件"), format!("{n} more in the result file"));
+        p.text(&more, cx, cy, 13.0, Weight::Bold, AMBER);
+    }
+    top + fits.min(rows) as f32 * line
 }
 
 fn saved_line(app: &App, p: &mut Painter, x: f32, y: f32, w: f32) {
@@ -1628,8 +1679,10 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             draw_row(p, i + 1, test_name(lang, bt), va, vb, show(ta), show(tb), a.test_delta(b, bt));
         }
     } else {
-        // Full summary: Coverage + Official/Partial + Group rollups
-        let rows = FullGroup::ALL.len() + 2;
+        // Full summary: Coverage + Official/Partial + commands + Group rollups
+        let commands = [a.commands(), b.commands()];
+        let first_group = if commands == [None, None] { 2 } else { 3 };
+        let rows = FullGroup::ALL.len() + first_group;
         let rh = (rows_bottom - rows_top) / rows as f32;
         let draw_line = |p: &mut Painter, i: usize, label: &str, sa: &str, sb: &str, delta: &str, dc: Color| {
             let y = rows_top + i as f32 * rh;
@@ -1687,6 +1740,17 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                 FAINT
             },
         );
+        if first_group == 3 {
+            let [sa, sb] = commands.map(|c| c.map_or("—".into(), CommandCoverage::ratio_str));
+            let (delta, dc) = match commands {
+                [Some(x), Some(y)] if x.version == y.version => match i64::from(x.working) - i64::from(y.working) {
+                    0 => ("±0".into(), MUTED),
+                    d => (format!("{d:+}"), if d > 0 { LIME } else { CORAL }),
+                },
+                _ => ("—".to_string(), FAINT),
+            };
+            draw_line(p, 2, lang.pick("可用的 API 命令", "Working API commands"), &sa, &sb, &delta, dc);
+        }
         for (gi, g) in FullGroup::ALL.into_iter().enumerate() {
             let group_tests: Vec<FullTestId> = FullTestId::ALL.into_iter().filter(|t| t.spec().group == g).collect();
             let stats = |r: &BenchResult| {
@@ -1723,7 +1787,7 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                 _ => ("—".into(), FAINT),
             };
             let label = format!("{} {}", g.spec().code, lang.pick(g.spec().zh, g.spec().en));
-            draw_line(p, gi + 2, &label, &sa, &sb, &delta, dc);
+            draw_line(p, gi + first_group, &label, &sa, &sb, &delta, dc);
         }
     }
 
