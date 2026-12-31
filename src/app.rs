@@ -4,6 +4,7 @@ use crate::api::{ApiAvailability, ApiInfo, GraphicsApi, Suite};
 use crate::bench::{Plan, Runner};
 use crate::device::Thermo;
 use crate::input::{Button, Controls};
+use crate::rank::{rank, same_setup, Ranking};
 use crate::result::{BenchResult, DeviceInfo};
 use crate::score::{BenchTest, FullTestId, TestId};
 use crate::store::{self, Saved};
@@ -15,10 +16,11 @@ pub enum Screen {
     Pick,
     Run,
     Result,
+    Rank,
     Compare,
 }
 
-/// Home menu entries: Basic, Full, Single test, Thermal stress, Results & Compare.
+/// Home menu entries: Basic, Full, Single test, Thermal stress, Ranking & Compare.
 pub const MENU: usize = 5;
 
 pub struct App {
@@ -38,8 +40,15 @@ pub struct App {
     /// The result on the result screen.
     pub shown: Option<BenchResult>,
     pub saved_to: Option<Result<String, String>>,
-    /// Non-stress runs this device can see, newest first.
+    /// Non-stress runs this device can see, newest first, then the reference results.
     pub results: Vec<Saved>,
+    /// Places of the runs of `rank_suite` on `api`.
+    pub ranking: Ranking,
+    pub rank_suite: Suite,
+    /// The selected place.
+    pub rank_at: usize,
+    /// The run that the others are compared with (an index into `results`).
+    pub rank_base: usize,
     /// Optional API filter on Compare (`None` = All APIs).
     pub cmp_filter: Option<GraphicsApi>,
     /// Compare slots A and B (indices into `filtered_results()`).
@@ -47,6 +56,8 @@ pub struct App {
     pub slot: usize,
     pub cmp_detail: bool,
     pub cmp_scroll: usize,
+    /// The screen that Compare goes back to.
+    pub cmp_from: Screen,
     pub device: DeviceInfo,
     pub thermo: Thermo,
     /// Timed seconds per Basic test.
@@ -84,11 +95,16 @@ impl App {
             shown: None,
             saved_to: None,
             results: Vec::new(),
+            ranking: Ranking::default(),
+            rank_suite: Suite::Basic,
+            rank_at: 0,
+            rank_base: 0,
             cmp_filter: None,
             cmp: [0, 1],
             slot: 0,
             cmp_detail: false,
             cmp_scroll: 0,
+            cmp_from: Screen::Home,
             device,
             thermo,
             seconds: 5.0,
@@ -109,7 +125,13 @@ impl App {
 
     pub fn reload(&mut self) {
         self.results = store::list().into_iter().filter(|s| s.result.stress.is_none()).collect();
+        self.results.extend(store::references());
         self.clamp_compare();
+    }
+
+    /// The runs that are not reference results, newest first.
+    pub fn own_results(&self) -> impl Iterator<Item = &BenchResult> {
+        self.results.iter().filter(|s| !s.reference).map(|s| &s.result)
     }
 
     fn clamp_compare(&mut self) {
@@ -147,16 +169,14 @@ impl App {
 
     /// Latest Basic result for `api` (with composite or any basic run).
     pub fn latest_basic(&self, api: GraphicsApi) -> Option<&BenchResult> {
-        self.results
-            .iter()
-            .map(|s| &s.result)
+        self.own_results()
             .find(|r| r.api == api && r.suite == Suite::Basic && r.composite_now().is_some())
-            .or_else(|| self.results.iter().map(|s| &s.result).find(|r| r.api == api && r.suite == Suite::Basic))
+            .or_else(|| self.own_results().find(|r| r.api == api && r.suite == Suite::Basic))
     }
 
     /// Latest Full result for `api`.
     pub fn latest_full(&self, api: GraphicsApi) -> Option<&BenchResult> {
-        self.results.iter().map(|s| &s.result).find(|r| r.api == api && r.suite == Suite::Full)
+        self.own_results().find(|r| r.api == api && r.suite == Suite::Full)
     }
 
     pub fn pick_tests(&self) -> Vec<BenchTest> {
@@ -182,8 +202,12 @@ impl App {
         Plan::full(self.api, self.full_seconds, self.allow_software)
     }
 
+    fn is_filtered_in(&self, s: &Saved) -> bool {
+        self.cmp_filter.is_none_or(|api| s.result.api == api)
+    }
+
     pub fn filtered_results(&self) -> Vec<&Saved> {
-        self.results.iter().filter(|s| self.cmp_filter.is_none_or(|api| s.result.api == api)).collect()
+        self.results.iter().filter(|s| self.is_filtered_in(s)).collect()
     }
 
     fn cycle_cmp_filter(&mut self, forward: bool) {
@@ -226,7 +250,7 @@ impl App {
                             self.go(Screen::Pick);
                         }
                         3 if avail => self.start(Plan::stress(self.api, self.stress_seconds, self.allow_software)),
-                        4 => self.open_compare(None),
+                        4 => self.open_rank(None),
                         _ => {}
                     }
                 } else if c.pressed(Button::B) && self.can_quit {
@@ -288,14 +312,46 @@ impl App {
                     self.res_expand = !self.res_expand;
                 }
                 if c.pressed(Button::A) {
-                    let shown = self.shown.clone();
-                    self.open_compare(shown.as_ref());
+                    if let Some(shown) = self.shown.clone().filter(|r| r.stress.is_none()) {
+                        self.open_rank(Some(&shown));
+                    }
                 } else if c.pressed(Button::B) {
                     if self.res_expand {
                         self.res_expand = false;
                     } else {
                         self.go(Screen::Home);
                     }
+                }
+            }
+            Screen::Rank => {
+                if c.pressed(Button::L1) || c.pressed(Button::R1) {
+                    self.api = if c.pressed(Button::L1) { self.api.prev() } else { self.api.next() };
+                    self.rank_from(None);
+                }
+                if c.pressed(Button::X) {
+                    self.rank_by(match self.rank_suite {
+                        Suite::Basic => Suite::Full,
+                        Suite::Full => Suite::Basic,
+                    });
+                }
+                let n = self.ranking.places.len();
+                if n > 0 && c.nav(Button::Up) {
+                    self.rank_at = (self.rank_at + n - 1) % n;
+                }
+                if n > 0 && c.nav(Button::Down) {
+                    self.rank_at = (self.rank_at + 1) % n;
+                }
+                if c.pressed(Button::Y) {
+                    if let Some(place) = self.ranking.places.get(self.rank_at) {
+                        self.rank_base = place.at;
+                    }
+                }
+                if c.pressed(Button::A) {
+                    if let Some((a, b)) = self.rank_pair() {
+                        self.open_compare(a, b, Screen::Rank);
+                    }
+                } else if c.pressed(Button::B) {
+                    self.go(if self.shown.is_some() { Screen::Result } else { Screen::Home });
                 }
             }
             Screen::Compare => {
@@ -346,32 +402,87 @@ impl App {
                     if self.cmp_detail {
                         self.cmp_detail = false;
                     } else {
-                        self.go(if self.shown.is_some() { Screen::Result } else { Screen::Home });
+                        self.go(self.cmp_from);
                     }
                 }
             }
         }
     }
 
-    /// Opens the compare screen with `first` in slot A and the newest other result in slot B.
-    pub fn open_compare(&mut self, first: Option<&BenchResult>) {
-        self.cmp_filter = None;
+    /// Opens the ranking at `run`, or at the newest one from the home menu. A
+    /// single test has no place in it, so that goes straight to Compare.
+    pub fn open_rank(&mut self, run: Option<&BenchResult>) {
+        self.reload();
+        let Some(run) = run else {
+            self.shown = None;
+            let newest = self.own_results().find(|r| r.api == self.api && r.is_whole_suite()).map(|r| r.suite);
+            self.rank_suite = newest.unwrap_or(self.rank_suite);
+            self.rank_from(None);
+            return self.go(Screen::Rank);
+        };
+        self.api = run.api;
+        self.rank_suite = run.suite;
+        let at = self.results.iter().position(|s| s.result.same_run(run)).unwrap_or_else(|| {
+            // It could not be saved, but it can still be ranked.
+            self.results.insert(0, Saved { source: String::new(), reference: false, result: run.clone() });
+            0
+        });
+        if run.is_whole_suite() {
+            self.rank_from(Some(at));
+            return self.go(Screen::Rank);
+        }
+        let same = |s: &Saved| s.result.api == run.api && run.tests.keys().any(|k| s.result.tests.contains_key(k));
+        let others = || (0..self.results.len()).filter(|&i| i != at);
+        let other = others().find(|&i| same(&self.results[i])).or_else(|| others().next());
+        self.open_compare(at, other.unwrap_or(at), Screen::Result);
+    }
+
+    pub fn rank_by(&mut self, suite: Suite) {
+        self.rank_suite = suite;
+        self.rank_from(None);
+    }
+
+    /// Ranks the results anew. What the others are compared with is `run`, in a
+    /// place of its own, or else the place of this device's newest run.
+    fn rank_from(&mut self, run: Option<usize>) {
+        let here =
+            |s: &Saved| s.result.device.model == self.device.model && s.result.device.platform == self.device.platform;
+        let listed = |s: &Saved| {
+            !s.reference && s.result.api == self.api && s.result.suite == self.rank_suite && s.result.is_whole_suite()
+        };
+        let newest =
+            self.results.iter().find(|s| listed(s) && here(s)).or_else(|| self.results.iter().find(|s| listed(s)));
+        let ranking = rank(&self.results, self.api, self.rank_suite, run.as_slice());
+        let place = run.and_then(|at| ranking.find(at)).or_else(|| {
+            let newest = newest?;
+            ranking.places.iter().position(|p| same_setup(&self.results[p.at], newest))
+        });
+        self.rank_at = place.unwrap_or(0);
+        self.ranking = ranking;
+        self.rank_base = self.ranking.places.get(self.rank_at).map_or(0, |p| p.at);
+    }
+
+    /// The selected run and the one to compare it with, or the best other run
+    /// if that is the selected one.
+    pub fn rank_pair(&self) -> Option<(usize, usize)> {
+        let at = self.ranking.places.get(self.rank_at)?.at;
+        if at != self.rank_base {
+            return Some((at, self.rank_base));
+        }
+        self.ranking.places.iter().find(|p| p.at != at).map(|p| (at, p.at))
+    }
+
+    /// Opens the compare screen with two of `results` in the slots A and B.
+    pub fn open_compare(&mut self, a: usize, b: usize, from: Screen) {
+        let api = |i: usize| self.results.get(i).map(|s| s.result.api);
+        self.cmp_filter = if api(a) == api(b) { api(a) } else { None };
         self.cmp_detail = false;
         self.cmp_scroll = 0;
-        self.reload();
-        let list = self.filtered_results();
-        let a = first
-            .and_then(|r| {
-                list.iter()
-                    .position(|s| s.result.ran_at == r.ran_at && s.result.api == r.api && s.result.suite == r.suite)
-            })
-            .unwrap_or(0);
-        let b = (0..list.len()).find(|&i| i != a).unwrap_or(a);
-        self.cmp = [a, b];
+        // The slots count within the filter.
+        let place = |i: usize| self.results[..i].iter().filter(|s| self.is_filtered_in(s)).count();
+        self.cmp = [place(a), place(b)];
         self.slot = 0;
-        if first.is_none() {
-            self.shown = None;
-        }
+        self.cmp_from = from;
         self.go(Screen::Compare);
     }
 
@@ -397,5 +508,120 @@ impl App {
         let a = &list.get(self.cmp[0])?.result;
         let b = &list.get(self.cmp[1])?.result;
         (self.cmp[0] != self.cmp[1]).then_some((a, b))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::TestStatus;
+    use crate::result::samples::{sample_basic, sample_full};
+    use gizlet_device_input::{Frame, InputConfig, Raw};
+
+    fn press(app: &mut App, c: &mut Controls, key: &str) {
+        let config = InputConfig::default();
+        for keys in [&[key][..], &[]] {
+            let mut raw = Raw::default();
+            keys.iter().for_each(|k| raw.set_key(k));
+            c.update(&Frame { mapped: config.resolve(&raw), ..Frame::default() }, 1.0 / 60.0);
+            app.update(c, app.now + 1.0 / 60.0);
+        }
+    }
+
+    fn app_with(results: Vec<BenchResult>) -> App {
+        let apis = GraphicsApi::ALL.map(|api| ApiAvailability::unavailable(api, "", ""));
+        let mut app = App::new(results[0].device.clone(), apis, Thermo::default(), 0.0, false);
+        app.results =
+            results.into_iter().map(|result| Saved { source: String::new(), reference: false, result }).collect();
+        app
+    }
+
+    #[test]
+    fn the_buttons_of_the_ranking_choose_what_is_compared() {
+        const MESA: &str = "OpenGL ES 3.1 Mesa 26.3.2";
+        let mut g31 = sample_full(1.3, GraphicsApi::Gles3, "OpenGL ES 3.1 Gizlet G31");
+        g31.tests.get_mut("query_fence").unwrap().status = TestStatus::Fail;
+        let mut app = app_with(vec![
+            g31,
+            sample_full(1.0, GraphicsApi::Vulkan, "Vulkan 1.0.354 (drv 0x6802008)"),
+            sample_full(1.0, GraphicsApi::Gles3, MESA),
+            sample_basic(1.0, GraphicsApi::Gles3),
+        ]);
+        let mut c = Controls::with_config(InputConfig::default(), false);
+        app.api = GraphicsApi::Gles3;
+        app.rank_by(Suite::Full);
+        app.go(Screen::Rank);
+        // The newest run is the baseline, and incomplete runs come last.
+        assert_eq!(app.ranking.places.iter().map(|p| p.at).collect::<Vec<_>>(), [2, 0]);
+        assert_eq!((app.rank_at, app.rank_base, app.rank_pair()), (1, 0, Some((0, 2))));
+        let compared = |app: &App| {
+            assert_eq!(app.screen, Screen::Compare);
+            let (a, b) = app.pair().unwrap();
+            (a.driver_name(), b.driver_name())
+        };
+        press(&mut app, &mut c, "Enter");
+        assert_eq!(compared(&app), ("G31".into(), "Mesa 26.3.2".into()));
+        press(&mut app, &mut c, "KeyJ");
+        assert_eq!(app.screen, Screen::Rank);
+
+        press(&mut app, &mut c, "ArrowUp");
+        press(&mut app, &mut c, "Enter");
+        assert_eq!(compared(&app), ("Mesa 26.3.2".into(), "G31".into()));
+        press(&mut app, &mut c, "KeyJ");
+        press(&mut app, &mut c, "KeyU");
+        assert_eq!((app.rank_at, app.rank_base), (0, 2));
+        press(&mut app, &mut c, "ArrowDown");
+        assert_eq!(app.rank_pair(), Some((0, 2)));
+
+        // Nothing to compare a single place with.
+        press(&mut app, &mut c, "KeyI");
+        assert_eq!((app.rank_suite, app.ranking.places.len(), app.rank_base), (Suite::Basic, 1, 3));
+        press(&mut app, &mut c, "Enter");
+        assert_eq!(app.screen, Screen::Rank);
+        press(&mut app, &mut c, "KeyI");
+        press(&mut app, &mut c, "KeyE");
+        assert_eq!((app.api, app.rank_base), (GraphicsApi::Vulkan, 1));
+        press(&mut app, &mut c, "KeyE");
+        assert!(app.ranking.places.is_empty() && app.rank_pair().is_none());
+        press(&mut app, &mut c, "ArrowDown");
+        press(&mut app, &mut c, "KeyU");
+        press(&mut app, &mut c, "KeyJ");
+        assert_eq!(app.screen, Screen::Home);
+    }
+
+    #[test]
+    fn a_run_has_a_place_of_its_own_only_right_after_it() {
+        let run = |speed: f64, second: u32| {
+            let mut r = sample_full(speed, GraphicsApi::Gles3, "OpenGL ES 3.1 Mesa 26.3.2");
+            r.ran_at = format!("2026-12-31T00:00:{second:02}Z");
+            r
+        };
+        let mut app = app_with(vec![run(0.9, 2), run(1.0, 1)]);
+        app.api = GraphicsApi::Gles3;
+        app.rank_by(Suite::Full);
+        assert_eq!(app.ranking.places.iter().map(|p| (p.at, p.runs)).collect::<Vec<_>>(), [(1, 2)]);
+        assert_eq!((app.rank_at, app.rank_base), (0, 1));
+        app.rank_from(Some(0));
+        assert_eq!(app.ranking.places.iter().map(|p| p.at).collect::<Vec<_>>(), [1, 0]);
+        assert_eq!((app.rank_at, app.rank_base, app.rank_pair()), (1, 0, Some((0, 1))));
+    }
+
+    #[test]
+    fn a_run_that_could_not_be_saved_is_ranked_too() {
+        let mut run = sample_full(1.0, GraphicsApi::Gles2, "OpenGL ES 3.1 Mesa 26.3.2");
+        run.ran_at = "2099-01-01T00:00:00Z".into();
+        let mut app = app_with(vec![run.clone()]);
+        app.shown = Some(run.clone());
+        app.open_rank(Some(&run));
+        assert_eq!((app.screen, app.api, app.rank_suite), (Screen::Rank, GraphicsApi::Gles2, Suite::Full));
+        assert!(app.results[app.rank_base].result.same_run(&run));
+        assert!(app.ranking.find(app.rank_base).is_some());
+
+        // A single test goes to Compare, next to a run that has the test.
+        run.tests.retain(|key, _| key == "fbo_keep_load");
+        app.open_rank(Some(&run));
+        assert_eq!((app.screen, app.cmp_from), (Screen::Compare, Screen::Result));
+        let (a, b) = app.pair().unwrap();
+        assert!(a.same_run(&run) && b.tests.contains_key("fbo_keep_load") && b.api == GraphicsApi::Gles2);
     }
 }

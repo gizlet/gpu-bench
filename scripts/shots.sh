@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # scripts/shots.sh [SAVE_DIR]: captures the Store screenshots (1024x768), cover
 # (1920x1080) and icon (1024x1024) from the running app in hidden windows.
-# The result, home and compare screens show the results in SAVE_DIR (default
-# ./save); store/README.md says which devices made the committed ones.
+# The result, home, ranking and compare screens show the results in SAVE_DIR
+# (default ./save); store/README.md says which device made the committed ones.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 save=${1:-$PWD/save}
@@ -18,6 +18,7 @@ shot() { # file scene width height [env...]
   echo "store/$file"
 }
 shot result.png result 1024 768
+shot ranking.png rank 1024 768
 shot run.png run 1024 768 GPU_BENCH_AT=5
 shot compare.png compare 1024 768
 shot home.png home 1024 768

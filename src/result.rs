@@ -67,6 +67,12 @@ impl DeviceInfo {
     }
 }
 
+/// The leading version number of `s`: `26.3.2` from `26.3.2-devel (git-1f2e3d)`.
+fn version_number(s: &str) -> Option<&str> {
+    let end = s.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(s.len());
+    Some(s[..end].trim_end_matches('.')).filter(|v| v.contains('.'))
+}
+
 /// `Mali-G31 (Panfrost)` from `Mali-G31 (Panfrost)`, `Apple M2` from
 /// `ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)`.
 pub fn short_renderer(renderer: &str) -> String {
@@ -605,6 +611,80 @@ impl BenchResult {
         }
     }
 
+    /// The GPU without the driver that many drivers add to its name:
+    /// `Mali-G31 MC1` from `Mali-G31 MC1 (Panfrost)`.
+    pub fn gpu_name(&self) -> String {
+        let name = short_renderer(self.driver_renderer());
+        let name = name.split(" (").next().unwrap_or(&name);
+        let name = name.strip_prefix("Mesa ").unwrap_or(name);
+        name.split("/PCIe").next().unwrap_or(name).trim().to_string()
+    }
+
+    /// The driver in a few words: `Mesa 26.3.2`, `G31`, `NVIDIA 551.23`.
+    pub fn driver_name(&self) -> String {
+        match self.driver() {
+            (name, Some(version)) => format!("{name} {version}"),
+            (name, None) => name,
+        }
+    }
+
+    /// The name of the driver and its version, if it tells one.
+    pub fn driver(&self) -> (String, Option<String>) {
+        let (renderer, version) = (self.driver_renderer(), self.driver_version());
+        let after = |mark: &str| {
+            version.split_once(mark).and_then(|(_, rest)| version_number(rest.trim_start())).map(str::to_string)
+        };
+        let packed = version
+            .split_once("(drv 0x")
+            .and_then(|(_, rest)| u32::from_str_radix(rest.trim_end_matches(')'), 16).ok())
+            .filter(|v| *v != 0);
+        let standard = |v: u32| format!("{}.{}.{}", v >> 22, (v >> 12) & 0x3ff, v & 0xfff);
+
+        if [renderer, version].iter().any(|s| s.contains("Gizlet G31")) {
+            return ("G31".into(), after("Gizlet G31").or_else(|| packed.map(standard)));
+        }
+        if let Some(v) = after("Mesa") {
+            return ("Mesa".into(), Some(v));
+        }
+        if self.api == GraphicsApi::Vulkan {
+            // Every vendor packs the number of its driver in its own way. Mesa
+            // follows the standard one, and names its drivers in the renderer.
+            let platform = self.device.platform.as_str();
+            let mesa = platform == "gizlet-os"
+                || self.is_software()
+                || ["RADV", "NVK", "Turnip"].iter().any(|s| renderer.contains(s))
+                || (platform == "linux" && self.api_info.driver_vendor == "Intel");
+            return match (self.api_info.driver_vendor.as_str(), packed) {
+                (_, Some(v)) if mesa => ("Mesa".into(), Some(standard(v))),
+                ("NVIDIA", Some(v)) => ("NVIDIA".into(), Some(format!("{}.{:02}", v >> 22, (v >> 14) & 0xff))),
+                ("Intel", Some(v)) if platform == "windows" => {
+                    ("Intel".into(), Some(format!("{}.{}", v >> 14, v & 0x3fff)))
+                }
+                ("Apple", Some(v)) if v < 1 << 22 => {
+                    ("MoltenVK".into(), Some(format!("{}.{}.{}", v / 10_000, v / 100 % 100, v % 100)))
+                }
+                (vendor, v) => (vendor.to_string(), v.map(standard)),
+            };
+        }
+        let makers = [("NVIDIA", "NVIDIA"), ("Metal - ", "Metal"), ("- Build", "Intel"), ("Profile Context", "AMD")];
+        if let Some((name, v)) = makers.iter().find_map(|(mark, name)| Some((name, after(mark)?))) {
+            return (name.to_string(), Some(v));
+        }
+        if version.starts_with("WebGL") {
+            return ("WebGL".into(), None);
+        }
+        (version.chars().take(28).collect(), None)
+    }
+
+    /// Whether `other` is the same run, perhaps read from another file.
+    pub fn same_run(&self, other: &Self) -> bool {
+        self.ran_at == other.ran_at
+            && self.api == other.api
+            && self.suite == other.suite
+            && self.device.model == other.device.model
+            && self.tests.len() == other.tests.len()
+    }
+
     /// Driver-exposed API version (e.g. `"1.0.0"`, `"1.0.354"`, `"1.3.290"` for
     /// Vulkan), falling back to `device.gl_version` when `api_info` was omitted.
     pub fn exposed_api_version(&self) -> Option<String> {
@@ -670,10 +750,36 @@ impl BenchResult {
         self.full_test(FullTestId::ApiCommands)?.commands.as_ref()
     }
 
+    /// Whether this run did `test` the way this version of the benchmark does.
+    pub fn is_current(&self, test: BenchTest) -> bool {
+        (test.since()..=score::BENCH_VERSION).contains(&self.bench_version)
+    }
+
+    /// Whether this run went through a whole suite of a version whose tests
+    /// still count, not only through a single test.
+    pub fn is_whole_suite(&self) -> bool {
+        let mut current = BenchTest::for_suite(self.suite).into_iter().filter(|&t| self.is_current(t)).peekable();
+        self.stress.is_none() && current.peek().is_some() && current.all(|t| self.test_any(t).is_some())
+    }
+
+    /// How many tests of the suite as it is now this run passed, and out of how many.
+    pub fn passed_now(&self) -> (usize, usize) {
+        let tests: Vec<_> =
+            BenchTest::for_suite(self.suite).into_iter().filter(|t| t.mode_for(self.api).is_applicable()).collect();
+        let passed = tests
+            .iter()
+            .filter(|&&t| {
+                self.is_current(t) && self.test_any(t).is_some_and(|r| r.verified && r.status == TestStatus::Pass)
+            })
+            .count();
+        (passed, tests.len())
+    }
+
     /// Basic scores recomputed from raw values.
     pub fn scores(&self) -> Vec<(TestId, f64)> {
         TestId::ALL
             .into_iter()
+            .filter(|&id| self.is_current(BenchTest::Basic(id)))
             .filter_map(|id| {
                 self.test(id).map(|t| {
                     let s = if t.verified && t.status == TestStatus::Pass { score::score(id, t.value) } else { 0.0 };
@@ -687,6 +793,7 @@ impl BenchResult {
     pub fn full_scores(&self) -> Vec<(FullTestId, f64)> {
         FullTestId::ALL
             .into_iter()
+            .filter(|&id| self.is_current(BenchTest::Full(id)))
             .filter_map(|id| {
                 self.full_test(id).map(|t| {
                     let s =
@@ -699,9 +806,6 @@ impl BenchResult {
 
     /// Official composite score for this result's suite, recomputed from raw values.
     pub fn composite_now(&self) -> Option<f64> {
-        if self.bench_version != score::BENCH_VERSION {
-            return None;
-        }
         match self.suite {
             Suite::Basic => score::composite(&self.scores()),
             Suite::Full => score::full_composites(self.api, &self.full_scores()).0,
@@ -710,9 +814,6 @@ impl BenchResult {
 
     /// Partial composite for Full runs when some tests failed/crashed.
     pub fn partial_composite_now(&self) -> Option<f64> {
-        if self.bench_version != score::BENCH_VERSION {
-            return None;
-        }
         match self.suite {
             Suite::Basic => None,
             Suite::Full => score::full_composites(self.api, &self.full_scores()).1,
@@ -811,9 +912,6 @@ impl BenchResult {
     /// Percentages require the same measured work. Status transitions and
     /// raw values remain visible even when performance cannot be compared.
     pub fn comparison_issue(&self, other: &Self, tests: impl IntoIterator<Item = BenchTest>) -> Option<&'static str> {
-        if self.bench_version != other.bench_version {
-            return Some("VER DIFF");
-        }
         if self.suite != other.suite {
             return Some("SET DIFF");
         }
@@ -822,6 +920,11 @@ impl BenchResult {
             match (self.test_any(test).filter(passed), other.test_any(test).filter(passed)) {
                 (None, None) => continue,
                 (Some(a), Some(b)) => {
+                    let same_work =
+                        self.bench_version == other.bench_version || (self.is_current(test) && other.is_current(test));
+                    if !same_work {
+                        return Some("VER DIFF");
+                    }
                     if !a.same_route(b) {
                         return Some("PATH DIFF");
                     }
@@ -851,6 +954,34 @@ impl BenchResult {
             (None, Some(x), Some(y)) => score::percent(x, y),
             _ => "—".into(),
         }
+    }
+
+    /// Compares the two runs over the tests that both passed in the same way,
+    /// so that a failed test neither hides nor distorts the difference.
+    pub fn common(&self, other: &Self) -> Option<Common> {
+        if self.suite != other.suite {
+            return None;
+        }
+        let weights: Vec<(BenchTest, f64)> = match self.suite {
+            Suite::Basic => TestId::ALL.into_iter().map(|id| (BenchTest::Basic(id), id.spec().weight)).collect(),
+            Suite::Full => score::shared_weights(self.api, other.api)
+                .into_iter()
+                .map(|(id, weight)| (BenchTest::Full(id), weight))
+                .collect(),
+        };
+        let of = weights.len();
+        let (mut tests, mut sum, mut a, mut b) = (0, 0.0, 0.0, 0.0);
+        for (test, weight) in weights {
+            let Some((x, y)) = self.test_any(test).zip(other.test_any(test)) else { continue };
+            let passed = [x, y].iter().all(|t| t.status == TestStatus::Pass);
+            if passed && self.comparison_issue(other, [test]).is_none() {
+                tests += 1;
+                sum += weight;
+                a += weight * score::score_test(test, x.value).ln();
+                b += weight * score::score_test(test, y.value).ln();
+            }
+        }
+        (tests > 0).then(|| Common { tests, of, a: (a / sum).exp(), b: (b / sum).exp() })
     }
 
     pub fn test_delta(&self, other: &Self, test: BenchTest) -> String {
@@ -939,6 +1070,23 @@ impl BenchResult {
     }
 }
 
+/// The mean scores of two runs over the tests that both passed in the same way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Common {
+    pub tests: usize,
+    /// How many tests the APIs of both runs have.
+    pub of: usize,
+    pub a: f64,
+    pub b: f64,
+}
+
+impl Common {
+    /// How much faster the first run is: `+17%`, `×12`.
+    pub fn delta(&self) -> String {
+        score::times(self.a, self.b)
+    }
+}
+
 /// The current time as `2026-12-18T09:42:10Z`.
 pub fn utc_now() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -963,6 +1111,58 @@ pub fn utc(secs: u64) -> String {
 /// `2026-12-18 09:42` from `2026-12-18T09:42:10Z`.
 pub fn short_time(ran_at: &str) -> String {
     ran_at.get(..16).map(|s| s.replace('T', " ")).unwrap_or_else(|| ran_at.to_string())
+}
+
+/// `2026-12-18 17:42` on this device's clock, from `2026-12-18T09:42:10Z`.
+pub fn local_time(ran_at: &str) -> String {
+    match seconds(ran_at) {
+        Some(at) => short_time(&utc((at + utc_offset(at)).max(0) as u64)),
+        None => short_time(ran_at),
+    }
+}
+
+/// The seconds since 1970 of `2026-12-18T09:42:10Z`.
+fn seconds(ran_at: &str) -> Option<i64> {
+    let part = |range: std::ops::Range<usize>| ran_at.get(range)?.parse::<i64>().ok();
+    Some(civil_seconds([part(0..4)?, part(5..7)?, part(8..10)?, part(11..13)?, part(14..16)?, part(17..19)?]))
+}
+
+/// The seconds since 1970 of a year, month, day, hour, minute and second.
+fn civil_seconds([y, m, d, hour, minute, second]: [i64; 6]) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    days * 86_400 + hour * 3600 + minute * 60 + second
+}
+
+/// How many seconds this device's clock was ahead of UTC then.
+#[cfg(unix)]
+fn utc_offset(at: i64) -> i64 {
+    unsafe {
+        let at = at as libc::time_t;
+        let mut local: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&at, &mut local).is_null() {
+            0
+        } else {
+            local.tm_gmtoff as i64
+        }
+    }
+}
+
+#[cfg(windows)]
+fn utc_offset(at: i64) -> i64 {
+    unsafe extern "C" {
+        /// Fills in seconds, minutes, hours, day, month - 1, year - 1900 and three more.
+        fn _localtime64_s(local: *mut [i32; 9], at: *const i64) -> i32;
+    }
+    let mut local = [0i32; 9];
+    if unsafe { _localtime64_s(&mut local, &at) } != 0 {
+        return 0;
+    }
+    let [second, minute, hour, day, month, year, ..] = local.map(i64::from);
+    civil_seconds([year + 1900, month + 1, day, hour, minute, second]) - at
 }
 
 /// Format status transition or perf delta between two tests.
@@ -1053,6 +1253,16 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
         let pdiff = a.summary_delta(b, pa, pb);
         let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", "partial_composite", fmt_opt(pa), fmt_opt(pb), pdiff);
     }
+    if let Some(c) = a.common(b).filter(|c| c.tests < c.of) {
+        let label = format!("same {} of {} tests", c.tests, c.of);
+        let _ = writeln!(
+            out,
+            "{label:<22} {:>wa$} {:>wb$} {:>12}",
+            format!("{:.0}", c.a),
+            format!("{:.0}", c.b),
+            c.delta()
+        );
+    }
     let _ = writeln!(out);
 
     let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$} {:>12}", "test", "status A", "status B", "A vs B perf");
@@ -1132,7 +1342,7 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
 
     for caveat in a.caveats(b) {
         let msg = match caveat {
-            "bench" => "different benchmark versions; scores are not comparable".into(),
+            "bench" => "different benchmark versions; only tests that did not change since are compared".into(),
             "suite" => "different test suites (Basic vs Full)".into(),
             "api" => "different graphics APIs; gap includes API & driver pipeline overhead".into(),
             "api_version" => format!(
@@ -1175,11 +1385,12 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
     out
 }
 
+/// Made-up results for the tests of this and other modules.
 #[cfg(test)]
-mod tests {
+pub mod samples {
     use super::*;
 
-    fn sample_basic(value: f64, api: GraphicsApi) -> BenchResult {
+    pub fn sample_basic(value: f64, api: GraphicsApi) -> BenchResult {
         let dev = DeviceInfo {
             platform: "gizlet-os".into(),
             model: "Game Console R36S V30".into(),
@@ -1230,7 +1441,7 @@ mod tests {
         r
     }
 
-    fn sample_full(value: f64, api: GraphicsApi, driver: &str) -> BenchResult {
+    pub fn sample_full(value: f64, api: GraphicsApi, driver: &str) -> BenchResult {
         let dev = DeviceInfo {
             platform: "gizlet-os".into(),
             model: "Game Console R36S V30".into(),
@@ -1273,6 +1484,12 @@ mod tests {
         r.finish();
         r
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::samples::*;
+    use super::*;
 
     #[test]
     fn effective_routes_survive_json_and_prevent_misleading_extension_deltas() {
@@ -1353,6 +1570,15 @@ mod tests {
         assert_eq!(utc(0), "1970-01-01T00:00:00Z");
         assert_eq!(utc(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(utc(1_797_319_122), "2026-12-15T07:18:42Z");
+        for at in [0, 951_782_400, 951_868_799, 1_797_319_122, 4_102_444_800] {
+            assert_eq!(seconds(&utc(at)), Some(at as i64));
+        }
+        assert_eq!(seconds("yesterday"), None);
+        assert_eq!(local_time("yesterday"), "yesterday");
+        // Wherever this runs, the clock differs from UTC by whole quarters of an hour.
+        let at = 1_797_319_122;
+        assert_eq!(utc_offset(at) % 900, 0);
+        assert_eq!(local_time("2026-12-15T07:18:42Z"), short_time(&utc((at + utc_offset(at)) as u64)));
     }
 
     #[test]
@@ -1403,7 +1629,7 @@ mod tests {
         assert_eq!(r.api_info.driver_renderer, "Mali-G31 (Panfrost)");
         assert_eq!(r.coverage.passed, 1);
         assert_eq!(r.test(TestId::Fill).unwrap().status, TestStatus::Pass);
-        assert!(r.composite_now().is_none()); // bench_version 1 != 2
+        assert!(r.composite_now().is_none()); // the tests have changed since version 1
     }
 
     #[test]
@@ -1451,9 +1677,13 @@ mod tests {
         let key = atlas.key();
         a.tests.get_mut(key).unwrap().value = b.tests[key].value * 0.5;
         assert!(compare_table(&a, &b).contains("Largest slowdown for A vs B   fbo_feedback_atlas  -50.0%"));
-        a.bench_version -= 1;
+        // Version 11 had other workloads, 12 only lacked the tests of G13.
+        a.bench_version = 11;
         assert_eq!(a.test_delta(&b, atlas), "VER DIFF");
         assert!(!compare_table(&a, &b).contains('%'));
+        a.bench_version = 12;
+        assert_eq!(a.test_delta(&b, atlas), "-50%");
+        assert_eq!(a.test_delta(&b, BenchTest::Full(FullTestId::QueryFence)), "VER DIFF");
         a.bench_version = b.bench_version;
         a.tests.get_mut(key).unwrap().verified = false;
         assert_eq!(a.test_delta(&b, atlas), "UNVERIFIED");
@@ -1718,6 +1948,191 @@ mod tests {
         assert!(!same_table.contains("different exposed Vulkan API versions"), "{same_table}");
         assert!(!same_table.contains("different target/shader dialects"), "{same_table}");
         assert!(same_table.contains("same"), "{same_table}");
+    }
+
+    #[test]
+    fn runs_are_compared_over_the_tests_that_both_passed() {
+        let mesa = sample_full(1.0, GraphicsApi::Gles3, "OpenGL ES 3.1 Mesa 26.3.2");
+        let mut g31 = sample_full(1.5, GraphicsApi::Gles3, "OpenGL ES 3.1 Gizlet G31");
+        let all = FullTestId::applicable_count(GraphicsApi::Gles3);
+        let c = g31.common(&mesa).unwrap();
+        assert_eq!((c.tests, c.of, c.delta().as_str()), (all, all, "+50%"));
+        assert!((c.a - 1500.0).abs() < 1e-6 && (c.b - 1000.0).abs() < 1e-6);
+        assert!(!compare_table(&g31, &mesa).contains("tests  "), "nothing is missing");
+
+        // A test that fails, and one that ran another way, count for neither.
+        g31.tests.get_mut("query_fence").unwrap().status = TestStatus::Fail;
+        g31.tests.get_mut("tex_layer_update").unwrap().mode = TestMode::Reduced;
+        g31.tests.get_mut("tex_layer_update").unwrap().value *= 100.0;
+        g31.finish();
+        let c = g31.common(&mesa).unwrap();
+        assert_eq!((c.tests, c.of, c.delta().as_str()), (all - 2, all, "+50%"));
+        let back = mesa.common(&g31).unwrap();
+        assert_eq!((back.tests, back.delta().as_str()), (all - 2, "-33%"));
+        let line = format!("same {} of {all} tests", all - 2);
+        let table = compare_table(&g31, &mesa);
+        assert!(table.lines().any(|l| l.starts_with(&line) && l.ends_with("+50%")), "{table}");
+
+        // Different APIs share the tests that both have.
+        let es2 = sample_full(0.5, GraphicsApi::Gles2, "OpenGL ES 3.1 Mesa 26.3.2");
+        let c = es2.common(&mesa).unwrap();
+        let both = FullTestId::ALL.iter().filter(|t| {
+            t.mode_for(GraphicsApi::Gles2) == TestMode::Core && t.mode_for(GraphicsApi::Gles3).is_applicable()
+        });
+        assert_eq!((c.tests, c.delta().as_str()), (both.count(), "-50%"));
+        assert_eq!(sample_basic(1.0, GraphicsApi::Gles3).common(&mesa), None);
+        assert_eq!(
+            sample_basic(9.0, GraphicsApi::Gles3).common(&sample_basic(2.0, GraphicsApi::Gles2)).unwrap().delta(),
+            "×4.5"
+        );
+    }
+
+    #[test]
+    fn runs_of_version_12_still_count_for_the_tests_that_did_not_change() {
+        let now = sample_full(1.0, GraphicsApi::Gles3, "now");
+        let mut old = sample_full(1.2, GraphicsApi::Gles3, "old");
+        old.bench_version = 12;
+        old.tests.retain(|k, _| BenchTest::from_key(k).unwrap().since() <= 12);
+        old.finish();
+        assert_eq!(old.composite, None);
+        assert!((old.partial_composite.unwrap() - 1200.0).abs() < 1e-6);
+        assert!(old.is_whole_suite());
+        assert_eq!((old.passed_now(), now.passed_now()), ((39, 45), (45, 45)));
+        let c = old.common(&now).unwrap();
+        assert_eq!((c.tests, c.of, c.delta().as_str()), (39, 45, "+20%"));
+
+        let mut basic = sample_basic(1.0, GraphicsApi::Gles3);
+        basic.bench_version = 12;
+        assert!(basic.composite_now().is_some() && basic.is_whole_suite());
+        assert_eq!(basic.summary_issue(&sample_basic(1.0, GraphicsApi::Gles3)), None);
+        basic.bench_version = 2;
+        assert!(basic.composite_now().is_none() && !basic.is_whole_suite());
+        assert_eq!(basic.passed_now(), (0, 6));
+        assert_eq!(basic.summary_issue(&sample_basic(1.0, GraphicsApi::Gles3)), Some("VER DIFF"));
+        // Nobody knows yet what a later version changes.
+        basic.bench_version = score::BENCH_VERSION + 1;
+        assert!(basic.composite_now().is_none());
+        assert_eq!(basic.common(&sample_basic(1.0, GraphicsApi::Gles3)), None);
+    }
+
+    #[test]
+    fn gpus_and_drivers_have_short_names() {
+        use GraphicsApi::{Gles2, Gles3, Vulkan};
+        let cases = [
+            (
+                Gles3,
+                "gizlet-os",
+                "Mesa",
+                "Mali-G31 MC1 (Panfrost)",
+                "OpenGL ES 3.1 Mesa 26.3.2",
+                "Mali-G31 MC1",
+                "Mesa 26.3.2",
+            ),
+            (
+                Vulkan,
+                "gizlet-os",
+                "ARM",
+                "Mali-G31 MC1",
+                "Vulkan 1.0.354 (drv 0x6802008)",
+                "Mali-G31 MC1",
+                "Mesa 26.2.8",
+            ),
+            (Gles3, "gizlet-os", "Gizlet", "Mali-G31 (Gizlet G31)", "OpenGL ES 3.1 Gizlet G31", "Mali-G31", "G31"),
+            (
+                Gles3,
+                "gizlet-os",
+                "Gizlet",
+                "Mali-G31 (Gizlet G31)",
+                "OpenGL ES 3.1 Gizlet G31 0.4.1",
+                "Mali-G31",
+                "G31 0.4.1",
+            ),
+            (Vulkan, "gizlet-os", "ARM", "Mali-G31 (Gizlet G31)", "Vulkan 1.0.0 (drv 0x0)", "Mali-G31", "G31"),
+            (Vulkan, "gizlet-os", "ARM", "Mali-G31 (Gizlet G31)", "Vulkan 1.0.0 (drv 0x4001)", "Mali-G31", "G31 0.4.1"),
+            (
+                Gles3,
+                "linux",
+                "AMD",
+                "AMD Radeon RX 6800 XT (radeonsi, navi21, LLVM 19.1.7)",
+                "4.6 (Core Profile) Mesa 25.0.0-devel (git-1f2e)",
+                "AMD Radeon RX 6800 XT",
+                "Mesa 25.0.0",
+            ),
+            (
+                Vulkan,
+                "linux",
+                "AMD",
+                "AMD Radeon RX 6800 XT (RADV NAVI21)",
+                "Vulkan 1.4.305 (drv 0x6400001)",
+                "AMD Radeon RX 6800 XT",
+                "Mesa 25.0.1",
+            ),
+            (
+                Vulkan,
+                "linux",
+                "Mesa",
+                "llvmpipe (LLVM 20.1.2, 128 bits)",
+                "Vulkan 1.4.318 (drv 0x6802004)",
+                "llvmpipe",
+                "Mesa 26.2.4",
+            ),
+            (
+                Gles3,
+                "windows",
+                "NVIDIA Corporation",
+                "NVIDIA GeForce RTX 3060/PCIe/SSE2",
+                "3.3.0 NVIDIA 551.23",
+                "NVIDIA GeForce RTX 3060",
+                "NVIDIA 551.23",
+            ),
+            (
+                Vulkan,
+                "windows",
+                "NVIDIA",
+                "NVIDIA GeForce RTX 3060",
+                "Vulkan 1.3.277 (drv 0x89c5c000)",
+                "NVIDIA GeForce RTX 3060",
+                "NVIDIA 551.23",
+            ),
+            (
+                Gles3,
+                "windows",
+                "Intel",
+                "Intel(R) UHD Graphics 620",
+                "3.3.0 - Build 31.0.101.2125",
+                "Intel(R) UHD Graphics 620",
+                "Intel 31.0.101.2125",
+            ),
+            (
+                Gles3,
+                "windows",
+                "ATI Technologies Inc.",
+                "AMD Radeon RX 6800 XT",
+                "3.3.14800 Core Profile Context 23.9.1.230825",
+                "AMD Radeon RX 6800 XT",
+                "AMD 23.9.1.230825",
+            ),
+            (Gles3, "macos", "Apple", "Apple M2 Max", "4.1 Metal - 89.3", "Apple M2 Max", "Metal 89.3"),
+            (Vulkan, "macos", "Apple", "Apple M2 Max", "Vulkan 1.2.283 (drv 0x27e1)", "Apple M2 Max", "MoltenVK 1.2.9"),
+            (
+                Gles2,
+                "web",
+                "Google Inc. (Apple)",
+                "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Max, Unspecified Version)",
+                "WebGL 1.0 (OpenGL ES 2.0 Chromium)",
+                "Apple M2 Max",
+                "WebGL",
+            ),
+        ];
+        for (api, platform, vendor, renderer, version, gpu, driver) in cases {
+            let mut r = sample_basic(1.0, api);
+            r.device.platform = platform.into();
+            r.api_info.driver_vendor = vendor.into();
+            r.api_info.driver_renderer = renderer.into();
+            r.api_info.driver_version = version.into();
+            r.api_info.software_renderer = crate::api::is_software_renderer(renderer);
+            assert_eq!((r.gpu_name().as_str(), r.driver_name().as_str()), (gpu, driver), "{renderer} {version}");
+        }
     }
 
     #[test]

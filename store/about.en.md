@@ -10,9 +10,11 @@ Most handhelds cap on-screen rendering at 60 FPS whether their GPU can push 61 f
 
 Every test verifies its rendered pixels against exact CPU references and checks the 4-FBO feedback chain. Failures report exact pixel coordinates (`x, y`), crash signals (`SIGSEGV`/`SIGABRT`), or watchdog timeouts (`TIMEOUT`).
 
-## Compare APIs, Drivers & Devices
+## Rank GPUs, Drivers & Devices
 
-Results save as Schema v2 JSON files (also copied to **Gizlet GPU Bench** in your handheld's home folder). In **Results & compare**, use **L1 / R1** to filter by API and **X** to inspect item-by-item coverage diffs (`CRASH→PASS`, `REGRESSED`), failed pixel coordinates, and throughput percentages.
+Press **A** after a run to see the ranking: the best run of every GPU, driver and device, side by side for the same tests. Press **Y** to make one of them the baseline, and the others show how many percent faster or slower they are. If a test failed, only the tests that both runs passed are compared. A few reference results are included, so your first run already has company. To see what another driver changes, run the benchmark once with each.
+
+Results save as Schema v2 JSON files (also copied to **Gizlet GPU Bench** in your handheld's home folder). Copy the files of other devices into that folder and they join the ranking. There, **A** opens the comparison of two runs, and **X** shows item-by-item coverage diffs (`CRASH→PASS`, `REGRESSED`), failed pixel coordinates, and throughput percentages.
 
 The **Thermal stress** test runs sustained off-screen load and charts frame rate and temperature over time.
 

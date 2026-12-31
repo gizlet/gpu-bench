@@ -4,6 +4,7 @@
 use crate::api::{GraphicsApi, Suite, TestMode};
 
 /// Changes whenever any workload's geometry, pass count or anti-cheat chain changes.
+/// `BenchTest::since` names the tests that changed, so the others stay comparable.
 pub const BENCH_VERSION: u32 = 13;
 /// Names the reference values in effect (calibrated/targeted at R36S V30 Mali-G31).
 pub const REFERENCE: &str = "r36s-v30-v4.6";
@@ -1278,6 +1279,15 @@ impl BenchTest {
         }
     }
 
+    /// The `BENCH_VERSION` that gave this test its present workload. Runs of
+    /// that version and later ones measure the same thing.
+    pub fn since(self) -> u32 {
+        match self {
+            BenchTest::Full(id) if id.spec().group == FullGroup::G13ApiCommands => 13,
+            _ => 12,
+        }
+    }
+
     #[allow(dead_code)]
     pub fn tolerance_for(self, api: GraphicsApi) -> u8 {
         match self {
@@ -1385,11 +1395,20 @@ pub fn composite(scores: &[(TestId, f64)]) -> Option<f64> {
 /// Each applicable group splits its weight evenly across its applicable tests, and
 /// if an entire group is N/A (such as G4 on GLES 2.0), remaining weights normalize to 1.0.
 pub fn full_weights(api: GraphicsApi) -> Vec<(FullTestId, f64)> {
+    weights_among(|t| t.mode_for(api).is_applicable())
+}
+
+/// The weights of the tests that both APIs have, for comparing one with the other.
+pub fn shared_weights(a: GraphicsApi, b: GraphicsApi) -> Vec<(FullTestId, f64)> {
+    weights_among(|t| t.mode_for(a).is_applicable() && t.mode_for(b).is_applicable())
+}
+
+fn weights_among(applies: impl Fn(FullTestId) -> bool) -> Vec<(FullTestId, f64)> {
     let mut raw: Vec<(FullTestId, f64)> = Vec::new();
     let mut total_group_w = 0.0;
     for g in FullGroup::ALL {
         let tests: Vec<FullTestId> =
-            FullTestId::ALL.into_iter().filter(|t| t.spec().group == g && t.mode_for(api).is_applicable()).collect();
+            FullTestId::ALL.into_iter().filter(|&t| t.spec().group == g && applies(t)).collect();
         if tests.is_empty() {
             continue;
         }
@@ -1449,6 +1468,20 @@ pub fn percent(a: f64, b: f64) -> String {
         format!("+{p:.0}%")
     } else {
         format!("{p:.0}%")
+    }
+}
+
+/// Like `percent`, but `×12` where a percentage would be hard to read.
+pub fn times(a: f64, b: f64) -> String {
+    if a.is_finite() && b > 0.0 && a / b >= 3.0 {
+        let ratio = a / b;
+        if ratio < 10.0 {
+            format!("×{ratio:.1}")
+        } else {
+            format!("×{ratio:.0}")
+        }
+    } else {
+        percent(a, b)
     }
 }
 
@@ -1578,5 +1611,10 @@ mod tests {
         assert_eq!(percent(110.0, 100.0), "+10%");
         assert_eq!(percent(90.0, 100.0), "-10%");
         assert_eq!(percent(100.2, 100.0), "±0%");
+        assert_eq!(times(110.0, 100.0), "+10%");
+        assert_eq!(times(40.0, 100.0), "-60%");
+        assert_eq!(times(456.0, 100.0), "×4.6");
+        assert_eq!(times(2_345.0, 100.0), "×23");
+        assert_eq!(times(1.0, 0.0), "—");
     }
 }

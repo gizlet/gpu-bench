@@ -55,9 +55,14 @@ try {
   if (data.verified !== "true") throw Error(`A pixel check failed in the browser: ${JSON.stringify(data)}`);
   if (!(Number(data.composite) > 0)) throw Error(`No composite score: ${JSON.stringify(data)}`);
   console.log(`Composite ${data.composite}, all checks passed`);
+  // The ranking lists the run beside a packed reference result, and Compare opens with the two.
+  await press("Enter");
+  await screen("Rank");
   await press("Enter");
   await screen("Compare");
   // B. On a page of its own Emscripten's GLFW cancels Backspace before gizlet-input sees it; J is B too.
+  await press("KeyJ");
+  await screen("Rank");
   await press("KeyJ");
   await screen("Result");
   // The case's on-screen B button goes back too.
@@ -68,7 +73,7 @@ try {
   const saved = await canvas.getAttribute("data-results");
   if (saved !== "1") throw Error(`The result was not kept after reloading (results=${saved})`);
   if (errors.length) throw Error(`Page errors: ${errors.join("; ")}`);
-  console.log("Standalone page: ran, verified, compared and kept the result");
+  console.log("Standalone page: ran, verified, ranked, compared and kept the result");
 } finally {
   await browser.close();
   server.close();

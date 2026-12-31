@@ -4,13 +4,14 @@ name = "GPU Bench"
 kind = "app"
 category = "app"
 subcategories = ["utility", "developer"]
-description = "Multi-API (GLES 2.0, GLES 3.0, Vulkan 1.0) GPU benchmark and instruction-coverage suite: 6 core throughput tests + 46 full conformance, extension, frame-graph, hardware-feature (MSAA, ETC1/ETC2/ASTC, 3D/shadow, compute) and API command tests in isolated workers with 4-FBO anti-cheat verification, side-by-side cross-API and cross-driver comparisons."
+description = "Multi-API (GLES 2.0, GLES 3.0, Vulkan 1.0) GPU benchmark and instruction-coverage suite: 6 core throughput tests + 46 full conformance, extension, frame-graph, hardware-feature (MSAA, ETC1/ETC2/ASTC, 3D/shadow, compute) and API command tests in isolated workers with 4-FBO anti-cheat verification, a ranking of GPUs and drivers, and side-by-side comparisons."
 color = "#121A24"
 license = "MIT"
 runtime = 1
 icon = "store/icon.png"
 cover = "store/cover.png"
 screenshots = [
+  "store/ranking.png",
   "store/result.png",
   "store/run.png",
   "store/compare.png",
@@ -22,7 +23,7 @@ screenshots = [
 zh-CN = "显卡跑分"
 
 [descriptions]
-zh-CN = "支持 GLES 2.0 / GLES 3.0 / Vulkan 1.0 多接口的掌机显卡跑分与指令覆盖测试套件：包含 Basic 6 项核心吞吐与 Full 13 组 46 项完整覆盖、真实引擎帧图、硬件特性（MSAA、ETC1/ETC2/ASTC、3D/阴影、计算着色器）与全部 API 命令测试，独立子进程隔离防崩溃、4-FBO 环链防作弊校验，支持跨 API 与跨驱动逐项对比。"
+zh-CN = "支持 GLES 2.0 / GLES 3.0 / Vulkan 1.0 多接口的掌机显卡跑分与指令覆盖测试套件：包含 Basic 6 项核心吞吐与 Full 13 组 46 项完整覆盖、真实引擎帧图、硬件特性（MSAA、ETC1/ETC2/ASTC、3D/阴影、计算着色器）与全部 API 命令测试，独立子进程隔离防崩溃、4-FBO 环链防作弊校验，不同显卡和驱动的成绩可以排行、逐项对比。"
 
 [about]
 en = "store/about.en.md"
@@ -70,8 +71,8 @@ actions = { zh-CN = "向右切换图形接口（GLES 2.0 / 3.0 / Vulkan 1.0）�
 
 [[controls]]
 button = "a"
-action = "Run the selected suite/test; compare a result"
-actions = { zh-CN = "运行所选套件或测试；进入成绩对比" }
+action = "Run a suite or test; open the ranking; compare two results"
+actions = { zh-CN = "运行所选套件或测试；看成绩排行；逐项对比两份成绩" }
 
 [[controls]]
 button = "b"
@@ -85,8 +86,8 @@ actions = { zh-CN = "单项测试切换 Basic/Full；成绩页展开诊断日志
 
 [[controls]]
 button = "y"
-action = "Swap the two results being compared"
-actions = { zh-CN = "交换正在对比的两份成绩" }
+action = "Set the ranking's baseline; swap the compared results"
+actions = { zh-CN = "把所选成绩设为排行的基准；交换正在对比的两份成绩" }
 
 [[controls]]
 button = "select"

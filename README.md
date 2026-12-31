@@ -1,6 +1,6 @@
 # GPU Bench · 显卡跑分
 
-A deterministic, crash-isolated multi-API (**GLES 2.0**, **GLES 3.0**, **Vulkan 1.0**) GPU benchmark and instruction-coverage suite for Gizlet OS handhelds, Linux, macOS, Windows and the browser. It scores hardware GPUs on one unified scale and surfaces exact pixel mismatches, shader compiler bugs, driver crashes (`SIGSEGV`/`SIGABRT`) and GPU hangs (`TIMEOUT`) so handhelds, APIs and drivers (e.g. Mesa Panfrost/PanVK vs custom drivers) can be compared side by side.
+A deterministic, crash-isolated multi-API (**GLES 2.0**, **GLES 3.0**, **Vulkan 1.0**) GPU benchmark and instruction-coverage suite for Gizlet OS handhelds, Linux, macOS, Windows and the browser. It scores hardware GPUs on one unified scale and surfaces exact pixel mismatches, shader compiler bugs, driver crashes (`SIGSEGV`/`SIGABRT`) and GPU hangs (`TIMEOUT`). A ranking puts the results of different GPUs, drivers and handhelds in order, and any two of them (e.g. Mesa Panfrost/PanVK and a custom driver) can be compared side by side.
 
 Runs on: Gizlet OS handhelds (`aarch64-unknown-linux-gnu`), macOS (Apple Silicon & Intel), Windows x64, and the gizlet.io player (`wasm32-unknown-emscripten`, **Play online**).
 
@@ -144,12 +144,12 @@ Each applicable test runs in its own isolated `--worker` child process with a wa
 
 | Gizlet button | Default keys | Action |
 | --- | --- | --- |
-| D-pad | Arrows, W A S D | Navigate menus, tests, result diagnostics and comparison slots/rows |
+| D-pad | Arrows, W A S D | Navigate menus, tests, places of the ranking, result diagnostics and comparison slots/rows |
 | L1 / R1 | Q / E | Switch graphics API (`GLES 2.0 / GLES 3.0 / Vulkan 1.0`) or filter Compare by API |
-| A | Space, Enter, K | Run selected suite/test; open Compare from Result |
+| A | Space, Enter, K | Run selected suite/test; Result: open the ranking (a single test goes to Compare); Ranking: compare the selected place with the baseline |
 | B | Backspace, J | Back; cancel and kill active worker; quit from Home (native) |
-| X | I | Single Test: Basic/Full toggle; Result: expand diagnostic log; Compare: item-by-item diff |
-| Y | U | Swap Compare slots A and B |
+| X | I | Single Test and Ranking: Basic/Full toggle; Result: expand diagnostic log; Compare: item-by-item diff |
+| Y | U | Ranking: make the selected place the baseline; Compare: swap slots A and B |
 | Select | O | Switch between Chinese and English |
 
 ## Command Line (Headless)
@@ -163,17 +163,30 @@ gpu-bench --run-all [--api gles2|gles3|vulkan|all] [--suite basic|full] \
                     [--seconds 2] [--timeout 15] [--json out.json | --json-dir ./out] [--allow-software]
 gpu-bench --test alu_int_arith --api gles3 --seconds 2 --json int.json
 gpu-bench --stress 180 --api vulkan --json thermal.json
+gpu-bench --rank [results/ a.json ...] [--api gles3] [--suite full]
 gpu-bench --compare a.json b.json
 gpu-bench --list
 ```
 
 Exit codes: `0` all applicable `PASS`; `1` fatal I/O error; `2` invalid arguments or requested `--api` unavailable; `3` one or more tests `FAIL`; `4` one or more workers `CRASH` or `TIMEOUT`.
 
+### The ranking
+
+After a run, or from **Ranking & Compare** in the menu, the ranking lists whole runs of one API and one suite. `--rank` prints the same as text, for the saved results or for files and folders.
+
+- Each combination of GPU, driver version, device and GPU clock limit has one place, held by its best run. The run that was just made always has a place of its own. A driver that does not tell its version, like G31, is told apart by the version of the system.
+- Runs that passed every test come first, by their official composite. Runs with failed or missing tests follow, by the mean of the tests that they passed, in amber.
+- Percentages compare a run with the baseline: over the tests that both runs passed in the same way, with the weights of the composite. So a failed test neither hides nor distorts the difference, and the number of shared tests is shown when it is not all of them. The baseline is the run that was just made, or, from the menu, the place of this device's newest run. **Y** makes another place the baseline.
+- To compare several devices, copy their `.json` files into the results folder: `~/Gizlet GPU Bench` on Gizlet OS, `save/results` next to the desktop app, or `$GIZLET_SAVE_DIR/results`.
+- The app packs a few reference results, so that a first run already has something to be compared with. They are marked as reference and were made in the app itself.
+
+Results of older versions count for the tests that have not changed since (`BenchTest::since`). Version 13 only added G13, so runs of version 12 (app 0.3) still have their Basic composite, and are listed in Full with 39 of 45 tests on GLES 3.0. Runs of versions before 12 are left out.
+
 ### Reading comparisons
 
 For two hardware runs on the same API, `--compare` highlights the largest measured slowdown in A relative to B among compatible, verified tests. Check this row alongside the composite. For instance, a fast fill rate can mask slow framebuffer copies in an emulator. Small differences need repeated runs under the same conditions. When both files record different CPU or GPU clock limits, the CLI and Compare screen display them in A/B order. A limit describes the configured maximum. Live clocks may be lower. The OS or kernel warning remains visible in the CLI even when the driver has also changed.
 
-The CLI and Compare screen keep raw measurements visible. `VER DIFF` means the workloads come from different benchmark versions. `SET DIFF` means the suites or sets of passing tests differ, even when the pass counts match. `PATH DIFF` covers different test modes and hardware routes. `UNIT DIFF` marks mismatched units, `UNVERIFIED` marks unusable performance samples, and `SIZE DIFF` applies to native runs at different display resolutions. These labels replace the affected performance percentage. The CLI still reports failures and status transitions.
+The CLI and Compare screen keep raw measurements visible. `VER DIFF` means the test has changed between the benchmark versions of the two runs. `SET DIFF` means the suites or sets of passing tests differ, even when the pass counts match; a line of its own then compares the tests that both runs passed. `PATH DIFF` covers different test modes and hardware routes. `UNIT DIFF` marks mismatched units, `UNVERIFIED` marks unusable performance samples, and `SIZE DIFF` applies to native runs at different display resolutions. These labels replace the affected performance percentage. The CLI still reports failures and status transitions.
 
 ## Schema v2 Results & Privacy
 
@@ -189,6 +202,7 @@ Results are saved as `<suite>-<api>-<device>-<YYYYMMDD>-<HHMMSS>.json` (`schema:
 | `./scripts/dev.sh web` | Browser build into `dist/web` (Emscripten 7.0.1) |
 | `./scripts/dev.sh test-web` | Playwright Chromium (SwiftShader) end-to-end verification (standalone + sandboxed player) |
 | `./scripts/dev.sh shots` | Captures Store screenshots, cover and icon in hidden windows |
+| `./scripts/references.py RESULT.json...` | Packs whole runs into `src/references.json`, the reference results of the ranking |
 
 ## License
 

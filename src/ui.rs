@@ -6,7 +6,7 @@ use crate::api::{GraphicsApi, Suite, TestMode, TestStatus};
 use crate::app::{App, Screen, MENU};
 use crate::bench::{Runner, Stage};
 use crate::input::{Button, Controls};
-use crate::result::{short_renderer, short_time, BenchResult, CommandCoverage, TestResult};
+use crate::result::{local_time, short_renderer, BenchResult, CommandCoverage, TestResult};
 use crate::score::{self, BenchTest, FullGroup, FullTestId, TestId};
 use crate::store;
 use crate::text::Lang;
@@ -107,6 +107,7 @@ pub fn draw(app: &App, p: &mut Painter, c: &Controls) {
         }
         Screen::Run => app.lang.pick("正在跑分", "Running"),
         Screen::Result => app.lang.pick("成绩报告", "Result"),
+        Screen::Rank => app.lang.pick("成绩排行", "Ranking"),
         Screen::Compare => app.lang.pick("成绩对比", "Compare"),
     };
     header(p, app, title);
@@ -116,6 +117,7 @@ pub fn draw(app: &App, p: &mut Painter, c: &Controls) {
         Screen::Pick => pick(app, p, c),
         Screen::Run => run(app, p, c),
         Screen::Result => result(app, p, c),
+        Screen::Rank => ranking(app, p, c),
         Screen::Compare => compare(app, p, c),
     };
     p.opacity = 1.0;
@@ -133,7 +135,7 @@ fn header(p: &mut Painter, app: &App, title: &str) {
     }
 
     match app.screen {
-        Screen::Home | Screen::Pick => {
+        Screen::Home | Screen::Pick | Screen::Rank => {
             draw_api_tabs(p, app, w - M, 44.0);
         }
         Screen::Compare => {
@@ -340,7 +342,7 @@ fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     let full_total = FullTestId::ALL.len();
     let full_app = FullTestId::applicable_count(app.api);
     let minutes = (app.stress_seconds / 60.0).round() as i32;
-    let n = app.results.len();
+    let n = app.own_results().count();
 
     let items: [(&str, String, bool); MENU] = [
         (
@@ -380,12 +382,8 @@ fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             avail,
         ),
         (
-            lang.pick("成绩与对比", "Results & Compare"),
-            tr(
-                lang,
-                format!("{n} 份成绩，支持跨 API / 跨驱动对比"),
-                format!("{n} saved results: cross-API & cross-driver diff"),
-            ),
+            lang.pick("成绩排行与对比", "Ranking & Compare"),
+            tr(lang, format!("{n} 份成绩 · 对比不同显卡和驱动"), format!("{n} saved results: compare GPUs & drivers")),
             true,
         ),
     ];
@@ -482,9 +480,9 @@ fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                     lang.pick("有失败项", "not verified")
                 };
                 let when = if r.api == GraphicsApi::Vulkan {
-                    format!("{} · {} · {ver_state}", r.api_display_label(), short_time(&r.ran_at))
+                    format!("{} · {} · {ver_state}", r.api_display_label(), local_time(&r.ran_at))
                 } else {
-                    format!("{} · {ver_state}", short_time(&r.ran_at))
+                    format!("{} · {ver_state}", local_time(&r.ran_at))
                 };
                 let when = p.fit(&when, w1 - 44.0, 16.0, Weight::Regular);
                 p.text(&when, x1 + 22.0, TOP + 158.0, 16.0, Weight::Regular, if r.verified { MUTED } else { CORAL });
@@ -532,9 +530,9 @@ fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                 };
                 p.text(&sub, x1 + 22.0, TOP + 132.0, 19.0, Weight::Bold, TEXT);
                 let meta = if full.api == GraphicsApi::Vulkan {
-                    format!("{} · {}", full.api_display_label(), short_time(&full.ran_at))
+                    format!("{} · {}", full.api_display_label(), local_time(&full.ran_at))
                 } else {
-                    short_time(&full.ran_at)
+                    local_time(&full.ran_at)
                 };
                 let meta = p.fit(&meta, w1 - 44.0, 16.0, Weight::Regular);
                 p.text(&meta, x1 + 22.0, TOP + 164.0, 16.0, Weight::Regular, MUTED);
@@ -611,6 +609,18 @@ fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     hints
 }
 
+/// The two suites, with `current` lit up. Returns where the row ends.
+fn suite_tabs(p: &mut Painter, lang: Lang, current: Suite, cy: f32) -> f32 {
+    let mut x = M;
+    let full = FullTestId::ALL.len();
+    let full = tr(lang, format!("Full ({full} 项)"), format!("Full ({full})"));
+    for (suite, label) in [(Suite::Basic, lang.pick("Basic (6 项)", "Basic (6)")), (Suite::Full, full.as_str())] {
+        let (fg, bg) = if current == suite { (INK, LIME) } else { (MUTED, PANEL_HI) };
+        x += pill(p, x, cy, label, 16.0, fg, bg) + 10.0;
+    }
+    x
+}
+
 // ---- Single test (Pick) ------------------------------------------------
 
 fn pick(app: &App, p: &mut Painter, c: &Controls) -> Hints {
@@ -618,24 +628,8 @@ fn pick(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     let tests = app.pick_tests();
     let total = tests.len();
 
-    // Suite toggle bar
     let bar_y = TOP - 4.0;
-    let mut bx = M;
-    let full_lbl =
-        tr(lang, format!("Full ({} 项)", FullTestId::ALL.len()), format!("Full ({})", FullTestId::ALL.len()));
-    for (suite, lbl) in [(Suite::Basic, lang.pick("Basic (6 项)", "Basic (6)")), (Suite::Full, full_lbl.as_str())] {
-        let active = app.pick_suite == suite;
-        let pw = pill(
-            p,
-            bx,
-            bar_y + 14.0,
-            lbl,
-            16.0,
-            if active { INK } else { MUTED },
-            if active { LIME } else { PANEL_HI },
-        );
-        bx += pw + 10.0;
-    }
+    let bx = suite_tabs(p, lang, app.pick_suite, bar_y + 14.0);
     let applicable = tests.iter().filter(|t| t.mode_for(app.api).is_applicable()).count();
     let api_lbl = app.active_api().detail_api_label();
     let meta = tr(
@@ -1006,7 +1000,8 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         return hints;
     }
 
-    hints.insert(0, hint(c, Button::A, lang.pick("对比", "Compare")));
+    let next = if res.is_whole_suite() { lang.pick("看排行", "Ranking") } else { lang.pick("对比", "Compare") };
+    hints.insert(0, hint(c, Button::A, next));
     hints.insert(1, hint(c, Button::Up, lang.pick("看详情", "Inspect")));
     hints.insert(2, hint(c, Button::X, lang.pick("诊断日志", "Diag")));
 
@@ -1104,7 +1099,7 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             format!("Target: {}", res.api_target_dialect()),
         ));
     }
-    meta_lines.push(short_time(&res.ran_at));
+    meta_lines.push(local_time(&res.ran_at));
     for line in meta_lines {
         if line.is_empty() {
             continue;
@@ -1426,6 +1421,175 @@ fn saved_line(app: &App, p: &mut Painter, x: f32, y: f32, w: f32) {
     p.text(&line, x, y, 13.0, Weight::Regular, color);
 }
 
+// ---- Ranking -----------------------------------------------------------
+
+/// How results of other devices get into the lists.
+fn more_results_tip(lang: Lang) -> String {
+    if cfg!(target_os = "emscripten") {
+        lang.pick("网页版只列出这个浏览器里跑过的成绩。", "The web version lists results saved in this browser.")
+            .to_string()
+    } else if cfg!(feature = "gizlet-os") {
+        tr(
+            lang,
+            format!("把其他设备的 .json 成绩拷进主目录的「{}」文件夹即可跨设备对比。", store::SHARED_FOLDER),
+            format!("Copy .json results into \"{}\" in this handheld's home folder to compare.", store::SHARED_FOLDER),
+        )
+    } else {
+        let dir = store::tilde(&store::results_dir().display().to_string());
+        tr(
+            lang,
+            format!("把其他设备的 .json 放进 {dir} 即可在此对比。"),
+            format!("Put .json results in {dir} to compare them here."),
+        )
+    }
+}
+
+fn ranking(app: &App, p: &mut Painter, c: &Controls) -> Hints {
+    let (w, h, lang) = (p.w, p.h, app.lang);
+    let places = &app.ranking.places;
+    let total = places.len();
+    let cy = TOP + 10.0;
+    let bx = suite_tabs(p, lang, app.rank_suite, cy);
+    let mut meta = lang.pick("百分比是和「基准」比", "% compares with the baseline").to_string();
+    if places.iter().any(|p| !p.official) {
+        meta += lang.pick(" · 橙色：有项目没通过，排在后面", " · amber: tests are missing, listed last");
+    }
+    if app.ranking.outdated > 0 {
+        let n = app.ranking.outdated;
+        meta += &tr(lang, format!(" · 旧版成绩 {n} 份未列入"), format!(" · {n} from old versions left out"));
+    }
+    let meta = p.fit(&meta, w - M - bx - 10.0, 16.0, Weight::Regular);
+    p.text_mid(&meta, bx + 10.0, cy, 16.0, Weight::Regular, MUTED);
+
+    let mut hints = vec![
+        hint(c, Button::X, lang.pick("切 Basic/Full", "Basic/Full")),
+        ("L1/R1".into(), lang.pick("切 API", "API").into()),
+        hint(c, Button::B, lang.pick("返回", "Back")),
+    ];
+    let list_top = TOP + 38.0;
+    let bottom = h - 84.0;
+    let tip = more_results_tip(lang);
+    let own = places.iter().any(|p| app.results.get(p.at).is_some_and(|s| !s.reference));
+    let run_first = lang.pick(
+        "在主菜单跑一次这套测试，你的成绩就会排进来。",
+        "Run this suite from the menu, and your result joins the ranking.",
+    );
+    if total == 0 {
+        p.text_center(run_first, w / 2.0, h / 2.0 - 40.0, 22.0, Weight::Bold, TEXT);
+        for (k, line) in p.wrap(&tip, (w - 4.0 * M).min(760.0), 17.0, Weight::Regular).iter().enumerate() {
+            p.text_center(line, w / 2.0, h / 2.0 + 10.0 + k as f32 * 26.0, 17.0, Weight::Regular, MUTED);
+        }
+        return hints;
+    }
+    hints.insert(0, hint(c, Button::Y, lang.pick("设为基准", "Set baseline")));
+    if app.rank_pair().is_some() {
+        hints.insert(0, hint(c, Button::A, lang.pick("逐项对比", "Item diff")));
+    }
+
+    let visible = 6usize;
+    let start = app.rank_at.saturating_sub(visible / 2).min(total.saturating_sub(visible));
+    let gap = 8.0;
+    let rh = (bottom - list_top - gap * (visible - 1) as f32) / visible as f32;
+    let top = app.ranking.top();
+    let base = app.results.get(app.rank_base).map(|s| &s.result);
+    for (vi, idx) in (start..(start + visible).min(total)).enumerate() {
+        let place = &places[idx];
+        let Some(saved) = app.results.get(place.at) else { continue };
+        let r = &saved.result;
+        let y = list_top + vi as f32 * (rh + gap);
+        let is_base = place.at == app.rank_base;
+        let color = if place.official { LIME } else { AMBER };
+        if app.rank_at == idx {
+            focus_card(p, M, y, w - 2.0 * M, rh, LIME);
+        } else {
+            card(p, M, y, w - 2.0 * M, rh);
+        }
+        p.text_center(&(idx + 1).to_string(), M + 32.0, y + rh / 2.0, 26.0, Weight::Display, FAINT);
+
+        // Right: how it compares, and the score with how much of the suite it stands for.
+        let right = w - M - 20.0;
+        let delta_x = right - 92.0;
+        let score_right = delta_x - 22.0;
+        if is_base {
+            let label = lang.pick("基准", "Baseline");
+            let tw = p.measure(label, 18.0, Weight::Bold);
+            p.text_mid(label, right - tw, y + rh * 0.36, 18.0, Weight::Bold, CYAN);
+        } else if let Some(common) = base.and_then(|b| r.common(b)) {
+            let delta = common.delta();
+            let color = match common.a.total_cmp(&common.b) {
+                _ if delta.starts_with('±') => MUTED,
+                std::cmp::Ordering::Less => CYAN,
+                _ => LIME,
+            };
+            let tw = p.measure(&delta, 24.0, Weight::Bold);
+            p.text_mid(&delta, right - tw, y + rh * 0.36, 24.0, Weight::Bold, color);
+            if common.tests < common.of {
+                let n = common.tests;
+                let note = tr(lang, format!("共同 {n} 项"), format!("{n} shared"));
+                let tw = p.measure(&note, 15.0, Weight::Regular);
+                p.text_mid(&note, right - tw, y + rh * 0.75, 15.0, Weight::Regular, MUTED);
+            }
+        }
+        let score = place.score.map_or("—".into(), |v| format!("{v:.0}"));
+        let sw = p.measure(&score, 30.0, Weight::Display);
+        p.text_mid(&score, score_right - sw, y + rh * 0.36, 30.0, Weight::Display, color);
+        let (passed, of) = r.passed_now();
+        let passed = tr(lang, format!("{passed}/{of} 项"), format!("{passed}/{of} pass"));
+        let pw = p.measure(&passed, 15.0, Weight::Regular);
+        let passed_color = if place.official { MUTED } else { AMBER };
+        p.text_mid(&passed, score_right - pw, y + rh * 0.75, 15.0, Weight::Regular, passed_color);
+
+        // Middle: the GPU and its driver, where and when it ran, and the bar.
+        let tx = M + 64.0;
+        let tw = score_right - 118.0 - tx;
+        let mut tags = Vec::new();
+        if app.shown.as_ref().is_some_and(|s| s.same_run(r)) {
+            tags.push((lang.pick("这一次", "This run"), LIME));
+        }
+        if saved.reference {
+            tags.push((lang.pick("参考", "Reference"), CYAN));
+        }
+        if r.is_software() {
+            tags.push((lang.pick("软件渲染", "Software"), AMBER));
+        }
+        let tags_w: f32 = tags.iter().map(|(t, _)| p.measure(t, 14.0, Weight::Bold) + 26.0).sum();
+        let name = p.fit(&format!("{} · {}", r.gpu_name(), r.driver_name()), tw - tags_w, 20.0, Weight::Bold);
+        let mut x = tx + p.text_mid(&name, tx, y + rh * 0.24, 20.0, Weight::Bold, TEXT) + 8.0;
+        for (label, color) in tags {
+            x += pill(p, x, y + rh * 0.24, label, 14.0, color, alpha(color, 0.16)) + 8.0;
+        }
+        let mut sub = vec![r.device.short()];
+        // The system's version stands for that of a driver that does not tell its own.
+        if r.device.platform != "gizlet-os" || r.driver().1.is_none() {
+            sub.push(r.device.os.clone());
+        }
+        sub.extend(r.device.gpu_max_mhz.map(|mhz| format!("{mhz} MHz")));
+        sub.extend(r.commands().map(|c| format!("{} {}", lang.pick("命令", "commands"), c.ratio_str())));
+        sub.push(local_time(&r.ran_at).get(5..).unwrap_or_default().to_string());
+        if place.runs > 1 {
+            let n = place.runs;
+            sub.push(tr(lang, format!("{n} 次里最好的"), format!("best of {n}")));
+        }
+        sub.retain(|s| !s.is_empty());
+        let sub = p.fit(&sub.join(" · "), tw, 15.0, Weight::Regular);
+        p.text_mid(&sub, tx, y + rh * 0.54, 15.0, Weight::Regular, MUTED);
+        bar(p, tx, y + rh * 0.78, tw, 7.0, (place.score.unwrap_or(0.0) / top) as f32, color);
+    }
+
+    // Few places leave room to say how there can be more.
+    if total + 1 < visible {
+        let mut y = list_top + total as f32 * (rh + gap) + 14.0;
+        if !own {
+            p.text_center(run_first, w / 2.0, y + 14.0, 20.0, Weight::Bold, TEXT);
+            y += 38.0;
+        }
+        for (k, line) in p.wrap(&tip, w - 4.0 * M, 16.0, Weight::Regular).iter().enumerate() {
+            p.text_center(line, w / 2.0, y + 10.0 + k as f32 * 24.0, 16.0, Weight::Regular, FAINT);
+        }
+    }
+    hints
+}
+
 // ---- Compare -----------------------------------------------------------
 
 fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
@@ -1443,26 +1607,7 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             lang.pick("至少要两份成绩才能对比。", "Comparing needs at least two results.")
         };
         p.text_center(msg, w / 2.0, h / 2.0 - 40.0, 22.0, Weight::Bold, TEXT);
-        let tip = if cfg!(target_os = "emscripten") {
-            lang.pick("网页版只列出这个浏览器里跑过的成绩。", "The web version lists results saved in this browser.")
-                .to_string()
-        } else if cfg!(feature = "gizlet-os") {
-            tr(
-                lang,
-                format!("把其他设备的 .json 成绩拷进主目录的「{}」文件夹即可跨设备对比。", store::SHARED_FOLDER),
-                format!(
-                    "Copy .json results into \"{}\" in this handheld's home folder to compare.",
-                    store::SHARED_FOLDER
-                ),
-            )
-        } else {
-            let dir = store::tilde(&store::results_dir().display().to_string());
-            tr(
-                lang,
-                format!("把其他设备的 .json 放进 {dir} 即可在此对比。"),
-                format!("Put .json results in {dir} to compare them here."),
-            )
-        };
+        let tip = more_results_tip(lang);
         for (k, line) in p.wrap(&tip, (w - 4.0 * M).min(760.0), 17.0, Weight::Regular).iter().enumerate() {
             p.text_center(line, w / 2.0, h / 2.0 + 10.0 + k as f32 * 26.0, 17.0, Weight::Regular, MUTED);
         }
@@ -1520,11 +1665,14 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         };
         let api_line = p.fit(&api_line, cw - 48.0, 15.0, Weight::Bold);
         p.text(&api_line, x + 24.0, TOP + 50.0, 15.0, Weight::Bold, color);
+        let reference = app.filtered_results().get(app.cmp[slot]).is_some_and(|s| s.reference);
         let sub = format!(
-            "{} · {} · {}",
+            "{}{} · {} · {} · {}",
+            if reference { lang.pick("参考 · ", "Reference · ") } else { "" },
             r.suite.key().to_uppercase(),
-            short_renderer(r.driver_renderer()),
-            short_time(&r.ran_at)
+            r.gpu_name(),
+            r.driver_name(),
+            local_time(&r.ran_at)
         );
         let sub = p.fit(&sub, cw - 48.0, 13.5, Weight::Regular);
         p.text(&sub, x + 24.0, TOP + 74.0, 13.5, Weight::Regular, MUTED);
@@ -1537,6 +1685,11 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     let rows_bottom = h - 80.0 - if show_notes { 28.0 } else { 0.0 };
     let mid = w / 2.0;
     let is_full = a.suite == Suite::Full || b.suite == Suite::Full;
+    // Where a test is missing on one side, the others still say who is faster.
+    let shared = a
+        .common(b)
+        .filter(|c| c.tests < c.of)
+        .map(|c| (tr(lang, format!("共同通过的 {} 项", c.tests), format!("The {} tests both passed", c.tests)), c));
 
     if app.cmp_detail {
         let list = if is_full { BenchTest::for_suite(Suite::Full) } else { BenchTest::for_suite(Suite::Basic) };
@@ -1615,8 +1768,8 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         }
     } else if !is_full {
         // Basic summary table (Composite + 6 tests)
-        let n = TestId::ALL.len() as f32 + 1.0;
-        let rh = (rows_bottom - rows_top) / n;
+        let first_test = 1 + usize::from(shared.is_some());
+        let rh = (rows_bottom - rows_top) / (TestId::ALL.len() + first_test) as f32;
         let draw_row = |p: &mut Painter,
                         i: usize,
                         label: &str,
@@ -1666,6 +1819,10 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             cb.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into()),
             cdiff,
         );
+        if let Some((label, common)) = &shared {
+            let [sa, sb] = [common.a, common.b].map(|v| format!("{v:.0}"));
+            draw_row(p, 1, label, Some(common.a), Some(common.b), sa, sb, common.delta());
+        }
         for (i, id) in TestId::ALL.into_iter().enumerate() {
             let bt = BenchTest::Basic(id);
             let (ta, tb) = (a.test(id), b.test(id));
@@ -1676,12 +1833,13 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                 Some(t) => t.status.as_str().into(),
                 None => "—".into(),
             };
-            draw_row(p, i + 1, test_name(lang, bt), va, vb, show(ta), show(tb), a.test_delta(b, bt));
+            draw_row(p, i + first_test, test_name(lang, bt), va, vb, show(ta), show(tb), a.test_delta(b, bt));
         }
     } else {
         // Full summary: Coverage + Official/Partial + commands + Group rollups
         let commands = [a.commands(), b.commands()];
-        let first_group = if commands == [None, None] { 2 } else { 3 };
+        let command_row = 2 + usize::from(shared.is_some());
+        let first_group = command_row + usize::from(commands != [None, None]);
         let rows = FullGroup::ALL.len() + first_group;
         let rh = (rows_bottom - rows_top) / rows as f32;
         let draw_line = |p: &mut Painter, i: usize, label: &str, sa: &str, sb: &str, delta: &str, dc: Color| {
@@ -1740,7 +1898,11 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                 FAINT
             },
         );
-        if first_group == 3 {
+        if let Some((label, common)) = &shared {
+            let [sa, sb] = [common.a, common.b].map(|v| format!("{v:.0}"));
+            draw_line(p, 2, label, &sa, &sb, &common.delta(), if common.a >= common.b { LIME } else { CYAN });
+        }
+        if first_group > command_row {
             let [sa, sb] = commands.map(|c| c.map_or("—".into(), CommandCoverage::ratio_str));
             let (delta, dc) = match commands {
                 [Some(x), Some(y)] if x.version == y.version => match i64::from(x.working) - i64::from(y.working) {
@@ -1749,7 +1911,7 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                 },
                 _ => ("—".to_string(), FAINT),
             };
-            draw_line(p, 2, lang.pick("可用的 API 命令", "Working API commands"), &sa, &sb, &delta, dc);
+            draw_line(p, command_row, lang.pick("可用的 API 命令", "Working API commands"), &sa, &sb, &delta, dc);
         }
         for (gi, g) in FullGroup::ALL.into_iter().enumerate() {
             let group_tests: Vec<FullTestId> = FullTestId::ALL.into_iter().filter(|t| t.spec().group == g).collect();

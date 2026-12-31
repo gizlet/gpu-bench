@@ -13,6 +13,7 @@
 //! gpu-bench --test KEY [--api API] [--seconds S] [--timeout T] [--json PATH] [--allow-software]
 //! gpu-bench --stress [SECONDS] [--api API] [--json PATH] [--allow-software]
 //! gpu-bench --compare A.json B.json                  compare two saved results
+//! gpu-bench --rank [PATH...] [--api API] [--suite S]  rank the saved results, or those in files and folders
 //! gpu-bench --list                                   list saved results
 //! gpu-bench --version
 //! ```
@@ -32,6 +33,7 @@ mod input;
 mod mesh;
 mod multisampler_rop;
 mod packed16_fbo;
+mod rank;
 mod result;
 mod score;
 mod split_indexed;
@@ -71,6 +73,7 @@ usage:
   gpu-bench --test KEY [--api API] [--seconds S] [--warmup W] [--timeout T]
                        [--json PATH] [--allow-software]
   gpu-bench --stress [SECONDS] [--api API] [--timeout T] [--json PATH] [--allow-software]
+  gpu-bench --rank [PATH...] [--api gles2|gles3|vulkan|all] [--suite basic|full]
   gpu-bench --compare A.json B.json | --list | --version
 
 apis:   gles2 (GLES 2.0), gles3 (GLES 3.0), vulkan (Vulkan 1.0 / SPIR-V 1.0), all
@@ -146,6 +149,11 @@ enum CliAction {
         json: Option<PathBuf>,
         allow_software: bool,
     },
+    Rank {
+        api: ApiSel,
+        suite: Option<Suite>,
+        paths: Vec<PathBuf>,
+    },
     Exit(i32),
 }
 
@@ -161,6 +169,7 @@ fn parse_cli(args: &[String]) -> CliAction {
     let mut is_probe_apis = false;
     let mut is_list_tests = false;
     let mut is_run_all = false;
+    let mut rank_paths: Option<Vec<PathBuf>> = None;
     let mut single_test: Option<BenchTest> = None;
     let mut stress_secs: Option<f64> = None;
 
@@ -225,6 +234,12 @@ fn parse_cli(args: &[String]) -> CliAction {
                         CliAction::Exit(1)
                     }
                 };
+            }
+            "--rank" => {
+                let paths: Vec<_> =
+                    args[i + 1..].iter().take_while(|v| !v.starts_with('-')).map(PathBuf::from).collect();
+                i += paths.len();
+                rank_paths = Some(paths);
             }
             "--worker" => is_worker = true,
             "--worker-probe" => is_worker_probe = true,
@@ -365,6 +380,9 @@ fn parse_cli(args: &[String]) -> CliAction {
     #[cfg(target_os = "emscripten")]
     let _ = (is_worker, is_worker_probe, preview_fd);
 
+    if let Some(paths) = rank_paths {
+        return CliAction::Rank { api: api_sel, suite, paths };
+    }
     if is_probe_apis {
         let api = match api_sel {
             ApiSel::One(a) => Some(a),
@@ -477,6 +495,40 @@ fn run_list_tests(api: Option<GraphicsApi>, suite: Option<Suite>) -> i32 {
             api::VULKAN_MIN_API_MAJOR,
             api::VULKAN_MIN_API_MINOR
         );
+    }
+    0
+}
+
+/// Prints the ranking of the saved results, or of those in `paths` alone.
+fn run_rank(api: ApiSel, suite: Option<Suite>, paths: &[PathBuf]) -> i32 {
+    let mut results = Vec::new();
+    for path in paths {
+        match store::read_all(path) {
+            Ok(found) => results.extend(found),
+            Err(e) => {
+                eprintln!("gpu-bench: {e}");
+                return 1;
+            }
+        }
+    }
+    if paths.is_empty() {
+        results = store::list();
+        results.extend(store::references());
+    }
+    let mut printed = false;
+    for api in
+        GraphicsApi::ALL.into_iter().filter(|a| matches!(api, ApiSel::Auto | ApiSel::All) || api == ApiSel::One(*a))
+    {
+        for suite in [Suite::Basic, Suite::Full].into_iter().filter(|s| suite.is_none_or(|wanted| wanted == *s)) {
+            let ranking = rank::rank(&results, api, suite, &[]);
+            if !ranking.places.is_empty() {
+                print!("{}{}", if printed { "\n" } else { "" }, rank::table(&ranking, &results, api, suite));
+                printed = true;
+            }
+        }
+    }
+    if !printed {
+        println!("no results of whole suites");
     }
     0
 }
@@ -805,6 +857,9 @@ fn main() {
         CliAction::ListTests { api, suite } => {
             std::process::exit(run_list_tests(api, suite));
         }
+        CliAction::Rank { api, suite, paths } => {
+            std::process::exit(run_rank(api, suite, &paths));
+        }
         #[cfg(not(target_os = "emscripten"))]
         CliAction::RunAll { api, suite, seconds, warmup, timeout, json, json_dir, allow_software } => {
             #[cfg(target_os = "macos")]
@@ -1007,6 +1062,8 @@ impl Main {
     fn setup_capture(&mut self) {
         let Some(cap) = &mut self.capture else { return };
         let app = &mut self.app;
+        app.api = std::env::var("GPU_BENCH_API").ok().and_then(|v| GraphicsApi::from_key(&v)).unwrap_or(app.api);
+        let suite = std::env::var("GPU_BENCH_SUITE").ok().and_then(|v| Suite::from_key(&v)).unwrap_or(Suite::Full);
         let api = app.api;
         let allow_sw = app.allow_software;
         // What is selected: a menu entry, or a test of the result.
@@ -1026,7 +1083,14 @@ impl Main {
                 app.res_expand = cap.scene == "details";
                 app.go(Screen::Result);
             }
-            "compare" => app.open_compare(None),
+            scene @ ("rank" | "compare") => {
+                app.open_rank(None);
+                app.rank_by(suite);
+                app.rank_at = focus.min(app.ranking.places.len().saturating_sub(1));
+                if let Some((a, b)) = app.rank_pair().filter(|_| scene == "compare") {
+                    app.open_compare(a, b, Screen::Rank);
+                }
+            }
             "cover" | "icon" => cap.scenery = work::create(TestId::Scene).ok(),
             _ => app.menu = focus,
         }
@@ -1137,7 +1201,7 @@ impl Main {
         let state = format!(
             "{:?}|{}|{}|{}|{}",
             self.app.screen,
-            self.app.results.len(),
+            self.app.own_results().count(),
             shown.map(|r| r.verified).unwrap_or(false),
             shown.and_then(|r| r.composite_now()).map(|c| format!("{c:.0}")).unwrap_or_default(),
             self.app.lang == text::Lang::Zh,
