@@ -1530,7 +1530,7 @@ impl VkEngine {
             let cur_seq = last_seq - back as u64;
             let cur_slot = (last_slot + RING_LEN - back) % RING_LEN;
             let prev_slot = (cur_slot + RING_LEN - 1) % RING_LEN;
-            let actual = self.read_stamp(ctx, cur_slot)?;
+            let stamp = self.read_stamp(ctx, cur_slot)?;
             let prev_img = self.readback_ring_rect(ctx, prev_slot, 0, 0, W as u32, H as u32)?;
             let px_at = |x: i32, y: i32| {
                 let x = x.clamp(0, W - 1) as usize;
@@ -1538,12 +1538,7 @@ impl VkEngine {
                 let i = (y * W as usize + x) * 4;
                 [prev_img[i], prev_img[i + 1], prev_img[i + 2]]
             };
-            let prev_stamp = px_at(4, 4);
-            let uvs = cpu_ref::chain_sample_uvs(cur_seq);
-            let p1 = px_at((uvs[0][0] * W as f32) as i32, (uvs[0][1] * H as f32) as i32);
-            let p2 = px_at((uvs[1][0] * W as f32) as i32, (uvs[1][1] * H as f32) as i32);
-            let p3 = px_at((uvs[2][0] * W as f32) as i32, (uvs[2][1] * H as f32) as i32);
-            if !cpu_ref::chain_link_valid(actual, prev_stamp, p1, p2, p3, cur_seq) {
+            if !cpu_ref::chain_link_matches(stamp, cur_seq, px_at) {
                 return Ok(false);
             }
         }

@@ -12,7 +12,7 @@
 //! first row of the image in both GLES and Vulkan), so the same op list and
 //! CPU model serve every API.
 
-use crate::cpu_ref::{H, W};
+use crate::cpu_ref::{texels_near, H, W};
 use crate::result::CheckSummary;
 use crate::score::FullTestId;
 use std::sync::OnceLock;
@@ -553,19 +553,9 @@ fn ring_color(texel: [u8; 4]) -> [u8; 3] {
     [r, g, b]
 }
 
-/// The atlas is wider and lower than the ring, so some samples lie closer than
-/// this to the next texel (in texels). There a GPU may take either one: the APIs
-/// promise only 4 bits below the pixel for a vertex, which moves a sample by up
-/// to 0.042 texels, and coordinates of 16 bits, as SwiftShader has them, add 0.013.
-const EDGE: f64 = 1.0 / 16.0;
-
-/// The texels that a pixel of the ring may show along one axis.
-fn texels_at(pixel: i32, atlas: i32, ring: i32) -> std::ops::RangeInclusive<i32> {
-    let scale = atlas as f64 / ring as f64;
-    texel_index(pixel, scale, -EDGE)..=texel_index(pixel, scale, EDGE)
-}
-
-/// Verifies every pixel of the clean probe frame (`rgba` row 0 = framebuffer row 0).
+/// Verifies every pixel of the clean probe frame (`rgba` row 0 = framebuffer row
+/// 0). The atlas is wider and lower than the ring, so some samples lie beside the
+/// edge of a texel, where either neighbour counts as right.
 pub fn verify_atlas_frame(rgba: &[u8], chain_ok: bool) -> CheckSummary {
     let tol = FullTestId::FboFeedbackAtlas.spec().tolerance;
     let (frame, atlas) = reference();
@@ -575,7 +565,8 @@ pub fn verify_atlas_frame(rgba: &[u8], chain_ok: bool) -> CheckSummary {
         if shown(&frame[at]) {
             return frame[at];
         }
-        let (columns, rows) = (texels_at(x, ATLAS_W, W), texels_at(y, ATLAS_H, H));
+        let texels = |pixel, atlas, ring| texels_near((pixel as f64 + 0.5) * atlas as f64 / ring as f64);
+        let (columns, rows) = (texels(x, ATLAS_W, W), texels(y, ATLAS_H, H));
         let mut colors = rows.flat_map(|ty| columns.clone().map(move |tx| ring_color(atlas.get(tx, ty))));
         colors.find(shown).unwrap_or(frame[at])
     })

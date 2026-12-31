@@ -239,18 +239,8 @@ impl FboRing {
             let cur_seq = last_seq - back as u64;
             let cur_slot = (last_slot + RING_LEN - back) % RING_LEN;
             let prev_slot = (cur_slot + RING_LEN - 1) % RING_LEN;
-            let actual = self.read_stamp(gl, cur_slot);
-            let prev_stamp = self.read_stamp(gl, prev_slot);
-            let uvs = cpu_ref::chain_sample_uvs(cur_seq);
-            let sample = |uv: [f32; 2]| {
-                let x = (uv[0] * W as f32).floor() as i32;
-                let y = (uv[1] * H as f32).floor() as i32;
-                self.read_pixel(gl, prev_slot, x, y)
-            };
-            let p1 = sample(uvs[0]);
-            let p2 = sample(uvs[1]);
-            let p3 = sample(uvs[2]);
-            if !cpu_ref::chain_link_valid(actual, prev_stamp, p1, p2, p3, cur_seq) {
+            let stamp = self.read_stamp(gl, cur_slot);
+            if !cpu_ref::chain_link_matches(stamp, cur_seq, |x, y| self.read_pixel(gl, prev_slot, x, y)) {
                 return false;
             }
         }

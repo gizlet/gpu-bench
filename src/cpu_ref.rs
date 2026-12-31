@@ -387,9 +387,31 @@ pub fn chain_expected_rgb(prev_stamp: [u8; 3], p1: [u8; 3], p2: [u8; 3], p3: [u8
     to_u8_rgb(out)
 }
 
+/// A sample this close to the edge of a texel, in texels, may get the one on
+/// either side. The APIs promise a vertex only 4 bits below the pixel, which
+/// shifts interpolated coordinates, and SwiftShader cuts a coordinate to 16 bits,
+/// about 1/100 of a texel here.
+const TEXEL_EDGE: f64 = 1.0 / 16.0;
+
+/// The texels that a sample at `at` may get along one axis, both in texels.
+pub fn texels_near(at: f64) -> std::ops::RangeInclusive<i32> {
+    (at - TEXEL_EDGE).floor() as i32..=(at + TEXEL_EDGE).floor() as i32
+}
+
+/// Whether the stamp of pass `seq` was made from the previous image, whose pixels `prev` reads.
+pub fn chain_link_matches(stamp: [u8; 3], seq: u64, mut prev: impl FnMut(i32, i32) -> [u8; 3]) -> bool {
+    let prev_stamp = prev(4, 4);
+    let samples = chain_sample_uvs(seq).map(|[u, v]| {
+        let (columns, rows) = (texels_near(u as f64 * W as f64), texels_near(v as f64 * H as f64));
+        rows.flat_map(|y| columns.clone().map(move |x| (x, y))).map(|(x, y)| prev(x, y)).collect::<Vec<_>>()
+    });
+    let [p1, p2, p3] = &samples;
+    p1.iter().any(|&a| p2.iter().any(|&b| p3.iter().any(|&c| chain_link_valid(stamp, prev_stamp, a, b, c, seq))))
+}
+
 /// Verifies that `stamp` is live (non-zero, within active band) and matches the
 /// chained output computed from the previous FBO's stamp + 3 interior points.
-pub fn chain_link_valid(
+fn chain_link_valid(
     actual_stamp: [u8; 3],
     prev_stamp: [u8; 3],
     p1: [u8; 3],
@@ -2857,6 +2879,20 @@ mod tests {
         assert!(chain_batches_live(&[[80, 90, 100], [110, 130, 150]]));
         assert!(!chain_batches_live(&[[80, 90, 100], [80, 90, 100]]));
         assert!(!chain_batches_live(&[[0, 0, 0]]));
+    }
+
+    #[test]
+    fn a_chain_sample_at_the_edge_of_a_texel_may_get_either_one() {
+        let prev = |x: i32, y: i32| [1, 2, 3].map(|c| (hash3(x as u32, y as u32, c) * 255.0) as u8);
+        let texels = chain_sample_uvs(38).map(|[u, v]| (u * W as f32, v * H as f32));
+        let [p1, p2, _] = texels.map(|(x, y)| prev(x as i32, y as i32));
+        // SwiftShader took column 217 for the third sample of this pass.
+        assert!((texels[2].0 - 218.0014).abs() < 0.001 && texels[2].1 as i32 == 217, "{texels:?}");
+        let stamp = |column| chain_expected_rgb(prev(4, 4), p1, p2, prev(column, 217), 38);
+        for (column, fine) in [(216, false), (217, true), (218, true), (219, false)] {
+            assert_eq!(chain_link_matches(stamp(column), 38, prev), fine, "column {column}");
+        }
+        assert!(!chain_link_matches(stamp(218), 39, prev), "the stamp of another pass");
     }
 
     #[test]
