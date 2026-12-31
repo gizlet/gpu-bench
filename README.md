@@ -113,6 +113,8 @@ cargo test -- --ignored the_gles_sweep_notices_every_stub
 cargo test -- --ignored the_vulkan_sweep_notices_every_stub
 ```
 
+The references of G13 come from an R36MAX2 with Mesa (GLES 26.3.2, PanVK 26.2.8) at 1008 MHz (CPU) and 480 MHz (GPU): 1000 points are what Mesa reaches there with GLES, or with Vulkan for `texel_buffer`. PanVK fails `draw_indirect` on Bifrost GPUs such as the Mali-G31. It fetches attributes that advance per instance `stride × firstVertex` bytes too far, so draws whose first vertex is not 0 get the values of other instances. That is a bug of the driver, not of the test, and the reason why Full on Vulkan has no official composite there.
+
 The other G13 tests measure the commands that no other test uses. All of their shapes lie on whole pixels, and after timing all 307,200 pixels are compared with a CPU model (`src/cpu_ref_g13.rs`) at a tolerance of 1 (2 for `fbo_ms_texture`). `tex_layer_update` records in `hw_route.layers` whether the layers were ETC2 or RGBA8: OpenGL before 4.3 and Vulkan devices without `textureCompressionETC2` get the same picture as RGBA8.
 
 ### G12 and other notes

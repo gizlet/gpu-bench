@@ -1005,8 +1005,8 @@ const FULL_SPECS: [FullSpec; 46] = [
         key: "api_commands",
         group: FullGroup::G13ApiCommands,
         unit: "K draws/s",
-        // Provisional v13 target, pending calibration on the reference board.
-        reference: 100.0,
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 85.0,
         tolerance: 1,
         es2_tolerance: 1,
         es2: TestMode::Core,
@@ -1023,8 +1023,8 @@ const FULL_SPECS: [FullSpec; 46] = [
         key: "program_pipeline",
         group: FullGroup::G13ApiCommands,
         unit: "K draws/s",
-        // Provisional v13 target, pending calibration on the reference board.
-        reference: 60.0,
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 28.0,
         tolerance: 1,
         es2_tolerance: 1,
         es2: TestMode::Na,
@@ -1041,8 +1041,8 @@ const FULL_SPECS: [FullSpec; 46] = [
         key: "tex_layer_update",
         group: FullGroup::G13ApiCommands,
         unit: "MTexels/s",
-        // Provisional v13 target, pending calibration on the reference board.
-        reference: 100.0,
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 60.0,
         tolerance: 1,
         es2_tolerance: 1,
         es2: TestMode::Na,
@@ -1059,8 +1059,8 @@ const FULL_SPECS: [FullSpec; 46] = [
         key: "fbo_ms_texture",
         group: FullGroup::G13ApiCommands,
         unit: "MPix/s",
-        // Provisional v13 target, pending calibration on the reference board.
-        reference: 30.0,
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 28.0,
         tolerance: 2,
         es2_tolerance: 2,
         es2: TestMode::Na,
@@ -1077,8 +1077,8 @@ const FULL_SPECS: [FullSpec; 46] = [
         key: "draw_indirect",
         group: FullGroup::G13ApiCommands,
         unit: "K draws/s",
-        // Provisional v13 target, pending calibration on the reference board.
-        reference: 60.0,
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 47.0,
         tolerance: 1,
         es2_tolerance: 1,
         es2: TestMode::Na,
@@ -1095,8 +1095,8 @@ const FULL_SPECS: [FullSpec; 46] = [
         key: "query_fence",
         group: FullGroup::G13ApiCommands,
         unit: "K queries/s",
-        // Provisional v13 target, pending calibration on the reference board.
-        reference: 20.0,
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 13.5,
         tolerance: 1,
         es2_tolerance: 1,
         es2: TestMode::Na,
@@ -1113,8 +1113,8 @@ const FULL_SPECS: [FullSpec; 46] = [
         key: "texel_buffer",
         group: FullGroup::G13ApiCommands,
         unit: "MTexels/s",
-        // Provisional v13 target, pending calibration on the reference board.
-        reference: 100.0,
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 70.0,
         tolerance: 1,
         es2_tolerance: 1,
         es2: TestMode::Na,
