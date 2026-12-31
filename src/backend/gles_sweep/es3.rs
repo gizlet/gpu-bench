@@ -473,6 +473,10 @@ fn queries(s: &mut Sweep) {
     s.judge_error(names[1], &[GL_INVALID_OPERATION]);
     result(s, q[2]);
     s.judge_error(names[2], &[GL_INVALID_OPERATION]);
+    // A query that nothing can end would still run when the context goes away.
+    if s.blocked(&names[3..], &names[1..2]) {
+        return;
+    }
 
     let before = gl!(s, glIsQuery(q[0]));
     let current = |s: &Sweep| {
