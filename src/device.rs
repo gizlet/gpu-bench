@@ -102,17 +102,29 @@ pub fn linux(d: &mut DeviceInfo, root: &Path) {
         .filter_map(|p| number(&p.join("scaling_max_freq")).or_else(|| number(&p.join("cpuinfo_max_freq"))))
         .max()
         .map(|khz| (khz / 1000) as u32);
-    d.gpu_max_mhz = entries(root, "sys/class/devfreq")
-        .iter()
-        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().contains("gpu")))
-        .filter_map(|p| number(&p.join("max_freq")))
-        .max()
-        .map(|hz| (hz / 1_000_000) as u32);
+    d.gpu_max_mhz = devfreq_max_mhz(root, "gpu");
+    // Gizlet OS says which memory clock its settings put in force, also where
+    // the kernel leaves the clock alone.
+    d.mem_max_mhz = std::fs::read(root.join("proc/device-tree/gizlet-freq/ram-active-max-mhz"))
+        .ok()
+        .and_then(|b| Some(u32::from_be_bytes(b.try_into().ok()?)))
+        .or_else(|| devfreq_max_mhz(root, "dmc"));
     d.memory_mib = read(root, "proc/meminfo").and_then(|t| {
         let kb: u64 =
             t.lines().find_map(|l| l.strip_prefix("MemTotal:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
         Some((kb / 1024) as u32)
     });
+}
+
+/// The highest clock that the devices with `name` in their name may run at.
+#[cfg(any(target_os = "linux", test))]
+fn devfreq_max_mhz(root: &Path, name: &str) -> Option<u32> {
+    entries(root, "sys/class/devfreq")
+        .iter()
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().contains(name)))
+        .filter_map(|p| number(&p.join("max_freq")))
+        .max()
+        .map(|hz| (hz / 1_000_000) as u32)
 }
 
 /// `4× Cortex-A35`, or `4× Cortex-A55 + 2× Cortex-A76` on mixed clusters.
@@ -346,7 +358,13 @@ mod tests {
         assert_eq!(d.cpu, "4× Cortex-A35");
         assert_eq!(d.cpu_max_mhz, Some(1416));
         assert_eq!(d.gpu_max_mhz, Some(560));
+        assert_eq!(d.mem_max_mhz, Some(786));
         assert_eq!(d.memory_mib, Some(981));
+        let tree = root.join("proc/device-tree/gizlet-freq");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join("ram-active-max-mhz"), 328u32.to_be_bytes()).unwrap();
+        linux(&mut d, &root);
+        assert_eq!(d.mem_max_mhz, Some(328));
         assert_eq!(hottest(&thermal_zones(&root)), Some(47900));
         let active = root.join("run/gizlet-launcher-release");
         let factory = root.join("run/gizlet-factory-version");

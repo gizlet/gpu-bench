@@ -10,6 +10,8 @@ pub const SHARED_FOLDER: &str = "Gizlet GPU Bench";
 pub struct Saved {
     /// Where it came from: a file path or `browser storage`.
     pub source: String,
+    /// Measured for this app and packed with it, not run by its user.
+    pub reference: bool,
     pub result: BenchResult,
 }
 
@@ -74,7 +76,7 @@ pub fn list() -> Vec<Saved> {
     {
         out.extend(web::load().into_iter().map(|mut result| {
             result.normalize_legacy();
-            Saved { source: "browser storage".into(), result }
+            Saved { source: "browser storage".into(), reference: false, result }
         }));
     }
     #[cfg(not(target_os = "emscripten"))]
@@ -92,12 +94,23 @@ pub fn list() -> Vec<Saved> {
                 if out.iter().any(|s| s.result == result) {
                     continue;
                 }
-                out.push(Saved { source: path.display().to_string(), result });
+                out.push(Saved { source: path.display().to_string(), reference: false, result });
             }
         }
     }
     out.sort_by(|a, b| b.result.ran_at.cmp(&a.result.ran_at));
     out
+}
+
+/// Results of known devices, packed with the app so that a first run has
+/// something to be compared with. `scripts/references.py` writes the file.
+pub fn references() -> Vec<Saved> {
+    let all: Vec<BenchResult> = serde_json::from_str(include_str!("references.json")).unwrap_or_default();
+    let saved = |mut result: BenchResult| {
+        result.normalize_legacy();
+        Saved { source: "built in".into(), reference: true, result }
+    };
+    all.into_iter().map(saved).collect()
 }
 
 /// `path` with the home folder written as `~`.
@@ -116,6 +129,33 @@ pub fn read(path: &std::path::Path) -> Option<BenchResult> {
     }
     result.normalize_legacy();
     Some(result)
+}
+
+/// The results in a file, or in the `.json` files of a folder, newest first.
+/// `--json` with several APIs writes a list into one file.
+pub fn read_all(path: &std::path::Path) -> Result<Vec<Saved>, String> {
+    let mut files = vec![path.to_path_buf()];
+    if path.is_dir() {
+        let entries = std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        files = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+    }
+    let mut out: Vec<Saved> = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let found: Vec<BenchResult> = serde_json::from_str(&text)
+            .or_else(|_| serde_json::from_str::<BenchResult>(&text).map(|r| vec![r]))
+            .unwrap_or_default();
+        let found = found.into_iter().filter(|r| r.app == crate::result::APP_ID).map(|mut result| {
+            result.normalize_legacy();
+            Saved { source: file.display().to_string(), reference: false, result }
+        });
+        out.extend(found);
+    }
+    if out.is_empty() {
+        return Err(format!("{}: no gpu-bench results", path.display()));
+    }
+    out.sort_by(|a, b| b.result.ran_at.cmp(&a.result.ran_at));
+    Ok(out)
 }
 
 #[cfg(target_os = "emscripten")]
@@ -148,6 +188,33 @@ mod web {
             Ok(())
         } else {
             Err("the browser refused to store the result".into())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{GraphicsApi, Suite};
+    use crate::rank::rank;
+    use crate::score::BenchTest;
+
+    #[test]
+    fn the_packed_references_cover_every_api_and_suite() {
+        let all = references();
+        for api in GraphicsApi::ALL {
+            for suite in [Suite::Basic, Suite::Full] {
+                let ranking = rank(&all, api, suite, &[]);
+                assert!(!ranking.places.is_empty(), "{api:?} {suite:?}");
+                assert_eq!(ranking.outdated, 0);
+            }
+        }
+        for s in &all {
+            let r = &s.result;
+            assert!(s.reference && !r.is_software() && r.is_whole_suite(), "{}", r.file_name());
+            // A reference has to be renewed when a test changes.
+            assert!(BenchTest::for_suite(r.suite).into_iter().all(|t| r.is_current(t)), "{}", r.file_name());
+            assert!(r.coverage.passed > 0 && !r.driver_name().is_empty() && !r.device.model.is_empty());
         }
     }
 }
