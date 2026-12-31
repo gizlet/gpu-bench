@@ -13,7 +13,7 @@ import sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
 version = int(re.search(r"BENCH_VERSION: u32 = (\d+);", (root / "src/score.rs").read_text())[1])
-DEVICE = ("platform", "model", "os", "kernel", "cpu", "cpu_max_mhz", "gpu_max_mhz", "memory_mib", "native_resolution")
+DEVICE = ("platform", "model", "os", "kernel", "cpu", "cpu_max_mhz", "gpu_max_mhz", "mem_max_mhz", "memory_mib", "native_resolution")
 TEST = ("group", "status", "mode", "render_path", "hw_route", "value", "unit", "score", "fps", "passes", "seconds", "verified",
         "native", "commands")
 

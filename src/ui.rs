@@ -1099,6 +1099,11 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             format!("Target: {}", res.api_target_dialect()),
         ));
     }
+    // Clock settings change a score a lot, so photos of this screen should tell them.
+    let clocks: Vec<String> = res.device.clock_limits().map(|(name, mhz)| format!("{name} {mhz}")).collect();
+    if !clocks.is_empty() {
+        meta_lines.push(format!("{} MHz", clocks.join(" / ")));
+    }
     meta_lines.push(local_time(&res.ran_at));
     for line in meta_lines {
         if line.is_empty() {
@@ -1563,7 +1568,7 @@ fn ranking(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         if r.device.platform != "gizlet-os" || r.driver().1.is_none() {
             sub.push(r.device.os.clone());
         }
-        sub.extend(r.device.gpu_max_mhz.map(|mhz| format!("{mhz} MHz")));
+        sub.extend(r.device.clocks());
         sub.extend(r.commands().map(|c| format!("{} {}", lang.pick("命令", "commands"), c.ratio_str())));
         sub.push(local_time(&r.ran_at).get(5..).unwrap_or_default().to_string());
         if place.runs > 1 {

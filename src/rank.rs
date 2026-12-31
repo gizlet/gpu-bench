@@ -39,9 +39,9 @@ impl Ranking {
     }
 }
 
-/// Two runs with the same setup measured the same thing. The clock limit is
-/// part of it, so an overclocked GPU has a place of its own.
-type Setup = (bool, String, String, String, String, Option<u32>);
+/// Two runs with the same setup measured the same thing. The clock limits are
+/// part of it, so a device has a place for each setting of its clocks.
+type Setup = (bool, String, String, String, String, Vec<(&'static str, u32)>);
 
 fn setup(s: &Saved) -> Setup {
     let r = &s.result;
@@ -49,7 +49,7 @@ fn setup(s: &Saved) -> Setup {
     // A driver that does not tell its version is as new as the system.
     let version = version.unwrap_or_else(|| r.device.os.clone());
     let device = format!("{} {}", r.device.short(), r.device.platform);
-    (s.reference, device, r.gpu_name(), driver, version, r.device.gpu_max_mhz)
+    (s.reference, device, r.gpu_name(), driver, version, r.device.clock_limits().collect())
 }
 
 pub fn same_setup(a: &Saved, b: &Saved) -> bool {
@@ -123,18 +123,19 @@ pub fn table(ranking: &Ranking, results: &[Saved], api: GraphicsApi, suite: Suit
             let common = best.filter(|_| i > 0).and_then(|b| r.common(b));
             let runs = if p.runs > 1 { format!(" (best of {})", p.runs) } else { String::new() };
             let origin = if results[p.at].reference { " (reference)" } else { "" };
+            let clocks = r.device.clocks().map(|c| format!(" · {c}")).unwrap_or_default();
             [
                 format!("{}", i + 1),
                 p.score.map_or("—".into(), |s| format!("{s:.0}{mark}")),
                 format!("{passed}/{of}"),
                 common.map_or("—".into(), |c| c.delta()),
                 format!("{} · {}", r.gpu_name(), r.driver_name()),
-                format!("{} · {}", r.device.short(), r.device.os),
+                format!("{}{clocks} · {}", r.device.short(), r.device.os),
                 format!("{}{runs}{origin}", crate::result::short_time(&r.ran_at)),
             ]
         })
         .collect();
-    let head = ["#", "score", "passed", "vs #1", "GPU · driver", "device · system", "ran at (UTC)"];
+    let head = ["#", "score", "passed", "vs #1", "GPU · driver", "device · CPU/GPU/RAM · system", "ran at (UTC)"];
     let width =
         |k: usize| rows.iter().map(|r| r[k].chars().count()).chain([head[k].chars().count()]).max().unwrap_or(0);
     let w: Vec<usize> = (0..head.len()).map(width).collect();
@@ -271,8 +272,10 @@ mod tests {
         packed.reference = true;
         let mut newer = full(1.0, MESA);
         newer.result.device.os = "Gizlet OS v0.33.0".into();
-        let results = [fast, packed, newer, full(0.9, MESA)];
-        assert_eq!(order(&results, &[]), [(0, 1), (1, 1), (2, 2)]);
+        let mut slow_memory = full(0.7, MESA);
+        slow_memory.result.device.mem_max_mhz = Some(328);
+        let results = [fast, packed, newer, full(0.9, MESA), slow_memory];
+        assert_eq!(order(&results, &[]), [(0, 1), (1, 1), (2, 2), (4, 1)]);
         // G31 does not tell its version, so the one of the system stands for it.
         let mut newer = full(1.0, G31);
         newer.result.device.os = "Gizlet OS v0.33.0".into();

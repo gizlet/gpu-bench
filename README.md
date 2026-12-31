@@ -174,13 +174,13 @@ Exit codes: `0` all applicable `PASS`; `1` fatal I/O error; `2` invalid argument
 
 After a run, or from **Ranking & Compare** in the menu, the ranking lists whole runs of one API and one suite. `--rank` prints the same as text, for the saved results or for files and folders.
 
-- Each combination of GPU, driver version, device and GPU clock limit has one place, held by its best run. The run that was just made always has a place of its own. A driver that does not tell its version, like G31, is told apart by the version of the system.
+- Each combination of GPU, driver version, device and clock limits (CPU, GPU and memory, such as `1008/480/328 MHz`) has one place, held by its best run. So runs with other clock settings or with another driver stand side by side. The run that was just made always has a place of its own. A driver that does not tell its version, like G31, is told apart by the version of the system.
 - Runs that passed every test come first, by their official composite. Runs with failed or missing tests follow, by the mean of the tests that they passed, in amber.
 - Percentages compare a run with the baseline: over the tests that both runs passed in the same way, with the weights of the composite. So a failed test neither hides nor distorts the difference, and the number of shared tests is shown when it is not all of them. The baseline is the run that was just made, or, from the menu, the place of this device's newest run. **Y** makes another place the baseline.
 - To compare several devices, copy their `.json` files into the results folder: `~/Gizlet GPU Bench` on Gizlet OS, `save/results` next to the desktop app, or `$GIZLET_SAVE_DIR/results`.
 - The app packs a few reference results, so that a first run already has something to be compared with. They are marked as reference and were made in the app itself.
 
-Results of older versions count for the tests that have not changed since (`BenchTest::since`). Version 13 only added G13, so runs of version 12 (app 0.3) still have their Basic composite, and are listed in Full with 39 of 45 tests on GLES 3.0. Runs of versions before 12 are left out.
+Results of older versions count for the tests that have not changed since (`BenchTest::since`). Basic is the same since app 0.2 (`bench_version: 2`), so all of its results since then are ranked together. Full of app 0.3 (`bench_version: 12`) has 39 of today's 45 tests on GLES 3.0, because version 13 only added G13. Older runs of Full are left out. Only results since app 0.4 tell the memory clock.
 
 ### Reading comparisons
 

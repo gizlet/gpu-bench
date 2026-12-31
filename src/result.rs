@@ -25,6 +25,9 @@ pub struct DeviceInfo {
     pub cpu_max_mhz: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_max_mhz: Option<u32>,
+    /// The memory clock, recorded since the app's version 0.4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_max_mhz: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_mib: Option<u32>,
     #[serde(default)]
@@ -52,6 +55,26 @@ impl DeviceInfo {
             short_renderer(&self.gl_renderer)
         } else {
             model.to_string()
+        }
+    }
+
+    /// The clock limits of CPU, GPU and memory, as far as they are known.
+    pub fn clock_limits(&self) -> impl Iterator<Item = (&'static str, u32)> {
+        [("CPU", self.cpu_max_mhz), ("GPU", self.gpu_max_mhz), ("RAM", self.mem_max_mhz)]
+            .into_iter()
+            .filter_map(|(name, mhz)| Some((name, mhz.filter(|m| *m > 0)?)))
+    }
+
+    /// The clock limits for lists, in the order of the system's settings:
+    /// `1008/480/328 MHz` for CPU, GPU and memory.
+    pub fn clocks(&self) -> Option<String> {
+        let known: Vec<_> = self.clock_limits().collect();
+        match known[..] {
+            [] => None,
+            [("CPU", _), ("GPU", _), ..] => {
+                Some(format!("{} MHz", known.iter().map(|(_, mhz)| mhz.to_string()).collect::<Vec<_>>().join("/")))
+            }
+            _ => Some(known.iter().map(|(name, mhz)| format!("{name} {mhz} MHz")).collect::<Vec<_>>().join(" · ")),
         }
     }
 
@@ -1021,6 +1044,7 @@ impl BenchResult {
         [
             ("CPU", self.device.cpu_max_mhz, other.device.cpu_max_mhz),
             ("GPU", self.device.gpu_max_mhz, other.device.gpu_max_mhz),
+            ("RAM", self.device.mem_max_mhz, other.device.mem_max_mhz),
         ]
         .into_iter()
         .filter_map(|(unit, a, b)| {
@@ -1713,6 +1737,12 @@ mod tests {
         assert_eq!(a.clock_differences(&b), ["CPU 1008 vs 1296 MHz"]);
         b.device.gpu_max_mhz = Some(560);
         assert_eq!(b.clock_differences(&a), ["CPU 1296 vs 1008 MHz", "GPU 560 vs 480 MHz"]);
+        assert_eq!((a.device.clocks(), DeviceInfo::default().clocks()), (Some("1008/480 MHz".into()), None));
+        (a.device.mem_max_mhz, b.device.mem_max_mhz) = (Some(328), Some(666));
+        assert_eq!(b.clock_differences(&a).last().unwrap(), "RAM 666 vs 328 MHz");
+        assert_eq!(a.device.clocks().unwrap(), "1008/480/328 MHz");
+        let desktop = DeviceInfo { cpu_max_mhz: Some(4500), gpu_max_mhz: Some(0), ..Default::default() };
+        assert_eq!(desktop.clocks().unwrap(), "CPU 4500 MHz");
         assert_eq!(a.summary_issue(&b), None);
         assert_eq!(a.composite_now(), b.composite_now());
     }
@@ -1988,7 +2018,7 @@ mod tests {
     }
 
     #[test]
-    fn runs_of_version_12_still_count_for_the_tests_that_did_not_change() {
+    fn runs_of_older_versions_still_count_for_the_tests_that_did_not_change() {
         let now = sample_full(1.0, GraphicsApi::Gles3, "now");
         let mut old = sample_full(1.2, GraphicsApi::Gles3, "old");
         old.bench_version = 12;
@@ -2001,11 +2031,16 @@ mod tests {
         let c = old.common(&now).unwrap();
         assert_eq!((c.tests, c.of, c.delta().as_str()), (39, 45, "+20%"));
 
+        // Version 2 had other tests in Full, but the same ones in Basic.
+        old.bench_version = 2;
+        assert!(old.composite_now().is_none() && old.partial_composite_now().is_none() && !old.is_whole_suite());
         let mut basic = sample_basic(1.0, GraphicsApi::Gles3);
-        basic.bench_version = 12;
-        assert!(basic.composite_now().is_some() && basic.is_whole_suite());
-        assert_eq!(basic.summary_issue(&sample_basic(1.0, GraphicsApi::Gles3)), None);
-        basic.bench_version = 2;
+        for version in [12, 2] {
+            basic.bench_version = version;
+            assert!(basic.composite_now().is_some() && basic.is_whole_suite());
+            assert_eq!(basic.summary_issue(&sample_basic(1.0, GraphicsApi::Gles3)), None);
+        }
+        basic.bench_version = 1;
         assert!(basic.composite_now().is_none() && !basic.is_whole_suite());
         assert_eq!(basic.passed_now(), (0, 6));
         assert_eq!(basic.summary_issue(&sample_basic(1.0, GraphicsApi::Gles3)), Some("VER DIFF"));

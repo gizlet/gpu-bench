@@ -1280,11 +1280,13 @@ impl BenchTest {
     }
 
     /// The `BENCH_VERSION` that gave this test its present workload. Runs of
-    /// that version and later ones measure the same thing.
+    /// that version and later ones measure the same thing. Version 2 came with
+    /// the app's 0.2, version 12 with 0.3 and version 13 with 0.4.
     pub fn since(self) -> u32 {
         match self {
+            BenchTest::Basic(_) => 2,
             BenchTest::Full(id) if id.spec().group == FullGroup::G13ApiCommands => 13,
-            _ => 12,
+            BenchTest::Full(_) => 12,
         }
     }
 
