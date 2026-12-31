@@ -440,8 +440,8 @@ fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         p.text(&tip, x1 + 22.0, TOP + ch - 36.0, 16.0, Weight::Bold, AMBER);
     } else {
         card(p, x1, TOP, w1, ch);
-        let latest_basic = app.latest_basic(app.api);
-        let latest_full = app.latest_full(app.api);
+        let latest_basic = app.latest(app.api, Suite::Basic);
+        let latest_full = app.latest(app.api, Suite::Full);
         let full_reserve = if let Some(full) = latest_full {
             let tag = format!("FULL {}", full.coverage.ratio_str());
             let fg = if full.coverage.all_passed() { LIME } else { AMBER };
@@ -457,8 +457,8 @@ fn home(app: &App, p: &mut Painter, c: &Controls) -> Hints {
 
         match (latest_basic, latest_full) {
             (Some(r), _) => {
-                let comp = r.composite_now().unwrap_or(0.0);
-                let nw = p.text(&format!("{comp:.0}"), x1 + 20.0, TOP + 44.0, 66.0, Weight::Display, LIME);
+                let comp = r.composite_now().map_or("—".into(), |c| format!("{c:.0}"));
+                let nw = p.text(&comp, x1 + 20.0, TOP + 44.0, 66.0, Weight::Display, LIME);
                 p.text(
                     lang.pick("Basic 综合分", "Basic score"),
                     x1 + 28.0 + nw,
@@ -646,16 +646,13 @@ fn pick(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     let start = if total <= visible { 0 } else { app.pick.saturating_sub(visible / 2).min(total - visible) };
     let gap = 8.0;
     let rh = ((list_h - gap * (visible.saturating_sub(1) as f32)) / visible as f32).min(78.0);
-    let latest = match app.pick_suite {
-        Suite::Basic => app.latest_basic(app.api),
-        Suite::Full => app.latest_full(app.api),
-    };
 
     for (vi, idx) in (start..(start + visible).min(total)).enumerate() {
         let t = tests[idx];
         let y = list_top + vi as f32 * (rh + gap);
         let focus = app.pick == idx;
-        let mode = latest.and_then(|r| r.test_any(t)).map_or_else(|| t.mode_for(app.api), |r| r.mode);
+        let latest = app.latest_test(app.api, t);
+        let mode = latest.map_or_else(|| t.mode_for(app.api), |r| r.mode);
         let ok = app.active_api().available && mode.is_applicable();
         if focus {
             focus_card(p, M, y, w - 2.0 * M, rh, if ok { LIME } else { CORAL });
@@ -683,7 +680,7 @@ fn pick(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         pill(p, right - mw, y + rh / 2.0, mode.label(), 14.0, mc, mbg);
         let mut text_right = right - mw - 14.0;
 
-        if let Some(tr_res) = latest.and_then(|r| r.test_any(t)) {
+        if let Some(tr_res) = latest {
             let s = match tr_res.status {
                 TestStatus::Pass => format!("PASS · {}", test_value_text(t, tr_res.value)),
                 other => other.as_str().to_string(),

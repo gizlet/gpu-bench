@@ -5,7 +5,7 @@ use crate::bench::{Plan, Runner};
 use crate::device::Thermo;
 use crate::input::{Button, Controls};
 use crate::rank::{rank, same_setup, Ranking};
-use crate::result::{BenchResult, DeviceInfo};
+use crate::result::{BenchResult, DeviceInfo, TestResult};
 use crate::score::{BenchTest, FullTestId, TestId};
 use crate::store::{self, Saved};
 use crate::text::Lang;
@@ -167,16 +167,19 @@ impl App {
         })
     }
 
-    /// Latest Basic result for `api` (with composite or any basic run).
-    pub fn latest_basic(&self, api: GraphicsApi) -> Option<&BenchResult> {
-        self.own_results()
-            .find(|r| r.api == api && r.suite == Suite::Basic && r.composite_now().is_some())
-            .or_else(|| self.own_results().find(|r| r.api == api && r.suite == Suite::Basic))
+    /// The newest run of a whole suite on `api`, or the newest one with a
+    /// composite if there is any.
+    pub fn latest(&self, api: GraphicsApi, suite: Suite) -> Option<&BenchResult> {
+        let runs = || self.own_results().filter(move |r| r.api == api && r.suite == suite && r.is_whole_suite());
+        match suite {
+            Suite::Basic => runs().find(|r| r.composite_now().is_some()).or_else(|| runs().next()),
+            Suite::Full => runs().next(),
+        }
     }
 
-    /// Latest Full result for `api`.
-    pub fn latest_full(&self, api: GraphicsApi) -> Option<&BenchResult> {
-        self.own_results().find(|r| r.api == api && r.suite == Suite::Full)
+    /// What the newest run of `test` on `api` gave, on its own or in its suite.
+    pub fn latest_test(&self, api: GraphicsApi, test: BenchTest) -> Option<&TestResult> {
+        self.own_results().filter(|r| r.api == api && r.is_current(test)).find_map(|r| r.test_any(test))
     }
 
     pub fn pick_tests(&self) -> Vec<BenchTest> {
@@ -604,6 +607,28 @@ mod tests {
         app.rank_from(Some(0));
         assert_eq!(app.ranking.places.iter().map(|p| p.at).collect::<Vec<_>>(), [1, 0]);
         assert_eq!((app.rank_at, app.rank_base, app.rank_pair()), (1, 0, Some((0, 1))));
+    }
+
+    #[test]
+    fn a_single_test_does_not_pass_for_a_whole_suite() {
+        let gles3 = |keep: Option<&str>, speed: f64| {
+            let mut r = sample_full(speed, GraphicsApi::Gles3, "OpenGL ES 3.1 Mesa 26.3.2");
+            r.tests.retain(|key, _| keep.is_none_or(|k| k == key));
+            r.finish();
+            r
+        };
+        let app = app_with(vec![gles3(Some("fbo_keep_load"), 2.0), gles3(None, 1.0)]);
+        let full = app.latest(GraphicsApi::Gles3, Suite::Full).unwrap();
+        assert_eq!(full.passed_now(), (45, 45));
+        assert!(app.latest(GraphicsApi::Gles3, Suite::Basic).is_none());
+        // The list of tests shows what each one gave last.
+        let speed = |id: FullTestId| {
+            app.latest_test(GraphicsApi::Gles3, BenchTest::Full(id)).unwrap().value / id.spec().reference
+        };
+        assert!(
+            (speed(FullTestId::FboKeepLoad) - 2.0).abs() < 1e-9 && (speed(FullTestId::FboMrtBlit) - 1.0).abs() < 1e-9
+        );
+        assert!(app.latest_test(GraphicsApi::Gles2, BenchTest::Full(FullTestId::FboKeepLoad)).is_none());
     }
 
     #[test]
