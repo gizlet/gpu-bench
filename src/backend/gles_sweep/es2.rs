@@ -394,7 +394,7 @@ fn copies(s: &mut Sweep) {
 /// context has. The second value is the color that it shows.
 pub(super) fn compressed_block(s: &Sweep, green: bool) -> Option<(GLenum, Vec<u8>, [u8; 4])> {
     const ASTC: GLenum = GL_COMPRESSED_RGBA_ASTC_4X4_KHR;
-    const DXT1: GLenum = 0x83F0;
+    const DXT1: GLenum = GL_COMPRESSED_RGB_S3TC_DXT1_EXT;
     let count = s.int(GL_NUM_COMPRESSED_TEXTURE_FORMATS).clamp(0, 512) as usize;
     let mut formats = vec![0; count + 16];
     unsafe { (s.ctx.gl.get_integerv)(GL_COMPRESSED_TEXTURE_FORMATS, formats.as_mut_ptr()) };

@@ -443,6 +443,26 @@ struct Faults {
 
 struct SimState {
     copy_tex: Img,
+    /// The finished atlas, as the ring samples it.
+    atlas: Img,
+}
+
+/// One pixel of a draw: the shader's color for the texel `t`, blended into `dst`.
+fn shade(d: &DrawOp, t: [u8; 4], dst: [u8; 4], alpha_leak: bool) -> [u8; 4] {
+    let [tf, df, bc] = [t, dst, BLEND_CONST].map(|p| p.map(|c| c as f32 / 255.0));
+    let mut out = dst;
+    for c in 0..3 {
+        let s = tf[c] * d.k[0] + tf[3] * d.k[1];
+        out[c] = q(match d.blend {
+            Blend::Replace => s,
+            Blend::Add => s + df[c],
+            Blend::AddConst => s + df[c] * bc[c],
+        });
+    }
+    if d.write_alpha || alpha_leak {
+        out[3] = q(tf[3]);
+    }
+    out
 }
 
 fn simulate(shift: i32, faults: Faults, state: &mut SimState) -> Vec<[u8; 3]> {
@@ -451,7 +471,6 @@ fn simulate(shift: i32, faults: Faults, state: &mut SimState) -> Vec<[u8; 3]> {
     let mut prod = Img::new(PROD_W, PROD_H, [0; 4]);
     let mut atlas = Img::new(ATLAS_W, ATLAS_H, [0; 4]);
     let mut ring = Img::new(W, H, [0; 4]);
-    let bc = BLEND_CONST.map(|c| c as f32 / 255.0);
     let mut copy_no = 0usize;
     for op in &geometry().ops {
         match op {
@@ -495,55 +514,70 @@ fn simulate(shift: i32, faults: Faults, state: &mut SimState) -> Vec<[u8; 3]> {
                             Source::CopyTex => state.copy_tex.get(tx, ty),
                             Source::Atlas => atlas.get(tx, ty),
                         };
-                        let tf = t.map(|c| c as f32 / 255.0);
-                        let s = [0, 1, 2].map(|c| tf[c] * d.k[0] + tf[3] * d.k[1]);
                         let img = match d.target {
                             Target::Producer => &mut prod,
                             Target::Atlas => &mut atlas,
                             Target::Ring => &mut ring,
                         };
-                        let dst = img.get(x, y);
-                        let df = dst.map(|c| c as f32 / 255.0);
-                        let mut out = dst;
-                        for c in 0..3 {
-                            out[c] = q(match d.blend {
-                                Blend::Replace => s[c],
-                                Blend::Add => s[c] + df[c],
-                                Blend::AddConst => s[c] + df[c] * bc[c],
-                            });
-                        }
-                        if d.write_alpha || faults.alpha_leak {
-                            out[3] = q(tf[3]);
-                        }
-                        img.set(x, y, out);
+                        img.set(x, y, shade(d, t, img.get(x, y), faults.alpha_leak));
                     }
                 }
             }
         }
     }
+    state.atlas = atlas;
     ring.px.iter().map(|p| [p[0], p[1], p[2]]).collect()
 }
 
 fn fresh_state() -> SimState {
-    SimState { copy_tex: Img::new(ATLAS_W, ATLAS_H, [0; 4]) }
+    let atlas = || Img::new(ATLAS_W, ATLAS_H, [0; 4]);
+    SimState { copy_tex: atlas(), atlas: atlas() }
 }
 
-/// Expected probe frame (shift 0), row 0 first, `W * H` RGB pixels.
-pub fn expected_frame() -> &'static [[u8; 3]] {
-    static F: OnceLock<Vec<[u8; 3]>> = OnceLock::new();
-    F.get_or_init(|| simulate(0, Faults::default(), &mut fresh_state()))
+/// The probe frame (shift 0), row 0 first, `W * H` RGB pixels, and the atlas behind it.
+fn reference() -> &'static (Vec<[u8; 3]>, Img) {
+    static F: OnceLock<(Vec<[u8; 3]>, Img)> = OnceLock::new();
+    F.get_or_init(|| {
+        let mut state = fresh_state();
+        let frame = simulate(0, Faults::default(), &mut state);
+        (frame, state.atlas)
+    })
+}
+
+/// The color of the ring for one texel of the atlas: all of its draws take the same one.
+fn ring_color(texel: [u8; 4]) -> [u8; 3] {
+    let [r, g, b, _] = geometry().ops.iter().fold([0; 4], |dst, op| match op {
+        Op::Draw(d) if d.target == Target::Ring => shade(d, texel, dst, false),
+        _ => dst,
+    });
+    [r, g, b]
+}
+
+/// The atlas is wider and lower than the ring, so some samples lie closer than
+/// this to the next texel (in texels). There a GPU may take either one: the APIs
+/// promise only 4 bits below the pixel for a vertex, which moves a sample by up
+/// to 0.042 texels, and coordinates of 16 bits, as SwiftShader has them, add 0.013.
+const EDGE: f64 = 1.0 / 16.0;
+
+/// The texels that a pixel of the ring may show along one axis.
+fn texels_at(pixel: i32, atlas: i32, ring: i32) -> std::ops::RangeInclusive<i32> {
+    let scale = atlas as f64 / ring as f64;
+    texel_index(pixel, scale, -EDGE)..=texel_index(pixel, scale, EDGE)
 }
 
 /// Verifies every pixel of the clean probe frame (`rgba` row 0 = framebuffer row 0).
 pub fn verify_atlas_frame(rgba: &[u8], chain_ok: bool) -> CheckSummary {
-    assert_eq!(rgba.len(), (W * H * 4) as usize);
     let tol = FullTestId::FboFeedbackAtlas.spec().tolerance;
-    let exp = expected_frame();
-    let pixels =
-        (0..H).flat_map(|y| (0..W).map(move |x| crate::cpu_ref::Probe::color(x, y, exp[(y * W + x) as usize], tol)));
-    crate::cpu_ref::evaluate_pixels(pixels, chain_ok, |x, y| {
-        let i = ((y * W + x) * 4) as usize;
-        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    let (frame, atlas) = reference();
+    crate::cpu_ref::verify_rgb_frame(tol, rgba, chain_ok, |x, y| {
+        let at = (y * W + x) as usize;
+        let shown = |c: &[u8; 3]| c.iter().zip(&rgba[at * 4..]).all(|(a, b)| a.abs_diff(*b) <= tol);
+        if shown(&frame[at]) {
+            return frame[at];
+        }
+        let (columns, rows) = (texels_at(x, ATLAS_W, W), texels_at(y, ATLAS_H, H));
+        let mut colors = rows.flat_map(|ty| columns.clone().map(move |tx| ring_color(atlas.get(tx, ty))));
+        colors.find(shown).unwrap_or(frame[at])
     })
 }
 
@@ -569,6 +603,10 @@ pub fn triangles_per_pass() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn expected_frame() -> &'static [[u8; 3]] {
+        &reference().0
+    }
 
     fn bad_pixels(a: &[[u8; 3]], b: &[[u8; 3]]) -> usize {
         let tol = FullTestId::FboFeedbackAtlas.spec().tolerance as i32;
@@ -658,6 +696,31 @@ mod tests {
         ] {
             let n = bad_pixels(exp, &simulate(0, f, &mut fresh_state()));
             assert!(n > 200, "{name}: only {n} pixels differ");
+        }
+    }
+
+    #[test]
+    fn samples_beside_the_edge_of_a_texel_may_take_the_next_one() {
+        let (frame, atlas) = reference();
+        // the ring of a GPU whose samples all land `off` texels beside their place
+        let ring = |off: f64| -> Vec<[u8; 3]> {
+            let (sx, sy) = (ATLAS_W as f64 / W as f64, ATLAS_H as f64 / H as f64);
+            let texel = |i| atlas.get(texel_index(i % W, sx, off), texel_index(i / W, sy, off));
+            (0..W * H).map(|i| ring_color(texel(i))).collect()
+        };
+        let missed = |ring: &[[u8; 3]]| {
+            let rgba: Vec<u8> = ring.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+            (W * H) as u32 - verify_atlas_frame(&rgba, true).probes_passed
+        };
+        assert!(ring(0.0) == *frame);
+        for off in [-0.05, 0.05] {
+            let moved = ring(off);
+            assert!(bad_pixels(&moved, frame) > 20_000, "{off} moves hardly any sample over an edge");
+            assert_eq!(missed(&moved), 0, "{off}");
+        }
+        for off in [-0.2, 0.2, 1.0] {
+            let n = missed(&ring(off));
+            assert!(n > 40_000, "{off}: only {n} pixels are noticed");
         }
     }
 

@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::cpu_ref_g12::{self as g12, CAP_PREFIX};
-use crate::result::{DepthFormat, ResolveRoute, SampleFilter};
+use crate::result::{BlockFormat, DepthFormat, ResolveRoute, SampleFilter};
 
 fn cap(msg: impl Into<String>) -> String {
     format!("{CAP_PREFIX}{}", msg.into())
@@ -278,7 +278,7 @@ impl GlesWorkload for G12Msaa {
 }
 
 // ============================================================================
-// G12.3 tex_compressed (ES2: ETC1 RGB8 OES; ES3/GL33: ETC2 RGB8 + ASTC 4x4 LDR)
+// G12.3 tex_compressed (ES2: ETC1 RGB8 OES, on the GPUs of PCs S3TC DXT1; ES3/GL33: ETC2 RGB8 + ASTC 4x4 LDR)
 // ============================================================================
 
 const TEXC_ES2_FS: &str = "
@@ -319,7 +319,10 @@ void main() {
 ";
 
 struct G12TexCompressed {
-    es2_etc1: bool,
+    /// One texture in place of two.
+    es2: bool,
+    /// GLES 2.0 without ETC1: the texture holds S3TC.
+    s3tc: bool,
     prog: GLuint,
     tex: [GLuint; 2],
     vbo: GLuint,
@@ -338,29 +341,37 @@ impl G12TexCompressed {
         let Some(ctex) = gl.compressed_tex_image_2d else {
             return Err(cap("glCompressedTexImage2D unavailable"));
         };
-        let es2_etc1 = ctx.dialect.is_es2();
+        let es2 = ctx.dialect.is_es2();
+        let s3tc = es2 && !has_extension_token(&ctx.extensions, "GL_OES_compressed_ETC1_RGB8_texture");
         let mut tex = [0u32; 2];
         let _ = drain_gl_errors(gl);
-        if es2_etc1 {
-            if !has_extension_token(&ctx.extensions, "GL_OES_compressed_ETC1_RGB8_texture") {
-                return Err(cap(format!("{} lacks ETC1 (GL_OES_compressed_ETC1_RGB8_texture)", ver_label(ctx))));
+        if es2 {
+            if s3tc && !has_extension_token(&ctx.extensions, "GL_EXT_texture_compression_s3tc") {
+                return Err(cap(format!(
+                    "{} lacks ETC1 (GL_OES_compressed_ETC1_RGB8_texture) and S3TC (GL_EXT_texture_compression_s3tc)",
+                    ver_label(ctx)
+                )));
             }
-            let data = g12::etc1_texture_bytes();
+            let (format, name, data) = if s3tc {
+                (GL_COMPRESSED_RGB_S3TC_DXT1_EXT, "S3TC DXT1", g12::dxt1_texture_bytes())
+            } else {
+                (GL_ETC1_RGB8_OES, "ETC1 RGB8", g12::etc1_texture_bytes())
+            };
             unsafe {
                 (gl.gen_textures)(1, &mut tex[0]);
                 (gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 1);
                 (gl.bind_texture)(GL_TEXTURE_2D, tex[0]);
-                ctex(GL_TEXTURE_2D, 0, GL_ETC1_RGB8_OES, 256, 256, 0, data.len() as GLsizei, data.as_ptr().cast());
+                ctex(GL_TEXTURE_2D, 0, format, 256, 256, 0, data.len() as GLsizei, data.as_ptr().cast());
                 (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR as GLint);
                 (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR as GLint);
                 (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT as GLint);
                 (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT as GLint);
                 if let Some(err) = drain_gl_errors(gl) {
                     (gl.delete_textures)(1, &tex[0]);
-                    return Err(cap(format!("glCompressedTexImage2D(ETC1 RGB8 OES) rejected with 0x{err:x}")));
+                    return Err(cap(format!("glCompressedTexImage2D({name}) rejected with 0x{err:x}")));
                 }
             }
-            eprintln!("[g12] tex_compressed: GL_ETC1_RGB8_OES 256x256 (8 taps/px), LINEAR");
+            eprintln!("[g12] tex_compressed: {name} 256x256 (8 taps/px), LINEAR");
         } else {
             let etc2_ok = !ctx.dialect.is_gl33()
                 || has_extension_token(&ctx.extensions, "GL_ARB_ES3_compatibility")
@@ -405,18 +416,19 @@ impl G12TexCompressed {
             );
         }
         let vs = format!("{}{}", sh::vs_header(ctx.dialect), sh::QUAD_VS);
-        let fs_body = if es2_etc1 { TEXC_ES2_FS } else { TEXC_FS };
+        let fs_body = if es2 { TEXC_ES2_FS } else { TEXC_FS };
         let fs = format!("{}{}", sh::fs_header(ctx.dialect), fs_body);
         let prog = gl.compile_program(&vs, &fs, &[(0, "aPos"), (1, "aUv")])?;
         let (vbo, ebo) = make_unit_quad(gl);
         Ok(Self {
-            es2_etc1,
+            es2,
+            s3tc,
             u_pos: gl.uloc(prog, c"uPosScaleBias"),
             u_uv: gl.uloc(prog, c"uUvLayer"),
             u_z: gl.uloc(prog, c"uZ"),
             u_params: gl.uloc(prog, c"uParams"),
             u_etc: gl.uloc(prog, c"uEtc"),
-            u_astc: if es2_etc1 { -1 } else { gl.uloc(prog, c"uAstc") },
+            u_astc: if es2 { -1 } else { gl.uloc(prog, c"uAstc") },
             prog,
             tex,
             vbo,
@@ -436,7 +448,7 @@ impl G12TexCompressed {
             (gl.active_texture)(GL_TEXTURE0);
             (gl.bind_texture)(GL_TEXTURE_2D, self.tex[0]);
             (gl.uniform1i)(self.u_etc, 0);
-            if !self.es2_etc1 {
+            if !self.es2 {
                 (gl.active_texture)(GL_TEXTURE0 + 1);
                 (gl.bind_texture)(GL_TEXTURE_2D, self.tex[1]);
                 (gl.uniform1i)(self.u_astc, 1);
@@ -449,7 +461,11 @@ impl G12TexCompressed {
 
 impl GlesWorkload for G12TexCompressed {
     fn hw_route(&self) -> Option<HwRoute> {
-        Some(HwRoute { filter: Some(SampleFilter::Linear), ..Default::default() })
+        let blocks = self.s3tc.then_some(BlockFormat::S3tcDxt1);
+        Some(HwRoute { filter: Some(SampleFilter::Linear), blocks, ..Default::default() })
+    }
+    fn frame_verifier(&self) -> Option<FrameVerifier> {
+        self.s3tc.then_some(g12::verify_texc_s3tc_frame)
     }
     fn per_pass(&self) -> f64 {
         g12::texc_taps_per_pass() / 1e6
@@ -464,7 +480,7 @@ impl GlesWorkload for G12TexCompressed {
     fn destroy(&mut self, gl: &GlFns) {
         unsafe {
             (gl.delete_program)(self.prog);
-            if self.es2_etc1 {
+            if self.es2 {
                 (gl.delete_textures)(1, &self.tex[0]);
             } else {
                 (gl.delete_textures)(2, self.tex.as_ptr());

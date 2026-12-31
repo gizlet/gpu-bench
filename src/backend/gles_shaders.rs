@@ -953,6 +953,30 @@ void main() {
 }
 ";
 
+/// `G5_UBO_ES2_FS` for WebGL 1, whose fragment shaders may index a uniform array
+/// only with constants and loop counters: loops search for the three entries.
+pub const G5_UBO_WEBGL_FS: &str = "
+VARY vec2 vUv;
+uniform vec4 uData[64];
+uniform vec4 uParams;
+void main() {
+    int cx = int(clamp(floor(vUv.x * 4.0), 0.0, 3.0));
+    int cy = int(clamp(floor(vUv.y * 4.0), 0.0, 3.0));
+    int cell = cy * 4 + cx;
+    int ph = int(uParams.x + 0.5);
+    int pidx = int(mod(float(cell + ph), 16.0));
+    int sidx = 16 + int(mod(float(cell * 2 + 1), 32.0));
+    int tidx = 48 + int(mod(float(cell), 15.0));
+    vec3 pal = vec3(0.0);
+    float sc = 0.0;
+    vec3 tail = vec3(0.0);
+    for (int i = 0; i < 16; i++) { if (i == pidx) { pal = uData[i].rgb; } }
+    for (int i = 16; i < 48; i++) { if (i == sidx) { sc = uData[i].x; } }
+    for (int i = 48; i < 64; i++) { if (i == tidx) { tail = uData[i].rgb; } }
+    FRAG = vec4(clamp(pal * sc + tail, 0.0, 1.0), 1.0);
+}
+";
+
 pub const G5_SKIN_ES3_VS: &str = "
 in vec3 aPos;
 in vec3 aNrm;
@@ -1266,6 +1290,25 @@ void main() {
     int cy = int(clamp(floor(vUv.y * 4.0), 0.0, 3.0));
     int idx = cy * 4 + cx;
     FRAG = vec4(uColors[idx].rgb, 1.0);
+}
+";
+
+/// `G8_KEEP_BASE_FS` for WebGL 1: a loop searches for the color, as in `G5_UBO_WEBGL_FS`.
+pub const G8_KEEP_BASE_WEBGL_FS: &str = "
+VARY vec2 vUv;
+uniform vec4 uParams;
+uniform vec4 uColors[16];
+void main() {
+    if (uParams.x > 0.5) {
+        FRAG = vec4(0.15, 0.25, 0.35, 1.0);
+        return;
+    }
+    int cx = int(clamp(floor(vUv.x * 4.0), 0.0, 3.0));
+    int cy = int(clamp(floor(vUv.y * 4.0), 0.0, 3.0));
+    int idx = cy * 4 + cx;
+    vec3 color = vec3(0.0);
+    for (int i = 0; i < 16; i++) { if (i == idx) { color = uColors[i].rgb; } }
+    FRAG = vec4(color, 1.0);
 }
 ";
 
