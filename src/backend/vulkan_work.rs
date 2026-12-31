@@ -3,7 +3,7 @@
 //!   `COLOR_ATTACHMENT_WRITE -> FRAGMENT_SHADER_READ` image memory barriers
 //! - Same-RenderPass `8×8` feedback chain stamp + staging readback fence
 //! - Precompiled SPIR-V 1.0 modules embedded via `build.rs` (zero runtime `glslc`)
-//! - All 6 Basic and all 33 applicable Full instruction, extension & frame-graph workloads
+//! - All 6 Basic and all 44 applicable Full instruction, extension, frame-graph & command workloads
 
 #![allow(clippy::too_many_arguments, dead_code)]
 
@@ -42,6 +42,13 @@ mod u32_multi;
 
 #[path = "vulkan_compact_mip.rs"]
 mod compact_mip;
+
+#[path = "vulkan_g13.rs"]
+mod g13;
+
+#[path = "vulkan_sweep.rs"]
+mod sweep;
+pub use sweep::run as try_commands;
 
 const BATCH_TARGET: f64 = 0.1;
 const MAX_BATCH: u32 = 20_000;
@@ -313,6 +320,28 @@ fn make_shader_module(ctx: &VkContext, words: &[u32]) -> Result<VkShaderModule, 
     Ok(m)
 }
 
+fn pipeline_layout(
+    ctx: &VkContext,
+    sets: &[VkDescriptorSetLayout],
+    ranges: &[VkPushConstantRange],
+) -> Result<VkPipelineLayout, String> {
+    let info = VkPipelineLayoutCreateInfo {
+        sType: VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        pNext: std::ptr::null(),
+        flags: 0,
+        setLayoutCount: sets.len() as u32,
+        pSetLayouts: sets.as_ptr(),
+        pushConstantRangeCount: ranges.len() as u32,
+        pPushConstantRanges: ranges.as_ptr().cast(),
+    };
+    let mut layout = VK_NULL_HANDLE;
+    let r = unsafe { (ctx.vk.create_pipeline_layout)(ctx.device, &info, std::ptr::null(), &mut layout) };
+    if r != VK_SUCCESS {
+        return Err(format!("vkCreatePipelineLayout failed: {}", vk_result_name(r)));
+    }
+    Ok(layout)
+}
+
 fn cmd_barrier_image(
     ctx: &VkContext,
     cmd: VkCommandBuffer,
@@ -502,6 +531,20 @@ fn create_pipeline_with_dyn_states(
     samples: VkFlags,
     dyn_states: &[u32],
 ) -> Result<VkPipeline, String> {
+    create_pipeline_masked(ctx, rp, subpass, layout, desc, samples, dyn_states, None)
+}
+
+/// `mask` has a bit for each sample that the pipeline may write.
+fn create_pipeline_masked(
+    ctx: &VkContext,
+    rp: VkRenderPass,
+    subpass: u32,
+    layout: VkPipelineLayout,
+    desc: &PipelineDesc,
+    samples: VkFlags,
+    dyn_states: &[u32],
+    mask: Option<&u32>,
+) -> Result<VkPipeline, String> {
     let vsm = make_shader_module(ctx, desc.vs)?;
     let fsm = match make_shader_module(ctx, desc.fs) {
         Ok(m) => m,
@@ -574,7 +617,7 @@ fn create_pipeline_with_dyn_states(
         polygonMode: VK_POLYGON_MODE_FILL,
         cullMode: desc.cull_mode,
         frontFace: desc.front_face,
-        depthBiasEnable: VK_FALSE,
+        depthBiasEnable: dyn_states.contains(&VK_DYNAMIC_STATE_DEPTH_BIAS) as VkBool32,
         depthBiasConstantFactor: 0.0,
         depthBiasClamp: 0.0,
         depthBiasSlopeFactor: 0.0,
@@ -587,7 +630,7 @@ fn create_pipeline_with_dyn_states(
         rasterizationSamples: samples,
         sampleShadingEnable: VK_FALSE,
         minSampleShading: 1.0,
-        pSampleMask: std::ptr::null(),
+        pSampleMask: mask.map_or(std::ptr::null(), |m| m),
         alphaToCoverageEnable: VK_FALSE,
         alphaToOneEnable: VK_FALSE,
     };
@@ -598,7 +641,11 @@ fn create_pipeline_with_dyn_states(
         depthTestEnable: if desc.depth_test { VK_TRUE } else { VK_FALSE },
         depthWriteEnable: if desc.depth_write { VK_TRUE } else { VK_FALSE },
         depthCompareOp: desc.depth_op,
-        depthBoundsTestEnable: VK_FALSE,
+        depthBoundsTestEnable: if dyn_states.contains(&VK_DYNAMIC_STATE_DEPTH_BOUNDS) {
+            ctx.features.raw[VK_FEATURE_DEPTH_BOUNDS]
+        } else {
+            VK_FALSE
+        },
         stencilTestEnable: if desc.stencil_test { VK_TRUE } else { VK_FALSE },
         front: desc.stencil_front,
         back: desc.stencil_back,
@@ -1005,21 +1052,7 @@ impl VkEngine {
     }
 
     fn make_pipe_layout(ctx: &VkContext, dsl: VkDescriptorSetLayout) -> Result<VkPipelineLayout, String> {
-        let ci = VkPipelineLayoutCreateInfo {
-            sType: VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-            pNext: std::ptr::null(),
-            flags: 0,
-            setLayoutCount: if dsl == VK_NULL_HANDLE { 0 } else { 1 },
-            pSetLayouts: if dsl == VK_NULL_HANDLE { std::ptr::null() } else { &dsl },
-            pushConstantRangeCount: 0,
-            pPushConstantRanges: std::ptr::null(),
-        };
-        let mut pl = VK_NULL_HANDLE;
-        let r = unsafe { (ctx.vk.create_pipeline_layout)(ctx.device, &ci, std::ptr::null(), &mut pl) };
-        if r != VK_SUCCESS {
-            return Err(format!("vkCreatePipelineLayout failed: {}", vk_result_name(r)));
-        }
-        Ok(pl)
+        pipeline_layout(ctx, if dsl == VK_NULL_HANDLE { &[] } else { std::slice::from_ref(&dsl) }, &[])
     }
 
     fn alloc_ds(
@@ -1995,6 +2028,15 @@ fn create_vk_workload(ctx: &VkContext, eng: &mut VkEngine, test: BenchTest) -> R
             | FullTestId::Tex3dArrayCube
             | FullTestId::ComputeSsbo),
         ) => g12::create(ctx, eng, id),
+        BenchTest::Full(
+            id @ (FullTestId::ApiCommands
+            | FullTestId::TexLayerUpdate
+            | FullTestId::FboMsTexture
+            | FullTestId::DrawIndirect
+            | FullTestId::QueryFence
+            | FullTestId::TexelBuffer),
+        ) => g13::create(ctx, eng, id),
+        BenchTest::Full(FullTestId::ProgramPipeline) => Err("a Vulkan pipeline always has all shader stages".into()),
         BenchTest::Full(FullTestId::FboFeedbackAtlas) => Ok(Box::new(atlas::VkFeedbackAtlas::new(ctx, eng)?)),
     }
 }

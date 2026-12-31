@@ -10,6 +10,7 @@
     clippy::missing_transmute_annotations
 )]
 
+use super::vulkan_table::{Commands, Level};
 use crate::api::{is_software_renderer, ApiAvailability, ApiInfo, GraphicsApi};
 use std::ffi::{c_char, c_void, CStr};
 
@@ -37,6 +38,9 @@ pub type VkPipelineCache = u64;
 pub type VkCommandPool = u64;
 pub type VkFence = u64;
 pub type VkSemaphore = u64;
+pub type VkEvent = u64;
+pub type VkQueryPool = u64;
+pub type VkBufferView = u64;
 
 pub type VkFlags = u32;
 pub type VkBool32 = u32;
@@ -112,11 +116,13 @@ pub const VK_FORMAT_R8G8B8A8_UINT: u32 = 41;
 pub const VK_FORMAT_R8G8B8A8_SRGB: u32 = 43;
 pub const VK_FORMAT_A8B8G8R8_UNORM_PACK32: u32 = 51;
 pub const VK_FORMAT_R16G16_UNORM: u32 = 77;
+pub const VK_FORMAT_R16G16_SINT: u32 = 82;
 pub const VK_FORMAT_R16G16_SFLOAT: u32 = 83;
 pub const VK_FORMAT_R16G16B16A16_SNORM: u32 = 92;
 pub const VK_FORMAT_R16G16B16A16_UINT: u32 = 95;
 pub const VK_FORMAT_R16G16B16A16_SINT: u32 = 96;
 pub const VK_FORMAT_R16G16B16A16_SFLOAT: u32 = 97;
+pub const VK_FORMAT_R32_UINT: u32 = 98;
 pub const VK_FORMAT_R32G32_SFLOAT: u32 = 103;
 pub const VK_FORMAT_R32G32B32_SFLOAT: u32 = 106;
 pub const VK_FORMAT_R32G32B32A32_SINT: u32 = 108;
@@ -208,6 +214,7 @@ pub const VK_COMPARE_OP_NEVER: u32 = 0;
 pub const VK_COMPARE_OP_LESS: u32 = 1;
 pub const VK_COMPARE_OP_EQUAL: u32 = 2;
 pub const VK_COMPARE_OP_LESS_OR_EQUAL: u32 = 3;
+pub const VK_COMPARE_OP_GREATER: u32 = 4;
 pub const VK_COMPARE_OP_ALWAYS: u32 = 7;
 
 pub const VK_STENCIL_OP_KEEP: u32 = 0;
@@ -425,6 +432,18 @@ pub struct VkMemoryBarrier {
     pub srcAccessMask: VkFlags,
     pub dstAccessMask: VkFlags,
 }
+
+/// Indices in `VkPhysicalDeviceFeatures` of features that single commands need.
+pub const VK_FEATURE_MULTI_DRAW_INDIRECT: usize = 9;
+pub const VK_FEATURE_DRAW_INDIRECT_FIRST_INSTANCE: usize = 10;
+pub const VK_FEATURE_DEPTH_BOUNDS: usize = 14;
+pub const VK_FEATURE_WIDE_LINES: usize = 15;
+const VK_FEATURES_OF_COMMANDS: [usize; 4] = [
+    VK_FEATURE_MULTI_DRAW_INDIRECT,
+    VK_FEATURE_DRAW_INDIRECT_FIRST_INSTANCE,
+    VK_FEATURE_DEPTH_BOUNDS,
+    VK_FEATURE_WIDE_LINES,
+];
 
 /// Hardware capabilities probed at device creation for the G12 workloads.
 #[derive(Clone, Debug, Default)]
@@ -1182,6 +1201,252 @@ pub struct VkSubmitInfo {
     pub pSignalSemaphores: *const VkSemaphore,
 }
 
+// ---- Structs that only the command sweep and the G13 workloads use ----
+
+pub const VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE: u32 = 6;
+pub const VK_STRUCTURE_TYPE_BIND_SPARSE_INFO: u32 = 7;
+pub const VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO: u32 = 9;
+pub const VK_STRUCTURE_TYPE_EVENT_CREATE_INFO: u32 = 10;
+pub const VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO: u32 = 11;
+pub const VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO: u32 = 13;
+pub const VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO: u32 = 17;
+pub const VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET: u32 = 36;
+pub const VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO: u32 = 41;
+
+pub const VK_ERROR_DEVICE_LOST: VkResult = -4;
+pub const VK_NOT_READY: VkResult = 1;
+pub const VK_TIMEOUT: VkResult = 2;
+pub const VK_EVENT_SET: VkResult = 3;
+pub const VK_EVENT_RESET: VkResult = 4;
+
+pub const VK_FORMAT_R32G32B32A32_UINT: u32 = 107;
+pub const VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT: VkFlags = 0x08;
+pub const VK_QUEUE_SPARSE_BINDING_BIT: VkFlags = 0x08;
+pub const VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT: VkFlags = 0x10;
+pub const VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT: VkFlags = 0x04;
+pub const VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT: VkFlags = 0x100;
+pub const VK_IMAGE_TILING_LINEAR: u32 = 1;
+pub const VK_FENCE_CREATE_SIGNALED_BIT: VkFlags = 0x01;
+pub const VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER: u32 = 4;
+pub const VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS: u32 = 1;
+pub const VK_COMMAND_BUFFER_LEVEL_SECONDARY: u32 = 1;
+pub const VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT: VkFlags = 0x02;
+pub const VK_QUERY_TYPE_OCCLUSION: u32 = 0;
+pub const VK_QUERY_TYPE_TIMESTAMP: u32 = 2;
+pub const VK_QUERY_RESULT_WAIT_BIT: VkFlags = 0x02;
+pub const VK_PRIMITIVE_TOPOLOGY_LINE_LIST: u32 = 1;
+pub const VK_DYNAMIC_STATE_LINE_WIDTH: u32 = 2;
+pub const VK_DYNAMIC_STATE_DEPTH_BIAS: u32 = 3;
+pub const VK_DYNAMIC_STATE_DEPTH_BOUNDS: u32 = 5;
+pub const VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK: u32 = 6;
+pub const VK_DYNAMIC_STATE_STENCIL_WRITE_MASK: u32 = 7;
+pub const VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT: VkFlags = 0x0002;
+pub const VK_PIPELINE_STAGE_VERTEX_INPUT_BIT: VkFlags = 0x0004;
+pub const VK_PIPELINE_STAGE_VERTEX_SHADER_BIT: VkFlags = 0x0008;
+pub const VK_PIPELINE_STAGE_HOST_BIT: VkFlags = 0x4000;
+pub const VK_ACCESS_INDIRECT_COMMAND_READ_BIT: VkFlags = 0x0001;
+pub const VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT: VkFlags = 0x0004;
+pub const VK_ACCESS_HOST_READ_BIT: VkFlags = 0x2000;
+pub const VK_ACCESS_HOST_WRITE_BIT: VkFlags = 0x4000;
+
+#[repr(C)]
+pub struct VkLayerProperties {
+    pub layerName: [c_char; 256],
+    pub specVersion: u32,
+    pub implementationVersion: u32,
+    pub description: [c_char; 256],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkImageFormatProperties {
+    pub maxExtent: VkExtent3D,
+    pub maxMipLevels: u32,
+    pub maxArrayLayers: u32,
+    pub sampleCounts: VkFlags,
+    pub maxResourceSize: VkDeviceSize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkSparseImageFormatProperties {
+    pub aspectMask: VkFlags,
+    pub imageGranularity: VkExtent3D,
+    pub flags: VkFlags,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkSparseImageMemoryRequirements {
+    pub formatProperties: VkSparseImageFormatProperties,
+    pub imageMipTailFirstLod: u32,
+    pub imageMipTailSize: VkDeviceSize,
+    pub imageMipTailOffset: VkDeviceSize,
+    pub imageMipTailStride: VkDeviceSize,
+}
+
+#[repr(C)]
+pub struct VkBindSparseInfo {
+    pub sType: u32,
+    pub pNext: *const c_void,
+    pub waitSemaphoreCount: u32,
+    pub pWaitSemaphores: *const VkSemaphore,
+    pub bufferBindCount: u32,
+    pub pBufferBinds: *const c_void,
+    pub imageOpaqueBindCount: u32,
+    pub pImageOpaqueBinds: *const c_void,
+    pub imageBindCount: u32,
+    pub pImageBinds: *const c_void,
+    pub signalSemaphoreCount: u32,
+    pub pSignalSemaphores: *const VkSemaphore,
+}
+
+#[repr(C)]
+pub struct VkMappedMemoryRange {
+    pub sType: u32,
+    pub pNext: *const c_void,
+    pub memory: VkDeviceMemory,
+    pub offset: VkDeviceSize,
+    pub size: VkDeviceSize,
+}
+
+/// Also `VkEventCreateInfo`, which has the same fields.
+#[repr(C)]
+pub struct VkSemaphoreCreateInfo {
+    pub sType: u32,
+    pub pNext: *const c_void,
+    pub flags: VkFlags,
+}
+pub type VkEventCreateInfo = VkSemaphoreCreateInfo;
+
+#[repr(C)]
+pub struct VkQueryPoolCreateInfo {
+    pub sType: u32,
+    pub pNext: *const c_void,
+    pub flags: VkFlags,
+    pub queryType: u32,
+    pub queryCount: u32,
+    pub pipelineStatistics: VkFlags,
+}
+
+#[repr(C)]
+pub struct VkBufferViewCreateInfo {
+    pub sType: u32,
+    pub pNext: *const c_void,
+    pub flags: VkFlags,
+    pub buffer: VkBuffer,
+    pub format: u32,
+    pub offset: VkDeviceSize,
+    pub range: VkDeviceSize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkImageSubresource {
+    pub aspectMask: VkFlags,
+    pub mipLevel: u32,
+    pub arrayLayer: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkSubresourceLayout {
+    pub offset: VkDeviceSize,
+    pub size: VkDeviceSize,
+    pub rowPitch: VkDeviceSize,
+    pub arrayPitch: VkDeviceSize,
+    pub depthPitch: VkDeviceSize,
+}
+
+#[repr(C)]
+pub struct VkPipelineCacheCreateInfo {
+    pub sType: u32,
+    pub pNext: *const c_void,
+    pub flags: VkFlags,
+    pub initialDataSize: usize,
+    pub pInitialData: *const c_void,
+}
+
+#[repr(C)]
+pub struct VkCopyDescriptorSet {
+    pub sType: u32,
+    pub pNext: *const c_void,
+    pub srcSet: VkDescriptorSet,
+    pub srcBinding: u32,
+    pub srcArrayElement: u32,
+    pub dstSet: VkDescriptorSet,
+    pub dstBinding: u32,
+    pub dstArrayElement: u32,
+    pub descriptorCount: u32,
+}
+
+#[repr(C)]
+pub struct VkCommandBufferInheritanceInfo {
+    pub sType: u32,
+    pub pNext: *const c_void,
+    pub renderPass: VkRenderPass,
+    pub subpass: u32,
+    pub framebuffer: VkFramebuffer,
+    pub occlusionQueryEnable: VkBool32,
+    pub queryFlags: VkFlags,
+    pub pipelineStatistics: VkFlags,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkPushConstantRange {
+    pub stageFlags: VkFlags,
+    pub offset: u32,
+    pub size: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkBufferCopy {
+    pub srcOffset: VkDeviceSize,
+    pub dstOffset: VkDeviceSize,
+    pub size: VkDeviceSize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkImageResolve {
+    pub srcSubresource: VkImageSubresourceLayers,
+    pub srcOffset: VkOffset3D,
+    pub dstSubresource: VkImageSubresourceLayers,
+    pub dstOffset: VkOffset3D,
+    pub extent: VkExtent3D,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkClearAttachment {
+    pub aspectMask: VkFlags,
+    pub colorAttachment: u32,
+    pub clearValue: VkClearValue,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkClearRect {
+    pub rect: VkRect2D,
+    pub baseArrayLayer: u32,
+    pub layerCount: u32,
+}
+
+#[repr(C)]
+pub struct VkBufferMemoryBarrier {
+    pub sType: u32,
+    pub pNext: *const c_void,
+    pub srcAccessMask: VkFlags,
+    pub dstAccessMask: VkFlags,
+    pub srcQueueFamilyIndex: u32,
+    pub dstQueueFamilyIndex: u32,
+    pub buffer: VkBuffer,
+    pub offset: VkDeviceSize,
+    pub size: VkDeviceSize,
+}
+
 // ---- Function Table ----
 
 pub struct VkFns {
@@ -1359,8 +1624,12 @@ pub struct VkFns {
     pub cmd_dispatch: Option<unsafe extern "system" fn(VkCommandBuffer, u32, u32, u32)>,
 }
 
+type GetProcAddr = unsafe extern "system" fn(*mut c_void, *const c_char) -> *const c_void;
+
 pub struct VkContext {
     pub vk: VkFns,
+    get_instance_proc_addr: GetProcAddr,
+    get_device_proc_addr: GetProcAddr,
     pub instance: VkInstance,
     pub physical: VkPhysicalDevice,
     pub device: VkDevice,
@@ -1379,10 +1648,28 @@ pub struct VkContext {
     pub fmt_r8g8_unorm: VkFlags,
     pub fmt_r8g8b8a8_srgb: VkFlags,
     pub g12: VkG12Caps,
+    /// The features that are enabled.
+    pub features: VkPhysicalDeviceFeatures,
     pub info: ApiInfo,
 }
 
 impl VkContext {
+    /// The address of any command.
+    pub fn load(&self, level: Level, name: &CStr) -> *const c_void {
+        unsafe {
+            match level {
+                Level::global => (self.get_instance_proc_addr)(std::ptr::null_mut(), name.as_ptr()),
+                Level::instance => (self.get_instance_proc_addr)(self.instance, name.as_ptr()),
+                Level::device => (self.get_device_proc_addr)(self.device, name.as_ptr()),
+            }
+        }
+    }
+
+    /// All commands, for the ones that `vk` does not name.
+    pub fn commands(&self) -> Commands {
+        Commands::load(&|level, name| self.load(level, name))
+    }
+
     pub fn find_memory_type(&self, type_bits: u32, required: VkFlags) -> Result<u32, String> {
         for i in 0..self.mem_props.memoryTypeCount {
             if (type_bits & (1 << i)) != 0
@@ -1486,8 +1773,7 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
                 "Vulkan 加载器缺少 vkGetInstanceProcAddr 符号".into(),
             ));
         }
-        let get_inst_proc: unsafe extern "system" fn(VkInstance, *const c_char) -> *const c_void =
-            std::mem::transmute(get_inst_proc_raw);
+        let get_inst_proc: GetProcAddr = std::mem::transmute(get_inst_proc_raw);
 
         macro_rules! global_fn {
             ($name:literal) => {{
@@ -1599,8 +1885,7 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             *const c_void,
             *mut VkDevice,
         ) -> VkResult = inst_fn!("vkCreateDevice");
-        let get_dev_proc: unsafe extern "system" fn(VkDevice, *const c_char) -> *const c_void =
-            inst_fn!("vkGetDeviceProcAddr");
+        let get_dev_proc: GetProcAddr = inst_fn!("vkGetDeviceProcAddr");
 
         let mut phys_count = 0u32;
         let res = enum_phys(instance, &mut phys_count, std::ptr::null_mut());
@@ -1710,6 +1995,9 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
                         } else if s == "VK_EXT_vertex_attribute_divisor" {
                             dev_exts.push(c"VK_EXT_vertex_attribute_divisor".as_ptr());
                             has_attrib_divisor = true;
+                        } else if s == "VK_KHR_storage_buffer_storage_class" {
+                            // naga's storage buffers use it. Drivers accept them without it, too.
+                            dev_exts.push(c"VK_KHR_storage_buffer_storage_class".as_ptr());
                         }
                     }
                 }
@@ -1728,6 +2016,10 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
         // 20 = textureCompressionETC2, 21 = textureCompressionASTC_LDR (G12 tex_compressed)
         req_feats.raw[20] = avail_feats.raw[20];
         req_feats.raw[21] = avail_feats.raw[21];
+        // For the command sweep and G13: multiDrawIndirect, drawIndirectFirstInstance, depthBounds and wideLines
+        for i in VK_FEATURES_OF_COMMANDS {
+            req_feats.raw[i] = avail_feats.raw[i];
+        }
 
         let prio = 1.0f32;
         let qci = VkDeviceQueueCreateInfo {
@@ -1955,6 +2247,8 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
 
         Ok(VkContext {
             vk,
+            get_instance_proc_addr: get_inst_proc,
+            get_device_proc_addr: get_dev_proc,
             instance,
             physical,
             device,
@@ -1973,6 +2267,7 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             fmt_r8g8_unorm,
             fmt_r8g8b8a8_srgb,
             g12,
+            features: req_feats,
             info,
         })
     }

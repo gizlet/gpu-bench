@@ -17,7 +17,7 @@ Press **L1 / R1** in the UI (or pass `--api gles2|gles3|vulkan|all`) to switch A
 - **Zero link-time Vulkan dependency & crash isolation**: `libvulkan.so.1` is loaded only at runtime inside an isolated probe/worker child process. If the loader is missing, `vkCreateInstance` fails, or an ICD crashes/hangs, Vulkan cleanly reports `UNAVAILABLE` with the exact `VkResult`/signal while GLES 2.0 and GLES 3.0 continue working normally.
 - **Hardware-only by default**: Software rasterizers (`llvmpipe`, `Lavapipe`, `softpipe`, `swrast`, `SwiftShader`, `VK_PHYSICAL_DEVICE_TYPE_CPU`) are rejected by default so CPU fallbacks never masquerade as GPU scores. Pass `--allow-software` explicitly for headless CI smoke tests.
 
-## Suites: Basic (6) & Full (12 Groups / 39 Tests)
+## Suites: Basic (6) & Full (13 Groups / 46 Tests)
 
 Every timed test renders into a **4-FBO ring** (`640×480` off-screen) with an in-pass `8×8` feedback chain stamp sampling 3 pseudo-random pixels from the previous ring slot plus a batch-end pixel readback fence. Skipping passes, stalling the pipeline, or ignoring `glFinish` breaks the chain and fails the test. After timing, a clean probe pass checks deterministic CPU-predicted pixels (failing pixels record exact `(x, y)`, expected vs actual RGB, and max Δ).
 
@@ -32,37 +32,37 @@ Every timed test renders into a **4-FBO ring** (`640×480` off-screen) with an i
 | `tex_bw` | Texture bandwidth | Two mipmapped 1024² textures, 4 trilinear samples/pixel | MTexels/s | 10% |
 | `combined_scene` | Combined scene | 3D ground, 64 rocks, 320 additive sparks, HUD (+ native FPS in UI) | FPS | 15% |
 
-### Full Suite (12 groups, 39 coverage + throughput tests)
+### Full Suite (13 groups, 46 coverage + throughput tests)
 
 | Group | Weight | Test Key | ES2 | ES3 | VK 1.0 | Unit | Coverage Focus |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| G1 FP32 Math | 7.92% | `alu_fp32_trans` | CORE | CORE | CORE | MPix/s | `sin`/`cos`/`atan`/`exp2`/`log2`/`pow`/`inversesqrt`/`smoothstep` |
+| G1 FP32 Math | 7.13% | `alu_fp32_trans` | CORE | CORE | CORE | MPix/s | `sin`/`cos`/`atan`/`exp2`/`log2`/`pow`/`inversesqrt`/`smoothstep` |
 | | | `alu_fp32_special` | CORE | CORE | CORE | MPix/s | FMA chain, `step`/`sign`/`abs`, safe `normalize`, `mat3`/`mat4` |
-| G2 Branch & Loop | 7.92% | `cf_branch_div` | CORE | CORE | CORE | MPix/s | 4-level nested `if/else` forcing 2×2 quad divergence |
+| G2 Branch & Loop | 7.13% | `cf_branch_div` | CORE | CORE | CORE | MPix/s | 4-level nested `if/else` forcing 2×2 quad divergence |
 | | | `cf_loop_dynamic` | REDUCED | CORE | CORE | MPix/s | Dynamic uniform-bounded loop with `break`/`continue` |
-| G3 Funcs, Ternary & PP | 6.16% | `cf_func_inout` | CORE | CORE | CORE | MPix/s | 4-deep functions, `in`/`out`/`inout`, structs, overloads, local arrays |
+| G3 Funcs, Ternary & PP | 5.54% | `cf_func_inout` | CORE | CORE | CORE | MPix/s | 4-deep functions, `in`/`out`/`inout`, structs, overloads, local arrays |
 | | | `cf_ternary_select` | CORE | CORE | CORE | MPix/s | Nested `?:`, `lessThan`/`any`/`all`, `&&`/`||` short-circuit isolation |
 | | | `cf_preprocessor` | CORE | CORE | N/A | MPix/s | GLSL preprocessor: empty/object/fn/nested macros, comma args, `F (x)` vs `F(x)`, non-recursive expansion, `defined`, `#if`/`#elif`/`#ifdef`/`#ifndef`/`#undef`, `\` line splice, unknown `#extension : warn`/`: disable` (Vulkan uses precompiled SPIR-V) |
-| G4 Int & Bitwise | 7.04% | `alu_int_arith` | N/A | CORE | CORE | MPix/s | 32-bit `int`/`uint` `+ - * / %`, signed negatives, VS→FS `flat` int |
+| G4 Int & Bitwise | 6.34% | `alu_int_arith` | N/A | CORE | CORE | MPix/s | 32-bit `int`/`uint` `+ - * / %`, signed negatives, VS→FS `flat` int |
 | | | `alu_bitwise_pack` | N/A | CORE | CORE | MPix/s | `& \| ^ ~`, signed/unsigned `<< >>`, `floatBitsToUint`/`uintBitsToFloat` |
-| G5 UBO & Skinning | 7.92% | `mem_ubo_std140` | REDUCED | CORE | CORE | MPix/s | 4 KiB `std140` UBO mixed alignment + VS/FS dynamic indexing |
+| G5 UBO & Skinning | 7.13% | `mem_ubo_std140` | REDUCED | CORE | CORE | MPix/s | 4 KiB `std140` UBO mixed alignment + VS/FS dynamic indexing |
 | | | `mem_skinning_bones` | REDUCED | CORE | CORE | MTris/s | 64×`mat4` 4-bone vertex skinning (8,000 tris) + depth test |
-| G6 Textures & Mips | 9.68% | `tex_multi_sampler` | CORE | CORE | CORE | MTexels/s | 8 concurrent `sampler2D` units, `REPEAT`/`CLAMP`/`MIRRORED`, 192×144 NPOT |
+| G6 Textures & Mips | 8.71% | `tex_multi_sampler` | CORE | CORE | CORE | MTexels/s | 8 concurrent `sampler2D` units, `REPEAT`/`CLAMP`/`MIRRORED`, 192×144 NPOT |
 | | | `tex_formats_swizzle` | N/A | CORE | CORE | MTexels/s | `R8`/`RG8`/`RGBA8`/`SRGB8_ALPHA8`/`RGBA16F` + BGRA/R001 swizzle |
 | | | `tex_mipmap_lod` | REDUCED | CORE | CORE | MTexels/s | `textureLod`/`textureGrad`/`texelFetch`, `sampler2DArray`, `samplerCube` |
 | | | `compact_tex_fbo_mip` | N/A | CORE | CORE | MTexels/s | `R8`/`RG8`/`RGB565`/`SRGB8_A8` FBOs, `RGBA16F` HDR sample, mid-frame unattached `R8`/`RG8`/`RGB565`/`RGBA4444` uploads & mip 0..3 generation (`glGenerateMipmap` / `vkCmdBlitImage`) |
-| G7 ROP & Derivatives | 8.80% | `rop_blend_modes` | REDUCED | CORE | CORE | MPix/s | Separate RGB/A blend factors, `ADD`/`SUB`/`REV_SUB`/`MIN`/`MAX`, `colorMask` |
+| G7 ROP & Derivatives | 7.92% | `rop_blend_modes` | REDUCED | CORE | CORE | MPix/s | Separate RGB/A blend factors, `ADD`/`SUB`/`REV_SUB`/`MIN`/`MAX`, `colorMask` |
 | | | `rop_stencil_scissor` | CORE | CORE | CORE | MPix/s | Two-sided stencil (`REPLACE`/`INCR`/`INVERT`) + depth + 16 scissors |
 | | | `rop_discard_deriv` | REDUCED | CORE | CORE | MPix/s | Alpha-cutout `discard` Early-Z safety + `dFdx`/`dFdy`/`fwidth` |
-| G8 FBO/MRT/KeepLoad | 7.92% | `fbo_mrt_blit` | N/A | CORE | CORE | MPix/s | 4-MRT (3×`RGBA8` + `RG16F`) resolve + FBO/Image Blit 2× scale |
+| G8 FBO/MRT/KeepLoad | 7.13% | `fbo_mrt_blit` | N/A | CORE | CORE | MPix/s | 4-MRT (3×`RGBA8` + `RG16F`) resolve + FBO/Image Blit 2× scale |
 | | | `fbo_keep_load` | CORE | CORE | CORE | MPix/s | TBDR cross-pass `LOAD_OP_LOAD` color+depth preservation |
-| G9 Instancing & Geom | 5.28% | `geom_instancing_id` | N/A | CORE | CORE | MTris/s | `gl_InstanceID`/`VertexID`, divisor 1 & 2, `FLOAT`/`HALF_FLOAT`/`UNORM8` |
+| G9 Instancing & Geom | 4.75% | `geom_instancing_id` | N/A | CORE | CORE | MTris/s | `gl_InstanceID`/`VertexID`, divisor 1 & 2, `FLOAT`/`HALF_FLOAT`/`UNORM8` |
 | | | `geom_indexed_restart` | REDUCED | CORE | CORE | MTris/s | 32-bit/16-bit indices, Primitive Restart strip gaps, CW/CCW backface cull |
 | | | `u32_index_multivbo_fmt` | N/A | CORE | CORE | MTris/s | >65,536-vertex `u32` index buffer + 4 SoA VBOs (`HALF_FLOAT×4`, `SNORM16×4`, `UNORM16×2`, instanced `UNORM8×4`) |
-| G10 Extensions & Fallbacks | 9.68% | `ext_fbfetch_blend` | CORE | CORE | CORE | MPix/s | 4-layer nonlinear FB-dependent blend: `EXT_shader_framebuffer_fetch` / 5-subpass `subpassLoad` single-pass, else 2-FBO ping-pong fallback |
+| G10 Extensions & Fallbacks | 8.71% | `ext_fbfetch_blend` | CORE | CORE | CORE | MPix/s | 4-layer nonlinear FB-dependent blend: `EXT_shader_framebuffer_fetch` / 5-subpass `subpassLoad` single-pass, else 2-FBO ping-pong fallback |
 | | | `ext_copy_subrect` | CORE | CORE | CORE | MPix/s | 12 chained non-aligned/overlapping sub-rect copies: `CopyImageSubData` / `vkCmdCopyImage`, else `glBlitFramebuffer` / ES2 quad fallback |
 | | | `rop_blend_extended` | CORE | CORE | CORE | MPix/s | 6-layer 4-quadrant constant-color/alpha & dual-source blend: 1-draw `EXT_blend_func_extended` / `dualSrcBlend`, else 2-draw fallback |
-| G11 Frame-Graph & Streaming | 9.68% | `fbo_multipass_chain` | CORE | CORE | CORE | MPix/s | 12-pass engine frame-graph: 3D scene → downsample → bright pass → 4-pass Gaussian blur → Keep-Load bloom & depth overlay → scissored grade → upscale |
+| G11 Frame-Graph & Streaming | 8.71% | `fbo_multipass_chain` | CORE | CORE | CORE | MPix/s | 12-pass engine frame-graph: 3D scene → downsample → bright pass → 4-pass Gaussian blur → Keep-Load bloom & depth overlay → scissored grade → upscale |
 | | | `stream_dynamic_draw` | CORE | CORE | CORE | MTris/s | Per-pass 28B compact dynamic VBO streaming (`SNORM8` normals) across 32 indexed draws with 4-texture & uniform churn |
 | | | `shader_ubershader` | REDUCED | CORE | CORE | MPix/s | High-register-pressure ubershader (16 tiles / 6,144 tris) cycling 4 runtime feature bitmasks (4-bone skinning, 3 lights, dual-lobe spec/Fresnel, exp fog, 3×3 grade) |
 | | | `fbo_feedback_atlas` | CORE | CORE | CORE | MPix/s | 480×272 producer → 864×272 atlas → 6 framebuffer→texture sub-rect copies (257×137 … 129×64; `glCopyTexSubImage2D` / `vkCmdCopyImage`) each sampled straight back into the same atlas with RGB-only writes, scissor and replace / `ONE,ONE` / `ONE,CONSTANT_COLOR` blends → alpha-folding composite into the ring |
@@ -70,13 +70,20 @@ Every timed test renders into a **4-FBO ring** (`640×480` off-screen) with an i
 | | | `packed16_fbo_es2` | CORE | CORE | CORE | MPix/s | 16-bit packed textures (`565`/`4444`/`5551`), offscreen `RGB565` FBO, 6 unpacked vertex streams, versionless GLSL ES 1.00, `gl_FragColor` read-after-write, `mat3` column assignment & `distance()` |
 | | | `multisampler_dynamic_rop` | CORE | CORE | CORE | MPix/s | 3 `COMBINED_IMAGE_SAMPLER` bindings (`A8B8G8R8_UNORM_PACK32` + 1-layer `2D_ARRAY` FBO view), `BOTTOM_OF_PIPE` + `MEMORY_READ\|WRITE` dep, dynamic blend constants & stencil ref, `TRIANGLE_FAN` |
 | | | `voxel_compact_instanced` | N/A | CORE | CORE | MTris/s | 16 static + 2 per-frame dynamic terrain chunks (12B compact unnormalized integer attrs on ES3; mandatory `SINT16×4`/`UINT8×2`/`UINT8×4` on VK), `flat`/cutout `discard`, 24 instanced boxes (`gl_InstanceID`) in same FBO pass + HUD bars |
-| G12 Hardware Features | 12% | `shader_reg_pressure` | CORE | CORE | CORE | MPix/s | >64 (80) simultaneously live independent floats × 6 non-linear permuted rounds (register allocation / spill); full 640×480 frame submitted as 30 × 16-row scissor bands |
+| G12 Hardware Features | 10.8% | `shader_reg_pressure` | CORE | CORE | CORE | MPix/s | >64 (80) simultaneously live independent floats × 6 non-linear permuted rounds (register allocation / spill); full 640×480 frame submitted as 30 × 16-row scissor bands |
 | | | `fbo_msaa_resolve` | N/A | CORE | CORE | MPix/s | 4× MSAA RGBA8 + depth: depth-tested opaque + blended half-pixel-edge rects, hardware resolve (`glBlitFramebuffer` / subpass resolve attachment) |
 | | | `tex_compressed` | CORE | CORE | CORE | MTexels/s | Hardware compressed texture sampling (ES2: `GL_ETC1_RGB8_OES` pure ETC1; ES3/VK: ETC2 RGB8 + ASTC 4×4 LDR; no CPU decode) |
 | | | `tex_3d_array_cube` | N/A | CORE | CORE | MTexels/s | 3D trilinear, 2D array, cube, and depth-compare `sampler2DShadow` 3×3 PCF on a shadow map re-rendered every pass |
 | | | `compute_ssbo` | N/A | CORE¹ | CORE | MPix/s | Compute SSBO write → barrier → cross-workgroup gather + shared-memory exchange → `imageStore` → fragment `texelFetch` |
+| G13 API Commands | 10% | `api_commands` | CORE | CORE | CORE | K draws/s | Every command of the API is called and judged by what it did (ES 2.0: 142, ES 3.1: 314, Vulkan 1.0: 137), then 768 draws per pass, each with uniforms or push constants of its own |
+| | | `program_pipeline` | N/A | CORE¹ | N/A | K draws/s | 4 vertex and 6 fragment programs from `glCreateShaderProgramv`, combined by 24 program pipelines and by `glUseProgramStages` between draws, `glProgramUniform*`, `glActiveShaderProgram` |
+| | | `tex_layer_update` | N/A | CORE | CORE | MTexels/s | Partial ETC2 updates of 8 array layers (`glCompressedTexSubImage3D` / `vkCmdCopyBufferToImage`), clears of single layers (`glFramebufferTextureLayer` / `vkCmdClearColorImage`), copies into layers (`glCopyTexSubImage3D` / `vkCmdCopyImage`) |
+| | | `fbo_ms_texture` | N/A | CORE¹ | CORE | MPix/s | 4× multisample texture (`glTexStorage2DMultisample`): the sample mask gives each sample its own picture, the shader reads all four with `texelFetch` |
+| | | `draw_indirect` | N/A | CORE¹ | CORE | K draws/s | 384 indirect draws of 2 instances, every other one indexed, each with another vertex buffer binding (`glBindVertexBuffer` + `glVertexAttribFormat`, `vkCmdBindVertexBuffers`) |
+| | | `query_fence` | N/A | CORE | CORE | K queries/s | 256 occlusion queries per pass. GLES reads the results four passes later behind a fence and streams them into an unsynchronized mapping, Vulkan copies them on the GPU (`vkCmdCopyQueryPoolResults`) |
+| | | `texel_buffer` | N/A | N/A | CORE | MTexels/s | A buffer read as texels (`vkCreateBufferView`) and changed by `vkCmdCopyBuffer`, `vkCmdUpdateBuffer` and `vkCmdFillBuffer`; the depth image is cleared by `vkCmdClearDepthStencilImage` |
 
-G1–G11 group weights are the v3 weights × 0.88 so G12 takes 12%; raw per-test reference values are unchanged. ¹ `compute_ssbo` on GLES needs an OpenGL ES 3.1 context (OpenGL 4.3 on desktop); GLES 3.0-only drivers report it as `FAIL` (`capability_missing`). G12 never substitutes software or reduced paths: a missing feature (4× samples, ETC2/ASTC, sampled depth format, compute queue, …) fails the test with the exact missing capability, and the formats actually used are logged as `[g12] …` lines on the worker's stderr.
+G1–G12 group weights are the former weights × 0.9 so that G13 takes 10%; raw per-test reference values are unchanged. ¹ needs an OpenGL ES 3.1 context (on desktop OpenGL 4.3 for `compute_ssbo`, 4.1 for `program_pipeline`, 4.0 for `draw_indirect`, 3.3 for `fbo_ms_texture`); GLES 3.0-only drivers report these tests as `FAIL` (`capability_missing`). G12 never substitutes software or reduced paths: a missing feature (4× samples, ETC2/ASTC, sampled depth format, compute queue, …) fails the test with the exact missing capability, and the formats actually used are logged as `[g12] …` lines on the worker's stderr.
 
 Version 6 restores workgroup execution scope for GLSL `barrier()` in the generated Vulkan compute shader. The entire 8×8 workgroup must see shared writes before the peer exchange. The older generated shader could read a zero from a neighboring invocation. After timing, GLES and Vulkan check all 307,200 pixels of the clean compute frame at the original tolerance. Re-run `compute_ssbo` and Full on both drivers to compare v6 scores.
 
@@ -90,7 +97,29 @@ Version 5 splits each register-pressure frame into 30 full-width tile rows. Vers
 
 `fbo_feedback_atlas` (G11; added in `bench_version: 7`, current geometry since `bench_version: 8`) models the post-processing pattern of emulator-style renderers: copy part of the framebuffer into a separate texture with `glCopyTexSubImage2D` (GLES 2.0 / 3.0) or `vkCmdCopyImage` (Vulkan, with explicit `TRANSFER_SRC` / `TRANSFER_DST` / `SHADER_READ_ONLY` barriers), then immediately sample it back into the same framebuffer. The six sample-back draws use 80 / 24 / 30 / 24 / 80 / 80 indexed triangles; rounds 1, 2, 5 and 6 draw geometry that exactly covers their region inside a broad 480×272 scissor (as engines do), so triangle bounds alone decide coverage, while rounds 3 and 4 overrun by 2 px and rely on a tight scissor. Each of the six rounds copies a region that the previous round just drew, the producer samples its source with a different texel shift on every timed pass (0 only on the probe frame), and the atlas alpha is never rewritten (RGB-only colour mask) and is folded into the final RGB. A skipped, misplaced or reordered copy, an ignored scissor, pixels rasterised outside the triangle bounds or a colour-mask leak therefore changes the frame. Instead of probes, the whole 640×480 probe frame (307,200 pixels, tolerance 6) is compared against an independent CPU model of every copy, blend and 8-bit rounding (`src/cpu_ref_atlas.rs`); `GPU_BENCH_TEST_FAULT=skip_copy` drops one copy as a self-test of that check, and the usual `skip_pass` fault breaks the ring chain. The route is recorded as `render_path` `copy_tex_sub_image` (GLES) or `copy_image` (Vulkan); both are `CORE`. Its 45 MPix/s reference (≈1.374 MPix written and 2,226 indexed triangles per pass) is provisional and not yet calibrated on hardware; reference set `r36s-v30-v4.2` reflects the 33-test distribution, with every earlier reference unchanged.
 
-G12 requirements and per-API differences (`bench_version: 12`, reference `r36s-v30-v4.5`). All five tests are `CORE` wherever they run and verify the same pixels, but the hardware route differs between APIs and drivers (resolve method, depth format, filter, band submission), so each result records it in `hw_route`; Compare shows `PATH DIFF` instead of a percentage when two runs took different routes. `shader_reg_pressure`'s reference (0.10 MPix/s) was calibrated on R36MAX2 with Mesa 26.3.2 (Panfrost GLES 0.067–0.091, PanVK 0.191 MPix/s); other G12 references are provisional:
+### Every API command (`api_commands`, `bench_version: 13`)
+
+A driver can hand out an address for a command that it does not have: libglvnd returns a stub that does nothing. So `api_commands` calls each command and looks at what it did. A command works when a pixel that it drew, a value that it wrote or the error that the specification asks for can be seen. This happens before the timed part, in a context or on a device of its own.
+
+- The report names the commands that fail, and why. A command that can only be seen through another one that fails is listed as `needs …`, so the list points at the culprit.
+- If a command does not work, the test is a `FAIL` of the kind `commands_missing` and the timed part is skipped. The result file has the numbers and names in `commands` (`version`, `total`, `working`, `failed`, `unclear`). The result screen, Compare and the CLI show them.
+- GLES 2.0 is judged by its 142 commands, GLES 3.x by those of the version that the driver offers up to ES 3.1 (314), and Vulkan by the 137 of version 1.0 (`src/backend/gles_table.rs` and `vulkan_table.rs`, generated from Khronos' XML). Desktop OpenGL is judged by the ES commands that its version has, 291 for OpenGL 4.1. Browsers skip this part.
+- A few commands promise nothing that can be seen, such as `glFlush` or `vkDestroyBuffer`. They count as working when they are there and do no harm.
+
+Two ignored tests check the check, also on a software driver. They replace every command by a stub, one at a time, and the sweep has to blame that command and no other:
+
+```sh
+cargo test -- --ignored the_gles_sweep_notices_every_stub
+cargo test -- --ignored the_vulkan_sweep_notices_every_stub
+```
+
+The references of G13 come from an R36MAX2 with Mesa (GLES 26.3.2, PanVK 26.2.8) at 1008 MHz (CPU) and 480 MHz (GPU): 1000 points are what Mesa reaches there with GLES, or with Vulkan for `texel_buffer`. PanVK fails `draw_indirect` on Bifrost GPUs such as the Mali-G31. It fetches attributes that advance per instance `stride × firstVertex` bytes too far, so draws whose first vertex is not 0 get the values of other instances. That is a bug of the driver, not of the test, and the reason why Full on Vulkan has no official composite there.
+
+The other G13 tests measure the commands that no other test uses. All of their shapes lie on whole pixels, and after timing all 307,200 pixels are compared with a CPU model (`src/cpu_ref_g13.rs`) at a tolerance of 1 (2 for `fbo_ms_texture`). `tex_layer_update` records in `hw_route.layers` whether the layers were ETC2 or RGBA8: OpenGL before 4.3 and Vulkan devices without `textureCompressionETC2` get the same picture as RGBA8.
+
+### G12 and other notes
+
+G12 requirements and per-API differences (since `bench_version: 12`, reference `r36s-v30-v4.5`). All five tests are `CORE` wherever they run and verify the same pixels, but the hardware route differs between APIs and drivers (resolve method, depth format, filter, band submission), so each result records it in `hw_route`; Compare shows `PATH DIFF` instead of a percentage when two runs took different routes. `shader_reg_pressure`'s reference (0.10 MPix/s) was calibrated on R36MAX2 with Mesa 26.3.2 (Panfrost GLES 0.067–0.091, PanVK 0.191 MPix/s); other G12 references are provisional:
 
 | Test | GLES 2.0 | GLES 3.0 / 3.1 | Vulkan 1.0 | Differences between APIs |
 | --- | --- | --- | --- | --- |
@@ -100,7 +129,7 @@ G12 requirements and per-API differences (`bench_version: 12`, reference `r36s-v
 | `tex_3d_array_cube` | N/A | ES 3.0, `DEPTH_COMPONENT16` compare texture | sampled + depth-attachment format: `D16_UNORM` → `D24_UNORM_S8_UINT` (depth-only view) → `D32_SFLOAT` | After timing, the CPU checks all 307,200 RGB pixels, including layer changes, cube faces and PCF edges. The expected colors are the same for every depth format because compare references stay at least 0.05 from caster depths. Earlier v8 builds checked 16 points. `check.probes_total` identifies the coverage. |
 | `compute_ssbo` | N/A | **ES 3.1** (OpenGL 4.3 desktop); ES 3.0-only contexts FAIL `capability_missing` | 1.0 core compute on the graphics queue family | GLES uses `glMemoryBarrier`; Vulkan uses pipeline barriers with explicit `GENERAL` ↔ `SHADER_READ_ONLY` transitions. |
 
-The worker requests an ES 3.1 context only for `compute_ssbo` (falling back to 3.0, which then reports the missing capability); every other test keeps its ES 2.0 / 3.0 context, so `api_version`/driver labels for other tests are unchanged.
+The worker requests an ES 3.1 context only for `compute_ssbo`, `program_pipeline`, `fbo_ms_texture`, `draw_indirect` and the command checks of `api_commands` (falling back to 3.0, which then reports the missing capability); every other test keeps its ES 2.0 / 3.0 context, so `api_version`/driver labels for other tests are unchanged.
 
 G10 records the actual `render_path` in the result JSON after pipeline creation. The handheld and CLI show `REDUCED` for ping-pong rendering, blits, textured quads and two-draw blending. These paths still run the GPU workload and verify its pixels. Their scores describe that route and do not certify the corresponding extension. Comparisons show `PATH DIFF` when the routes differ or only one file records a route. A GL error left by a measured batch fails verification even if the clean probe succeeds.
 
@@ -148,7 +177,7 @@ The CLI and Compare screen keep raw measurements visible. `VER DIFF` means the w
 
 ## Schema v2 Results & Privacy
 
-Results are saved as `<suite>-<api>-<device>-<YYYYMMDD>-<HHMMSS>.json` (`schema: 2`, `bench_version: 12`, backward-compatible with `schema: 1` files in Compare). Results record hardware/driver metadata, coverage counters, per-test metrics, check summaries and crash diagnostics — never serial numbers, MAC/IP addresses, SSIDs, or usernames.
+Results are saved as `<suite>-<api>-<device>-<YYYYMMDD>-<HHMMSS>.json` (`schema: 2`, `bench_version: 13`, backward-compatible with `schema: 1` files in Compare). Results record hardware/driver metadata, coverage counters, per-test metrics, check summaries and crash diagnostics — never serial numbers, MAC/IP addresses, SSIDs, or usernames.
 
 ## Development
 

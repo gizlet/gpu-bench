@@ -16,6 +16,8 @@ pub type GLuint = c_uint;
 pub type GLfloat = f32;
 pub type GLsizeiptr = isize;
 pub type GLintptr = isize;
+/// Asks the driver for the address of a command.
+pub type GetProc = Box<dyn Fn(&CStr) -> *const c_void>;
 
 // Core GL / GLES constants
 pub const GL_NO_ERROR: GLenum = 0;
@@ -668,6 +670,8 @@ pub fn has_extension_token(exts: &str, name: &str) -> bool {
 /// Active headless GLES / desktop GL context plus metadata and capabilities.
 pub struct GlContext {
     pub gl: GlFns,
+    /// The loader that filled `gl`, for the commands that `gl` does not name.
+    pub load: GetProc,
     pub info: ApiInfo,
     pub dialect: GlDialect,
     pub has_instancing: bool,
@@ -1059,15 +1063,15 @@ mod platform {
                 guard.surface = pbuf;
             }
 
-            let gl = GlFns::load_with(|name| {
+            let load: GetProc = Box::new(move |name| {
                 let p = libc::dlsym(gles_lib, name.as_ptr()) as *const c_void;
                 if !p.is_null() {
                     p
                 } else {
                     egl_get_proc(name.as_ptr())
                 }
-            })
-            .map_err(|e| (e.clone(), e))?;
+            });
+            let gl = GlFns::load_with(&load).map_err(|e| (e.clone(), e))?;
 
             let vendor = gl.string(GL_VENDOR);
             let renderer = gl.string(GL_RENDERER);
@@ -1118,6 +1122,7 @@ mod platform {
             let dialect = if want_es3 { GlDialect::Es3 } else { GlDialect::Es2 };
             Ok(GlContext {
                 gl,
+                load,
                 info: ApiInfo {
                     api,
                     dialect: dialect.label().into(),
@@ -1244,7 +1249,7 @@ mod platform {
                 opengl32,
             };
 
-            let gl = GlFns::load_with(|name| {
+            let load: GetProc = Box::new(move |name| {
                 #[cfg(target_os = "macos")]
                 {
                     let p = glfwGetProcAddress(name.as_ptr());
@@ -1268,8 +1273,8 @@ mod platform {
                     }
                     std::ptr::null()
                 }
-            })
-            .map_err(|e| (e.clone(), e))?;
+            });
+            let gl = GlFns::load_with(&load).map_err(|e| (e.clone(), e))?;
 
             let vendor = gl.string(GL_VENDOR);
             let renderer = gl.string(GL_RENDERER);
@@ -1293,6 +1298,7 @@ mod platform {
                 has_extension_token(&core_exts, "GL_ARB_copy_image") && gl.copy_image_sub_data.is_some();
             Ok(GlContext {
                 gl,
+                load,
                 info: ApiInfo {
                     api,
                     dialect: dialect.label().into(),
@@ -1346,8 +1352,8 @@ mod platform {
                 format!("WebGL 1 浏览器环境不支持 {}", api.label()),
             ));
         }
-        let gl =
-            GlFns::load_with(|name| unsafe { emscripten_GetProcAddress(name.as_ptr()) }).map_err(|e| (e.clone(), e))?;
+        let load: GetProc = Box::new(|name| unsafe { emscripten_GetProcAddress(name.as_ptr()) });
+        let gl = GlFns::load_with(&load).map_err(|e| (e.clone(), e))?;
         let vendor = gl.string(GL_VENDOR);
         let renderer = gl.string(GL_RENDERER);
         let version = gl.string(GL_VERSION);
@@ -1361,6 +1367,7 @@ mod platform {
         let has_packed_depth_stencil = exts.contains("packed_depth_stencil");
         Ok(GlContext {
             gl,
+            load,
             info: ApiInfo {
                 api: GraphicsApi::Gles2,
                 dialect: "es2".into(),

@@ -1,0 +1,9 @@
+#version 450
+// Four numbers for each workgroup: 1, 4, 7 and so on.
+layout(local_size_x = 4) in;
+layout(std430, set = 0, binding = 0) buffer Numbers {
+    uint v[];
+} n;
+void main() {
+    n.v[gl_GlobalInvocationID.x] = gl_GlobalInvocationID.x * 3u + 1u;
+}
