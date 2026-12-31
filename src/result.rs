@@ -286,10 +286,19 @@ pub enum LayerFormat {
     Rgba8,
 }
 
+/// Block compression that `tex_compressed` took in place of its usual one (ETC1
+/// on GLES 2.0). The blocks have the same size and hold as many texels; the
+/// picture is another one, with a check of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockFormat {
+    S3tcDxt1,
+}
+
 /// Hardware route selected at runtime (G12, G13): formats, filter, resolve and
-/// submission shape. Every combination is a native path that renders the same
-/// verified pixels, so it never changes the test mode; it is recorded so
-/// comparisons can flag runs that took different routes.
+/// submission shape. Every combination is a native path that renders verified
+/// pixels, so it never changes the test mode; it is recorded so comparisons can
+/// flag runs that took different routes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HwRoute {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -305,6 +314,8 @@ pub struct HwRoute {
     pub bands: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layers: Option<LayerFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocks: Option<BlockFormat>,
 }
 
 impl HwRoute {
@@ -335,6 +346,11 @@ impl HwRoute {
             parts.push(match l {
                 LayerFormat::Etc2Rgb8 => "ETC2".into(),
                 LayerFormat::Rgba8 => "RGBA8".into(),
+            });
+        }
+        if let Some(b) = self.blocks {
+            parts.push(match b {
+                BlockFormat::S3tcDxt1 => "S3TC".into(),
             });
         }
         parts.join(" ")
@@ -1580,6 +1596,13 @@ mod tests {
             ..Default::default()
         }));
         assert!(!d16.same_route(&d24));
+        // Compressed textures of another format, too
+        let linear = HwRoute { filter: Some(SampleFilter::Linear), ..Default::default() };
+        let s3tc = HwRoute { blocks: Some(BlockFormat::S3tcDxt1), ..linear.clone() };
+        assert_eq!(serde_json::to_string(&linear).unwrap(), r#"{"filter":"linear"}"#);
+        assert_eq!(serde_json::to_string(&s3tc).unwrap(), r#"{"filter":"linear","blocks":"s3tc_dxt1"}"#);
+        assert_eq!(s3tc.label(), "linear S3TC");
+        assert!(!old.clone().with_hw_route(Some(linear)).same_route(&old.clone().with_hw_route(Some(s3tc))));
         a.tests.insert(key.into(), ta);
         b.tests.insert(key.into(), tb);
         assert_eq!(a.summary_issue(&b), Some("PATH DIFF"));

@@ -176,6 +176,7 @@ pub const GL_DEPTH_COMPONENT24: GLenum = 0x81A6;
 pub const GL_MAX_SAMPLES: GLenum = 0x8D57;
 pub const GL_RENDERBUFFER_SAMPLES: GLenum = 0x8CAB;
 pub const GL_ETC1_RGB8_OES: GLenum = 0x8D64;
+pub const GL_COMPRESSED_RGB_S3TC_DXT1_EXT: GLenum = 0x83F0;
 pub const GL_COMPRESSED_RGB8_ETC2: GLenum = 0x9274;
 pub const GL_COMPRESSED_RGBA_ASTC_4X4_KHR: GLenum = 0x93B0;
 pub const GL_NUM_COMPRESSED_TEXTURE_FORMATS: GLenum = 0x86A2;
@@ -187,6 +188,10 @@ pub const GL_TEXTURE_FETCH_BARRIER_BIT: GLbitfield = 0x0008;
 pub const GL_SHADER_IMAGE_ACCESS_BARRIER_BIT: GLbitfield = 0x0020;
 pub const GL_WRITE_ONLY: GLenum = 0x88B9;
 pub const GL_DYNAMIC_COPY: GLenum = 0x88EA;
+
+/// The browser's WebGL 1 is GLES 2.0 without some things that drivers allow.
+/// Where a test needs one of them it goes another way to the same pixels.
+pub const WEBGL: bool = cfg!(target_os = "emscripten");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlDialect {
@@ -724,7 +729,19 @@ pub fn create_context_es31(api: GraphicsApi, allow_software: bool) -> Result<GlC
 fn finish_context(mut c: GlContext) -> GlContext {
     c.gl_version = parse_gl_version(&c.info.driver_version);
     c.extensions = if c.dialect.is_gl33() { c.gl.extensions_core() } else { c.gl.string(GL_EXTENSIONS) };
+    if WEBGL {
+        c.extensions += &gles_names(&c.extensions);
+    }
     c
+}
+
+/// The names in GLES of the extensions that WebGL lists under a name of its own.
+fn gles_names(webgl: &str) -> String {
+    let names = [
+        ("WEBGL_compressed_texture_etc1", "GL_OES_compressed_ETC1_RGB8_texture"),
+        ("WEBGL_compressed_texture_s3tc", "GL_EXT_texture_compression_s3tc"),
+    ];
+    names.iter().filter(|n| has_extension_token(webgl, n.0)).map(|n| format!(" {}", n.1)).collect()
 }
 
 /// Parses `(major, minor)` from `"OpenGL ES 3.2 Mesa ..."`, `"4.1 Metal - 90.5"`, `"WebGL 1.0"`.
@@ -1391,5 +1408,18 @@ mod platform {
             default_vao: 0,
             _guard: (),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extensions_of_webgl_are_found_under_their_gles_names() {
+        let listed = "OES_element_index_uint WEBGL_compressed_texture_s3tc_srgb WEBGL_compressed_texture_etc1";
+        assert_eq!(gles_names(listed), " GL_OES_compressed_ETC1_RGB8_texture");
+        assert_eq!(gles_names("WEBGL_compressed_texture_s3tc"), " GL_EXT_texture_compression_s3tc");
+        assert_eq!(gles_names("EXT_blend_minmax"), "");
     }
 }

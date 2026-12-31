@@ -8,7 +8,8 @@ use crate::api::{ApiInfo, GraphicsApi, TestMode};
 use crate::backend::gles_ffi::{self, GlContext, GlFns, *};
 use crate::backend::gles_shaders as sh;
 use crate::backend::{
-    build_pass_or_fail_result, downsample_rgba_to_rgb24_topdown, fail_result, injected_fault, RunCallbacks, WorkerStage,
+    build_pass_or_fail_result, downsample_rgba_to_rgb24_topdown, fail_result, full_frame_verifier, injected_fault,
+    FrameVerifier, RunCallbacks, WorkerStage,
 };
 use crate::cpu_ref::{self, Probe, H, W};
 use crate::result::{HwRoute, RenderPath, TestResult};
@@ -238,18 +239,8 @@ impl FboRing {
             let cur_seq = last_seq - back as u64;
             let cur_slot = (last_slot + RING_LEN - back) % RING_LEN;
             let prev_slot = (cur_slot + RING_LEN - 1) % RING_LEN;
-            let actual = self.read_stamp(gl, cur_slot);
-            let prev_stamp = self.read_stamp(gl, prev_slot);
-            let uvs = cpu_ref::chain_sample_uvs(cur_seq);
-            let sample = |uv: [f32; 2]| {
-                let x = (uv[0] * W as f32).floor() as i32;
-                let y = (uv[1] * H as f32).floor() as i32;
-                self.read_pixel(gl, prev_slot, x, y)
-            };
-            let p1 = sample(uvs[0]);
-            let p2 = sample(uvs[1]);
-            let p3 = sample(uvs[2]);
-            if !cpu_ref::chain_link_valid(actual, prev_stamp, p1, p2, p3, cur_seq) {
+            let stamp = self.read_stamp(gl, cur_slot);
+            if !cpu_ref::chain_link_matches(stamp, cur_seq, |x, y| self.read_pixel(gl, prev_slot, x, y)) {
                 return false;
             }
         }
@@ -393,6 +384,11 @@ trait GlesWorkload {
     fn mode(&self) -> TestMode {
         TestMode::Core
     }
+    /// The check of the whole frame, where what the context offers changes the
+    /// picture; `backend::full_frame_verifier` has the check of the usual one.
+    fn frame_verifier(&self) -> Option<FrameVerifier> {
+        None
+    }
     fn per_pass(&self) -> f64;
     /// Draws one pass into `target_fbo` (already bound with viewport 640×480).
     /// Must leave `target_fbo` bound on return so the same-pass 8×8 chain stamp works.
@@ -400,6 +396,12 @@ trait GlesWorkload {
     /// Draws the verification frame into `target_fbo` and returns CPU-predicted probes.
     fn probe(&mut self, ctx: &GlContext, target_fbo: GLuint) -> Vec<Probe>;
     fn destroy(&mut self, gl: &GlFns);
+}
+
+/// The result of a test that could not be set up: the context lacks something, or refused a shader.
+fn setup_failed(test: BenchTest, mode: TestMode, error: String) -> TestResult {
+    let kind = if error.starts_with(crate::cpu_ref_g12::CAP_PREFIX) { "capability_missing" } else { "shader_error" };
+    fail_result(test, mode, kind, "Load", error, None)
 }
 
 pub fn run_single(
@@ -441,9 +443,7 @@ pub fn run_single(
         Ok(w) => w,
         Err(e) => {
             ring.destroy(&ctx.gl);
-            let kind =
-                if e.starts_with(crate::cpu_ref_g12::CAP_PREFIX) { "capability_missing" } else { "shader_error" };
-            return (Some(info), fail_result(test, mode_default, kind, "Load", e, None));
+            return (Some(info), setup_failed(test, mode_default, e));
         }
     };
     let mode = work.mode();
@@ -515,7 +515,7 @@ pub fn run_single(
     let measured_error = drain_gl_errors(&ctx.gl);
     let probes = work.probe(&ctx, ring.fbos[probe_slot]);
     unsafe { (ctx.gl.finish)() };
-    let (check, final_prev) = if let Some(verify) = crate::backend::full_frame_verifier(test) {
+    let (check, final_prev) = if let Some(verify) = work.frame_verifier().or_else(|| full_frame_verifier(test)) {
         let rgba = ring.read_frame(&ctx.gl, probe_slot);
         (verify(&rgba, chain_ok, api), downsample_rgba_to_rgb24_topdown(&rgba, W as usize, H as usize))
     } else {
@@ -1756,7 +1756,8 @@ impl G5UboStd140 {
         let (vbo, ebo) = make_unit_quad(gl);
         if es2 {
             let vs = format!("{}{}", sh::vs_header(ctx.dialect), sh::QUAD_VS);
-            let fs = format!("{}{}", sh::fs_header(ctx.dialect), sh::G5_UBO_ES2_FS);
+            let body = if WEBGL { sh::G5_UBO_WEBGL_FS } else { sh::G5_UBO_ES2_FS };
+            let fs = format!("{}{body}", sh::fs_header(ctx.dialect));
             let prog = gl.compile_program(&vs, &fs, &[(0, "aPos"), (1, "aUv")])?;
             let mut d = vec![0.0f32; 64 * 4];
             for i in 0..16 {
@@ -2805,9 +2806,15 @@ impl G7StencilScissor {
                         }
                         _ => {
                             // Two-sided stencil: front writes 1, back writes 3; draw CW back-facing quad!
-                            (gl.stencil_func_separate)(GL_FRONT, GL_ALWAYS, 1, 0xFF);
-                            (gl.stencil_op_separate)(GL_FRONT, GL_KEEP, GL_KEEP, GL_REPLACE);
-                            (gl.stencil_func_separate)(GL_BACK, GL_ALWAYS, 3, 0xFF);
+                            if WEBGL {
+                                // WebGL 1 wants one reference value for both faces: the front counts up to its 1.
+                                (gl.stencil_func_separate)(GL_FRONT_AND_BACK, GL_ALWAYS, 3, 0xFF);
+                                (gl.stencil_op_separate)(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR);
+                            } else {
+                                (gl.stencil_func_separate)(GL_FRONT, GL_ALWAYS, 1, 0xFF);
+                                (gl.stencil_op_separate)(GL_FRONT, GL_KEEP, GL_KEEP, GL_REPLACE);
+                                (gl.stencil_func_separate)(GL_BACK, GL_ALWAYS, 3, 0xFF);
+                            }
                             (gl.stencil_op_separate)(GL_BACK, GL_KEEP, GL_KEEP, GL_REPLACE);
                             self.draw_quad(gl, nx0, ny0, nx1, ny1, 0.0, [1.0; 4], true);
                         }
@@ -3221,7 +3228,8 @@ impl G8KeepLoad {
     fn new(ctx: &GlContext) -> Result<Self, String> {
         let gl = &ctx.gl;
         let qvs = format!("{}{}", sh::vs_header(ctx.dialect), sh::QUAD_VS);
-        let bfs = format!("{}{}", sh::fs_header(ctx.dialect), sh::G8_KEEP_BASE_FS);
+        let body = if WEBGL { sh::G8_KEEP_BASE_WEBGL_FS } else { sh::G8_KEEP_BASE_FS };
+        let bfs = format!("{}{body}", sh::fs_header(ctx.dialect));
         let base_prog = gl.compile_program(&qvs, &bfs, &[(0, "aPos"), (1, "aUv")])?;
         let svs = format!("{}{}", sh::vs_header(ctx.dialect), sh::SOLID_2D_VS);
         let sfs = format!("{}{}", sh::fs_header(ctx.dialect), sh::SOLID_FS);
@@ -4518,6 +4526,10 @@ impl G11MultipassChain {
                 (gl.active_texture)(GL_TEXTURE0 + 1);
                 (gl.bind_texture)(GL_TEXTURE_2D, t1);
                 (gl.uniform1i)(self.u_p_t1, 1);
+            } else if WEBGL {
+                // Unit 1 keeps the texture of the last composite, which is the target of some passes. WebGL
+                // drops a draw whose shader could read its own target, even if no branch does so.
+                (gl.uniform1i)(self.u_p_t1, 0);
             }
             draw_unit_quad(gl, self.quad_vbo, self.quad_ebo);
             (gl.active_texture)(GL_TEXTURE0);
@@ -5005,7 +5017,7 @@ impl WebGlesStepper {
             Err(e) => {
                 ring.destroy(&ctx.gl);
                 restore_raylib_gl(&ctx.gl);
-                return Err(fail_result(test, mode_default, "shader_error", "Load", e, None));
+                return Err(setup_failed(test, mode_default, e));
             }
         };
         let mode = work.mode();
@@ -5117,7 +5129,7 @@ impl WebGlesStepper {
                 let _ = drain_gl_errors(&self.ctx.gl);
                 let probes = self.work.probe(&self.ctx, self.ring.fbos[probe_slot]);
                 let _ = self.ring.read_pixel(&self.ctx.gl, probe_slot, 0, 0);
-                let check = match crate::backend::full_frame_verifier(self.test) {
+                let check = match self.work.frame_verifier().or_else(|| full_frame_verifier(self.test)) {
                     Some(verify) => {
                         verify(&self.ring.read_frame(&self.ctx.gl, probe_slot), chain_ok, GraphicsApi::Gles2)
                     }
@@ -5150,7 +5162,7 @@ impl WebGlesStepper {
                         check,
                     )
                 };
-                Some(res.with_path(self.work.render_path()))
+                Some(res.with_path(self.work.render_path()).with_hw_route(self.work.hw_route()))
             }
             WorkerStage::Load | WorkerStage::Done => None,
         };

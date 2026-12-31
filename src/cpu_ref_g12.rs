@@ -738,6 +738,39 @@ pub fn etc1_texel(x: u32, y: u32) -> [u8; 3] {
     etc2_decode_texel(etc1_block_word(x / 4, y / 4), x % 4, y % 4)
 }
 
+/// Deterministic S3TC DXT1 block for GPUs without ETC1, those of PCs: two RGB565
+/// colors and 16 two-bit codes (row-major). The larger color comes first, which
+/// makes all four colors of the block opaque.
+pub fn dxt1_block(bx: u32, by: u32) -> ([u16; 2], u32) {
+    let r = |s: u32| hu(bx, by, 1200 + s, 1 << 16);
+    let first = r(0).max(r(1)).max(1);
+    let second = r(0).min(r(1)).min(first - 1);
+    ([first as u16, second as u16], r(2) << 16 | r(3))
+}
+
+pub fn dxt1_texture_bytes() -> &'static [u8] {
+    static D: OnceLock<Vec<u8>> = OnceLock::new();
+    D.get_or_init(|| {
+        let mut out = Vec::with_capacity((TEXC_BLOCKS * TEXC_BLOCKS * 8) as usize);
+        for by in 0..TEXC_BLOCKS {
+            for bx in 0..TEXC_BLOCKS {
+                let (colors, codes) = dxt1_block(bx, by);
+                out.extend(colors.iter().flat_map(|c| c.to_le_bytes()).chain(codes.to_le_bytes()));
+            }
+        }
+        out
+    })
+}
+
+pub fn dxt1_texel_f(x: u32, y: u32) -> [f32; 3] {
+    let (x, y) = (x % TEXC_SIZE, y % TEXC_SIZE);
+    let (colors, codes) = dxt1_block(x / 4, y / 4);
+    let [a, b] = colors.map(|c| [(c >> 11) as f32 / 31.0, (c >> 5 & 63) as f32 / 63.0, (c & 31) as f32 / 31.0]);
+    let code = codes >> (2 * (y % 4 * 4 + x % 4)) & 3;
+    let part = [0.0, 1.0, 1.0 / 3.0, 2.0 / 3.0][code as usize];
+    [0, 1, 2].map(|c| a[c] + (b[c] - a[c]) * part)
+}
+
 pub fn etc2_texture_bytes() -> &'static [u8] {
     static D: OnceLock<Vec<u8>> = OnceLock::new();
     D.get_or_init(|| {
@@ -792,16 +825,24 @@ pub fn texc_pixel(x: i32, y: i32, shift: i32) -> [u8; 3] {
     to_u8_rgb(acc)
 }
 
-pub fn texc_es2_pixel(x: i32, y: i32, shift: i32) -> [u8; 3] {
-    let p = (x + shift, y);
+/// GLES 2.0 takes all eight samples of a pixel from one texture.
+fn texc_es2_taps(x: i32, y: i32, texel: impl Fn(u32, u32) -> [f32; 3]) -> [u8; 3] {
     let mut acc = [0f32; 3];
     for &(ox, oy) in ETC2_TAPS.iter().chain(ASTC_TAPS.iter()) {
-        let t = etc1_texel(((p.0 + ox) % 256) as u32, ((p.1 + oy) % 256) as u32);
+        let t = texel(((x + ox) % 256) as u32, ((y + oy) % 256) as u32);
         for c in 0..3 {
-            acc[c] += t[c] as f32 / 255.0 * 0.125;
+            acc[c] += t[c] * 0.125;
         }
     }
     to_u8_rgb(acc)
+}
+
+pub fn texc_es2_pixel(x: i32, y: i32, shift: i32) -> [u8; 3] {
+    texc_es2_taps(x + shift, y, |x, y| etc1_texel(x, y).map(|v| v as f32 / 255.0))
+}
+
+pub fn texc_s3tc_pixel(x: i32, y: i32) -> [u8; 3] {
+    texc_es2_taps(x, y, dxt1_texel_f)
 }
 
 pub fn texc_taps_per_pass() -> f64 {
@@ -811,11 +852,23 @@ pub fn texc_taps_per_pass() -> f64 {
 /// Both sets of taps wrap at the same texture extent. Compute the CPU
 /// expectation for one period and check every occurrence in the readback.
 pub fn verify_texc_frame(rgba: &[u8], chain_ok: bool, api: GraphicsApi) -> crate::result::CheckSummary {
-    let side = TEXC_SIZE as i32;
     let es2 = api == GraphicsApi::Gles2;
-    let tile: Vec<_> = (0..side)
-        .flat_map(|y| (0..side).map(move |x| if es2 { texc_es2_pixel(x, y, 0) } else { texc_pixel(x, y, 0) }))
-        .collect();
+    verify_texc_tile(rgba, chain_ok, api, |x, y| if es2 { texc_es2_pixel(x, y, 0) } else { texc_pixel(x, y, 0) })
+}
+
+/// `verify_texc_frame` for GLES 2.0 with S3TC in place of ETC1.
+pub fn verify_texc_s3tc_frame(rgba: &[u8], chain_ok: bool, api: GraphicsApi) -> crate::result::CheckSummary {
+    verify_texc_tile(rgba, chain_ok, api, texc_s3tc_pixel)
+}
+
+fn verify_texc_tile(
+    rgba: &[u8],
+    chain_ok: bool,
+    api: GraphicsApi,
+    pixel: impl Fn(i32, i32) -> [u8; 3],
+) -> crate::result::CheckSummary {
+    let side = TEXC_SIZE as i32;
+    let tile: Vec<_> = (0..side * side).map(|i| pixel(i % side, i / side)).collect();
     verify_rgb_frame(FullTestId::TexCompressed.tolerance_for(api), rgba, chain_ok, |x, y| {
         tile[((y % side) * side + x % side) as usize]
     })
@@ -1277,6 +1330,43 @@ mod tests {
         rgba[((17 * W + 19) * 4) as usize] ^= 0x80;
         let bad = verify_texc_frame(&rgba, true, GraphicsApi::Gles2);
         assert_eq!((bad.probes_total, bad.probes_passed, bad.max_delta), (307200, 307199, 128));
+    }
+
+    #[test]
+    fn dxt1_blocks_have_four_opaque_colors_and_a_check_of_their_own() {
+        assert_eq!(dxt1_texture_bytes().len(), etc1_texture_bytes().len());
+        let mut codes = [0; 4];
+        for i in 0..TEXC_BLOCKS * TEXC_BLOCKS {
+            let ([first, second], c) = dxt1_block(i % TEXC_BLOCKS, i / TEXC_BLOCKS);
+            assert!(first > second, "block {i} would have a transparent color");
+            (0..16).for_each(|t| codes[(c >> (2 * t) & 3) as usize] += 1);
+        }
+        assert!(codes.iter().all(|&n| n > 15_000), "{codes:?}");
+        // a texel of each code in the first block, worked out from its bytes
+        let b = &dxt1_texture_bytes()[..8];
+        let red = |lo: u8, hi: u8| (u16::from_le_bytes([lo, hi]) >> 11) as f32 / 31.0;
+        let (a, z) = (red(b[0], b[1]), red(b[2], b[3]));
+        for t in 0..16u32 {
+            let want = match b[4 + t as usize / 4] >> (2 * (t % 4)) & 3 {
+                0 => a,
+                1 => z,
+                2 => (2.0 * a + z) / 3.0,
+                _ => (a + 2.0 * z) / 3.0,
+            };
+            assert!((dxt1_texel_f(t % 4, t / 4)[0] - want).abs() < 1e-6, "texel {t}");
+        }
+
+        let mut rgba: Vec<u8> = (0..W * H)
+            .flat_map(|i| {
+                let [r, g, b] = texc_s3tc_pixel(i % W, i / W);
+                [r, g, b, 255]
+            })
+            .collect();
+        let ok = verify_texc_s3tc_frame(&rgba, true, GraphicsApi::Gles2);
+        assert_eq!((ok.probes_total, ok.probes_passed, ok.max_delta), (307200, 307200, 0));
+        assert!(verify_texc_frame(&rgba, true, GraphicsApi::Gles2).probes_passed < 100_000);
+        rgba[((17 * W + 19) * 4) as usize] ^= 0x80;
+        assert_eq!(verify_texc_s3tc_frame(&rgba, true, GraphicsApi::Gles2).probes_passed, 307199);
     }
 
     #[test]
