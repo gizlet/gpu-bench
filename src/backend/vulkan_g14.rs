@@ -6,7 +6,7 @@ use super::g12::{
     make_render_pass_g12, set_viewport_scissor,
 };
 use super::g13::{
-    background, both, desc, layer_of, need, push_range, Access, BYTES, COPIED_FROM, COPIED_TO, COPY_WRITES,
+    after, background, both, desc, layer_of, need, push_range, Access, BYTES, COPIED_FROM, COPIED_TO, COPY_WRITES,
     DEPTH_TESTS, DRAWS, FRAGMENT, GRAPHICS, PER_INSTANCE, PER_VERTEX, REPLACED, SHADER_READS, SHORTS, SHOWN, VERTEX,
 };
 use super::*;
@@ -410,15 +410,6 @@ impl Target {
             pDepthStencilAttachment: if depth { &used } else { null() },
             preserveAttachmentCount: 0,
             pPreserveAttachments: null(),
-        };
-        let after = |first, second, from: Access, to: Access| VkSubpassDependency {
-            srcSubpass: first,
-            dstSubpass: second,
-            srcStageMask: from.0,
-            dstStageMask: to.0,
-            srcAccessMask: from.1,
-            dstAccessMask: to.1,
-            dependencyFlags: 0,
         };
         let outside = VK_SUBPASS_EXTERNAL;
         let order = [after(outside, 0, next.0, writes), after(0, outside, writes, next.0)];

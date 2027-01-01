@@ -34,6 +34,25 @@ pub(super) const DRAWS: Access = (
     VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
 );
 
+/// Of two subpasses, or a subpass and what is outside of the render pass, the second one waits for the first.
+pub(super) const fn after(first: u32, second: u32, from: Access, to: Access) -> VkSubpassDependency {
+    VkSubpassDependency {
+        srcSubpass: first,
+        dstSubpass: second,
+        srcStageMask: from.0,
+        dstStageMask: to.0,
+        srcAccessMask: from.1,
+        dstAccessMask: to.1,
+        dependencyFlags: 0,
+    }
+}
+
+/// The order of a render pass with one subpass: it waits for `before`, and `next` waits for what it drew. The barrier
+/// that changes the layout at its end belongs to this; one that only comes after the render pass would not wait for it.
+pub(super) const fn between(before: Access, next: Access) -> [VkSubpassDependency; 2] {
+    [after(VK_SUBPASS_EXTERNAL, 0, before, DRAWS), after(0, VK_SUBPASS_EXTERNAL, DRAWS, next)]
+}
+
 pub(super) fn create(ctx: &VkContext, eng: &mut VkEngine, id: FullTestId) -> Result<Box<dyn VkWorkload>, String> {
     let c = ctx.commands();
     Ok(match id {
@@ -400,17 +419,7 @@ impl SampleTexture {
             preserveAttachmentCount: 0,
             pPreserveAttachments: null(),
         };
-        let after = |first, second, from: Access, to: Access| VkSubpassDependency {
-            srcSubpass: first,
-            dstSubpass: second,
-            srcStageMask: from.0,
-            dstStageMask: to.0,
-            srcAccessMask: from.1,
-            dstAccessMask: to.1,
-            dependencyFlags: 0,
-        };
-        let outside = VK_SUBPASS_EXTERNAL;
-        let order = [after(outside, 0, SHADER_READS, DRAWS), after(0, outside, DRAWS, SHADER_READS)];
+        let order = between(SHADER_READS, SHADER_READS);
         let rp = make_render_pass_g12(ctx, &[attachment], &subpass, &order).map_err(cap)?;
         let fbo = make_framebuffer_g12(ctx, rp, &[image.view], W as u32, H as u32)?;
 
@@ -892,8 +901,8 @@ impl TexelBuffer {
             preserveAttachmentCount: 0,
             pPreserveAttachments: null(),
         };
-        // No dependencies, so that the pipeline of the chain stamp fits.
-        let rp = make_render_pass_g12(ctx, &attachments, &subpass, &[])?;
+        // The dependencies of the ring, so that the pipeline of the chain stamp fits.
+        let rp = make_render_pass_g12(ctx, &attachments, &subpass, &RING_ORDER)?;
         let mut fbos = [VK_NULL_HANDLE; RING_LEN];
         for (fbo, color) in fbos.iter_mut().zip(&eng.colors) {
             *fbo = make_framebuffer_g12(ctx, rp, &[color.view, depth.view], W as u32, H as u32)?;
