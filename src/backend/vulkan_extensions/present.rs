@@ -2,6 +2,8 @@
 //! that has no screen behind it, so that nothing appears anywhere.
 
 use super::*;
+#[cfg(target_os = "linux")]
+use crate::backend::outside::{self, from_library, Object, WAYLAND};
 
 pub(super) const CHECKS: &[Check] = &[
     ("VK_KHR_surface", surface_without_a_screen),
@@ -469,80 +471,42 @@ unsafe fn screens_again(r: &Rig) -> Outcome {
     so(equal, || "both answers differ".into())
 }
 
-/// A command of a library that may not be there.
-#[cfg(target_os = "linux")]
-unsafe fn from_library<F: Copy>(library: &CStr, name: &CStr) -> Option<F> {
-    let handle = libc::dlopen(library.as_ptr(), libc::RTLD_NOW);
-    if handle.is_null() {
-        return None;
-    }
-    let p = libc::dlsym(handle, name.as_ptr());
-    (!p.is_null()).then(|| std::mem::transmute_copy(&p))
-}
-
-#[cfg(target_os = "linux")]
-type Object = *mut c_void;
-
 /// A surface of a compositor. Without a role it never shows up anywhere.
 #[cfg(target_os = "linux")]
 unsafe fn wayland(r: &Rig) -> Outcome {
     unsafe extern "C" fn found(data: Object, registry: Object, name: u32, interface: *const libc::c_char, _: u32) {
-        let data = &mut *data.cast::<(u32, Object)>();
         if CStr::from_ptr(interface) == c"wl_compositor" {
-            *data = (name, registry);
+            *data.cast::<(u32, Object)>() = (name, registry);
         }
     }
     unsafe extern "C" fn lost(_: Object, _: Object, _: u32) {}
     type Make = unsafe extern "C" fn(Object, u32, *const c_void, ...) -> Object;
     type Listen = unsafe extern "C" fn(Object, *const *const c_void, Object) -> i32;
-    const LIBRARY: &CStr = c"libwayland-client.so.0";
+    let display = outside::compositor()?;
     let commands = (
-        from_library::<unsafe extern "C" fn(*const libc::c_char) -> Object>(LIBRARY, c"wl_display_connect"),
-        from_library::<unsafe extern "C" fn(Object) -> i32>(LIBRARY, c"wl_display_roundtrip"),
-        from_library::<unsafe extern "C" fn(Object)>(LIBRARY, c"wl_display_disconnect"),
-        from_library::<Make>(LIBRARY, c"wl_proxy_marshal_constructor"),
-        from_library::<Listen>(LIBRARY, c"wl_proxy_add_listener"),
-        from_library::<*const c_void>(LIBRARY, c"wl_registry_interface"),
-        from_library::<*const *const libc::c_char>(LIBRARY, c"wl_compositor_interface"),
-        from_library::<*const c_void>(LIBRARY, c"wl_surface_interface"),
+        from_library::<unsafe extern "C" fn(Object) -> i32>(WAYLAND, c"wl_display_roundtrip"),
+        from_library::<Make>(WAYLAND, c"wl_proxy_marshal_constructor"),
+        from_library::<Listen>(WAYLAND, c"wl_proxy_add_listener"),
+        from_library::<*const c_void>(WAYLAND, c"wl_registry_interface"),
+        from_library::<*const *const libc::c_char>(WAYLAND, c"wl_compositor_interface"),
+        from_library::<*const c_void>(WAYLAND, c"wl_surface_interface"),
     );
-    let (
-        Some(connect),
-        Some(sync),
-        Some(leave),
-        Some(make),
-        Some(listen),
-        Some(registry),
-        Some(compositor),
-        Some(surface),
-    ) = commands
-    else {
+    let (Some(sync), Some(make), Some(listen), Some(registry), Some(compositor), Some(surface)) = commands else {
         return unknown("there is no library for compositors");
     };
-    let display = connect(std::ptr::null());
-    if display.is_null() {
-        return unknown("there is no compositor");
-    }
     let nothing: Object = std::ptr::null_mut();
     let mut place = (0u32, nothing);
     let listener = [found as *const c_void, lost as *const c_void];
     let list = make(display, 1, registry, nothing); // wl_display.get_registry
     listen(list, listener.as_ptr(), (&raw mut place).cast());
     sync(display);
-    let outcome = if place.1.is_null() {
-        unknown("the compositor makes no surfaces")
-    } else {
-        // wl_registry.bind and wl_compositor.create_surface
-        let maker = make(list, 0, compositor.cast(), place.0, *compositor, 1u32, nothing);
-        let window = make(maker, 0, surface, nothing);
-        on_wayland(r, display, window)
-    };
-    leave(display);
-    outcome
-}
+    if place.1.is_null() {
+        return unknown("the compositor makes no surfaces");
+    }
+    // wl_registry.bind and wl_compositor.create_surface
+    let maker = make(list, 0, compositor.cast(), place.0, *compositor, 1u32, nothing);
+    let window = make(maker, 0, surface, nothing);
 
-#[cfg(target_os = "linux")]
-unsafe fn on_wayland(r: &Rig, display: Object, window: Object) -> Outcome {
     let t = table!(r, khr::wayland_surface::InstanceFn);
     let can = (t.get_physical_device_wayland_presentation_support_khr)(r.physical, r.family, display);
     must(can, "showing pictures with a compositor")?;
@@ -558,30 +522,17 @@ unsafe fn on_wayland(r: &Rig, display: Object, window: Object) -> Outcome {
 /// The window behind all others, which is only asked what it could show.
 #[cfg(target_os = "linux")]
 unsafe fn xlib(r: &Rig) -> Outcome {
-    const LIBRARY: &CStr = c"libX11.so.6";
-    let commands = (
-        from_library::<unsafe extern "C" fn(*const libc::c_char) -> Object>(LIBRARY, c"XOpenDisplay"),
-        from_library::<unsafe extern "C" fn(Object) -> libc::c_ulong>(LIBRARY, c"XDefaultRootWindow"),
-        from_library::<unsafe extern "C" fn(Object) -> i32>(LIBRARY, c"XCloseDisplay"),
-    );
-    let (Some(open), Some(root), Some(close)) = commands else { return unknown("there is no library for X") };
-    let display = open(std::ptr::null());
-    if display.is_null() {
-        return unknown("there is no X server");
-    }
-    let window = root(display);
-    let outcome = (|| {
-        let t = table!(r, khr::xlib_surface::InstanceFn);
-        let info = vk::XlibSurfaceCreateInfoKHR::default().dpy(display).window(window);
-        let mut surface = vk::SurfaceKHR::null();
-        (t.create_xlib_surface_khr)(r.instance.handle(), &info, std::ptr::null(), &mut surface)
-            .result()
-            .told("vkCreateXlibSurfaceKHR")?;
-        let s = Surface { driver: r.driver, surface };
-        ask(r, s.surface).map(|_| ())
-    })();
-    close(display);
-    outcome
+    let display = outside::x_server()?;
+    let root = from_library::<unsafe extern "C" fn(Object) -> libc::c_ulong>(outside::XLIB, c"XDefaultRootWindow");
+    let window = root.ok_or("no window at all")?(display);
+    let t = table!(r, khr::xlib_surface::InstanceFn);
+    let info = vk::XlibSurfaceCreateInfoKHR::default().dpy(display).window(window);
+    let mut surface = vk::SurfaceKHR::null();
+    (t.create_xlib_surface_khr)(r.instance.handle(), &info, std::ptr::null(), &mut surface)
+        .result()
+        .told("vkCreateXlibSurfaceKHR")?;
+    let s = Surface { driver: r.driver, surface };
+    ask(r, s.surface).map(|_| ())
 }
 
 #[cfg(target_os = "linux")]
@@ -593,36 +544,19 @@ unsafe fn xcb(r: &Rig) -> Outcome {
         rest: i32,
         index: i32,
     }
-    type Connect = unsafe extern "C" fn(*const libc::c_char, *mut i32) -> Object;
-    const LIBRARY: &CStr = c"libxcb.so.1";
-    let commands = (
-        from_library::<Connect>(LIBRARY, c"xcb_connect"),
-        from_library::<unsafe extern "C" fn(Object) -> i32>(LIBRARY, c"xcb_connection_has_error"),
-        from_library::<unsafe extern "C" fn(Object) -> Object>(LIBRARY, c"xcb_get_setup"),
-        from_library::<unsafe extern "C" fn(Object) -> Screens>(LIBRARY, c"xcb_setup_roots_iterator"),
-        from_library::<unsafe extern "C" fn(Object)>(LIBRARY, c"xcb_disconnect"),
-    );
-    let (Some(connect), Some(failed), Some(setup), Some(screens), Some(leave)) = commands else {
-        return unknown("there is no library for X");
-    };
-    let connection = connect(std::ptr::null(), std::ptr::null_mut());
-    let outcome = if failed(connection) != 0 {
-        unknown("there is no X server")
-    } else {
-        let window = *screens(setup(connection)).first;
-        (|| {
-            let t = table!(r, khr::xcb_surface::InstanceFn);
-            let info = vk::XcbSurfaceCreateInfoKHR::default().connection(connection).window(window);
-            let mut surface = vk::SurfaceKHR::null();
-            (t.create_xcb_surface_khr)(r.instance.handle(), &info, std::ptr::null(), &mut surface)
-                .result()
-                .told("vkCreateXcbSurfaceKHR")?;
-            let s = Surface { driver: r.driver, surface };
-            ask(r, s.surface).map(|_| ())
-        })()
-    };
-    leave(connection);
-    outcome
+    let connection = outside::x_connection()?;
+    let setup = from_library::<unsafe extern "C" fn(Object) -> Object>(outside::XCB, c"xcb_get_setup");
+    let screens = from_library::<unsafe extern "C" fn(Object) -> Screens>(outside::XCB, c"xcb_setup_roots_iterator");
+    let (setup, screens) = setup.zip(screens).ok_or("no window at all")?;
+    let window = *screens(setup(connection)).first;
+    let t = table!(r, khr::xcb_surface::InstanceFn);
+    let info = vk::XcbSurfaceCreateInfoKHR::default().connection(connection).window(window);
+    let mut surface = vk::SurfaceKHR::null();
+    (t.create_xcb_surface_khr)(r.instance.handle(), &info, std::ptr::null(), &mut surface)
+        .result()
+        .told("vkCreateXcbSurfaceKHR")?;
+    let s = Surface { driver: r.driver, surface };
+    ask(r, s.surface).map(|_| ())
 }
 
 #[cfg(not(target_os = "linux"))]

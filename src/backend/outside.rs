@@ -1,8 +1,77 @@
-//! Memory in files that devices share. What the system hands out itself has a
-//! green picture, so that a driver can show that it takes in the memory of others.
+//! What the system around a driver has for extensions that are about more than
+//! the GPU: memory that devices share, a compositor, an X server.
 
 use super::extensions::UNKNOWN;
-use std::ffi::CString;
+use std::ffi::{c_char, c_void, CStr, CString};
+
+/// Something of a library that only the library itself knows.
+pub type Object = *mut c_void;
+
+/// A command or a variable of a library that may not be there.
+pub unsafe fn from_library<F: Copy>(library: &CStr, name: &CStr) -> Option<F> {
+    let handle = libc::dlopen(library.as_ptr(), libc::RTLD_NOW);
+    if handle.is_null() {
+        return None;
+    }
+    let p = libc::dlsym(handle, name.as_ptr());
+    (!p.is_null()).then(|| std::mem::transmute_copy(&p))
+}
+
+/// The connections stay open until the process ends, which is soon.
+unsafe fn connected(library: &CStr, connect: &CStr, whom: &str) -> Result<Object, String> {
+    let connect = from_library::<unsafe extern "C" fn(*const c_char) -> Object>(library, connect);
+    let connection = connect.map_or(std::ptr::null_mut(), |connect| connect(std::ptr::null()));
+    if connection.is_null() {
+        return Err(format!("{UNKNOWN}there is no {whom}"));
+    }
+    Ok(connection)
+}
+
+pub const WAYLAND: &CStr = c"libwayland-client.so.0";
+
+/// A `wl_display`.
+pub fn compositor() -> Result<Object, String> {
+    unsafe { connected(WAYLAND, c"wl_display_connect", "compositor") }
+}
+
+pub const XLIB: &CStr = c"libX11.so.6";
+
+/// A `Display` of Xlib.
+pub fn x_server() -> Result<Object, String> {
+    unsafe { connected(XLIB, c"XOpenDisplay", "X server") }
+}
+
+pub const XCB: &CStr = c"libxcb.so.1";
+
+/// An `xcb_connection_t`. It is never null, but may know of an error.
+pub fn x_connection() -> Result<Object, String> {
+    type Connect = unsafe extern "C" fn(*const c_char, *mut i32) -> Object;
+    let connection = unsafe {
+        let connect = from_library::<Connect>(XCB, c"xcb_connect");
+        let failed = from_library::<unsafe extern "C" fn(Object) -> i32>(XCB, c"xcb_connection_has_error");
+        connect.zip(failed).and_then(|(connect, failed)| {
+            let connection = connect(std::ptr::null(), std::ptr::null_mut());
+            (failed(connection) == 0).then_some(connection)
+        })
+    };
+    connection.ok_or(format!("{UNKNOWN}there is no X server"))
+}
+
+/// A `gbm_device` of the first GPU that can draw.
+pub fn buffer_manager() -> Result<Object, String> {
+    let create = unsafe { from_library::<unsafe extern "C" fn(i32) -> Object>(c"libgbm.so.1", c"gbm_create_device") };
+    let device = create.and_then(|create| {
+        (128..136).find_map(|n| unsafe {
+            let path = CString::new(format!("/dev/dri/renderD{n}")).unwrap();
+            let file = libc::open(path.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
+            let device = if file < 0 { std::ptr::null_mut() } else { create(file) };
+            (!device.is_null()).then_some(device)
+        })
+    });
+    device.ok_or(format!("{UNKNOWN}there is no library that hands out buffers of a GPU"))
+}
+
+// ---- Memory in files ----
 
 /// The memory of a picture: what its pixels are called, how they are laid out, and where they lie.
 pub struct Exported {
@@ -16,7 +85,8 @@ pub struct Exported {
 /// Side length of the picture.
 const SIDE: usize = 16;
 
-/// Green pixels in memory that does not come from a driver of the GPU.
+/// Green pixels in memory that does not come from a driver of the GPU, so that
+/// a driver can show that it takes in the memory of others.
 pub fn system_memory() -> Result<Exported, String> {
     dumb_buffer().or_else(heap_memory).ok_or(format!("{UNKNOWN}this system hands out no memory that could be shared"))
 }

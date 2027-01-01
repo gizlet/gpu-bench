@@ -443,7 +443,7 @@ unsafe fn named_layouts(r: &Rig) -> Outcome {
 /// A green picture, row by row, in memory that the system hands out.
 #[cfg(target_os = "linux")]
 unsafe fn picture_of_others(r: &Rig) -> Outcome {
-    let Ok(picture) = crate::backend::dma_buf::system_memory() else { return Ok(()) };
+    let Ok(picture) = crate::backend::outside::system_memory() else { return Ok(()) };
     let d = r.device_with(&["VK_EXT_external_memory_dma_buf"], &[], std::ptr::null_mut())?;
     let t = table!(d, khr::external_memory_fd::DeviceFn);
     let kind = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;

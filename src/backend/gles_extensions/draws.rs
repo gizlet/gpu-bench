@@ -257,7 +257,7 @@ fn many_at_once(r: &Rig) -> Outcome {
     shows_two_strips(r)?;
     r.canvas();
     r.buffer(GL_ELEMENT_ARRAY_BUFFER, &[0u16, 1, 2, 3, 8, 9, 10, 11]);
-    let offsets = [0 as *const c_void, 8 as *const c_void];
+    let offsets = [std::ptr::null(), 8 as *const c_void];
     unsafe { elements(GL_TRIANGLE_STRIP, [4, 4].as_ptr(), GL_UNSIGNED_SHORT, offsets.as_ptr(), 2) };
     shows_two_strips(r)
 }
@@ -301,10 +301,14 @@ fn bounding_box(r: &Rig) -> Outcome {
 
 // ---- Queries ----
 
+type Begin = unsafe extern "system" fn(GLenum, GLuint);
+type End = unsafe extern "system" fn(GLenum);
+type Get = unsafe extern "system" fn(GLuint, GLenum, *mut GLuint);
+
 struct Queries {
-    begin: unsafe extern "system" fn(GLenum, GLuint),
-    end: unsafe extern "system" fn(GLenum),
-    get: unsafe extern "system" fn(GLuint, GLenum, *mut GLuint),
+    begin: Begin,
+    end: End,
+    get: Get,
     ids: [GLuint; 2],
 }
 
@@ -320,9 +324,9 @@ impl Queries {
             let gen: unsafe extern "system" fn(GLsizei, *mut GLuint) = std::mem::transmute(find("glGenQueries")?);
             gen(2, ids.as_mut_ptr());
             Ok(Self {
-                begin: std::mem::transmute::<*const c_void, _>(find("glBeginQuery")?),
-                end: std::mem::transmute::<*const c_void, _>(find("glEndQuery")?),
-                get: std::mem::transmute::<*const c_void, _>(find("glGetQueryObjectuiv")?),
+                begin: std::mem::transmute::<*const c_void, Begin>(find("glBeginQuery")?),
+                end: std::mem::transmute::<*const c_void, End>(find("glEndQuery")?),
+                get: std::mem::transmute::<*const c_void, Get>(find("glGetQueryObjectuiv")?),
                 ids,
             })
         }

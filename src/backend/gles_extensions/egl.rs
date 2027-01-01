@@ -2,14 +2,16 @@
 //! images that several textures share, fences, and special contexts.
 
 use super::*;
-use crate::backend::dma_buf::{system_memory, Exported};
+use crate::backend::outside::{self, system_memory, Exported, Object};
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 
 pub(super) const CHECKS: &[Check] = &[
     ("GL_OES_EGL_image", 20, shared_texture),
     ("GL_OES_EGL_image_external", 20, |r| external(r, 100)),
     ("GL_OES_EGL_image_external_essl3", 30, |r| external(r, 300)),
-    ("GL_EXT_EGL_image_storage", 30, shared_storage),
+    ("GL_EXT_EGL_image_storage", 30, |r| shared_storage(r, &[&[]])),
+    // GL_SURFACE_COMPRESSION_EXT: with GL_SURFACE_COMPRESSION_FIXED_RATE_NONE_EXT, and with the default
+    ("GL_EXT_EGL_image_storage_compression", 30, |r| shared_storage(r, &[&[0x96C0, 0x96C1, 0], &[0x96C0, 0x96C2, 0]])),
     ("GL_OES_EGL_sync", 20, fence),
     ("GL_KHR_no_error", 20, without_errors),
     ("GL_KHR_robust_buffer_access_behavior", 31, robust_reads),
@@ -39,13 +41,39 @@ pub(super) const CHECKS: &[Check] = &[
     ("EGL_KHR_debug", 20, messages),
     ("EGL_MESA_query_driver", 20, driver_name),
     ("EGL_KHR_get_all_proc_addresses", 20, all_addresses),
+    ("EGL_KHR_client_get_all_proc_addresses", 20, all_addresses),
+    ("EGL_KHR_config_attribs", 20, conformant),
+    ("EGL_EXT_config_select_group", 20, groups),
+    ("EGL_EXT_surface_compression", 20, rates),
+    ("EGL_EXT_client_extensions", 20, without_a_display),
+    ("EGL_EXT_device_base", 20, devices),
     ("EGL_EXT_device_enumeration", 20, devices),
     ("EGL_EXT_device_query", 20, devices),
+    ("EGL_EXT_explicit_device", 20, chosen_device),
+    ("EGL_EXT_platform_base", 20, some_display),
     ("EGL_EXT_platform_device", 20, display_of_a_device),
-    ("EGL_MESA_platform_surfaceless", 20, |r| display(r, 0x31DD, std::ptr::null_mut())),
+    ("EGL_MESA_platform_surfaceless", 20, |r| display(r, SURFACELESS, std::ptr::null_mut())),
+    ("EGL_KHR_platform_gbm", 20, |r| display(r, GBM, outside::buffer_manager()?)),
+    ("EGL_MESA_platform_gbm", 20, |r| display(r, GBM, outside::buffer_manager()?)),
+    ("EGL_KHR_platform_wayland", 20, |r| display(r, 0x31D8, outside::compositor()?)),
+    ("EGL_EXT_platform_wayland", 20, |r| display(r, 0x31D8, outside::compositor()?)),
+    ("EGL_KHR_platform_x11", 20, |r| display(r, 0x31D5, outside::x_server()?)),
+    ("EGL_EXT_platform_x11", 20, |r| display(r, 0x31D5, outside::x_server()?)),
+    ("EGL_EXT_platform_xcb", 20, |r| display(r, 0x31DC, outside::x_connection()?)),
+    ("EGL_MESA_x11_native_visual_id", 20, |_| {
+        outside::x_server()?;
+        unknown("it takes a window to see it")
+    }),
+    ("EGL_KHR_partial_update", 20, |_| unknown("it takes a window to see it")),
+    ("EGL_KHR_cl_event2", 20, |_| unknown("it takes OpenCL to see it")),
+    ("EGL_MESA_gl_interop", 20, |_| unknown("it takes OpenCL to see it")),
 ];
 
-type Handle = *mut c_void;
+const SURFACELESS: u32 = 0x31DD;
+const GBM: u32 = 0x31D7;
+const DEVICE: u32 = 0x313F;
+
+type Handle = Object;
 type Attributes = *const i32;
 
 const NONE: i32 = 0x3038;
@@ -149,12 +177,16 @@ fn external(r: &Rig, version: u32) -> Outcome {
     same(r.shown(prog), GREEN)
 }
 
-fn shared_storage(r: &Rig) -> Outcome {
+/// The storage of a texture, made from an image with each of these lists of attributes.
+fn shared_storage(r: &Rig, lists: &[&[i32]]) -> Outcome {
     let fill = cmd!(r, "glEGLImageTargetTexStorage", (GLenum, Handle, Attributes));
     let (_, image) = green_image(r)?;
-    r.bare(GL_TEXTURE_2D);
-    unsafe { fill(GL_TEXTURE_2D, image, std::ptr::null()) };
-    same(r.texel(0.5, 0.5)?, GREEN)
+    for list in lists {
+        r.bare(GL_TEXTURE_2D);
+        unsafe { fill(GL_TEXTURE_2D, image, if list.is_empty() { std::ptr::null() } else { list.as_ptr() }) };
+        same(r.texel(0.5, 0.5)?, GREEN)?;
+    }
+    Ok(())
 }
 
 fn image_of_a_level(r: &Rig) -> Outcome {
@@ -466,7 +498,8 @@ fn srgb_surface(r: &Rig) -> Outcome {
         return unknown("no surface without a window can have these colors");
     };
     let r = &context(r, config, &[])?;
-    let context = unsafe { egl!(r, c"eglGetCurrentContext", () -> Handle)() };
+    let of_this_thread = egl!(r, c"eglGetCurrentContext", () -> Handle);
+    let context = unsafe { of_this_thread() };
     so(unsafe { current(dpy, s, s, context) } == 1, || "the surface cannot be used".into())?;
     unsafe {
         (r.gl.bind_framebuffer)(GL_FRAMEBUFFER, 0);
@@ -589,5 +622,82 @@ fn display(r: &Rig, platform: u32, native: Handle) -> Outcome {
 }
 
 fn display_of_a_device(r: &Rig) -> Outcome {
-    display(r, 0x313F, first_device(r)?)
+    display(r, DEVICE, first_device(r)?)
+}
+
+/// A display of any kind that needs no window system.
+fn some_display(r: &Rig) -> Outcome {
+    if r.offers("EGL_MESA_platform_surfaceless") {
+        display(r, SURFACELESS, std::ptr::null_mut())
+    } else if r.offers("EGL_EXT_platform_device") {
+        display_of_a_device(r)
+    } else {
+        display(r, GBM, outside::buffer_manager()?)
+    }
+}
+
+/// What a display of this process has for a GPU, if it is asked to take that one.
+fn chosen_device(r: &Rig) -> Outcome {
+    let of_display = egl!(r, c"eglQueryDisplayAttribEXT", (Handle, i32, *mut isize) -> u32);
+    let get = egl!(r, c"eglGetPlatformDisplay", (u32, Handle, *const isize) -> Handle);
+    let start = egl!(r, c"eglInitialize", (Handle, *mut i32, *mut i32) -> u32);
+    let (mut device, mut got) = (0, 0);
+    unsafe {
+        so(of_display(r.ctx.egl().display, 0x322C, &mut device) == 1, || "the display has no device".into())?;
+        let wish = [0x322C, device, NONE as isize]; // EGL_DEVICE_EXT
+        let display = get(SURFACELESS, std::ptr::null_mut(), wish.as_ptr());
+        so(!display.is_null(), || "no display with a device".into())?;
+        so(start(display, std::ptr::null_mut(), std::ptr::null_mut()) == 1, || "the display does not start".into())?;
+        of_display(display, 0x322C, &mut got);
+    }
+    so(got == device, || "the display has another device".into())
+}
+
+// ---- Configurations ----
+
+fn about_config(r: &Rig, config: Handle, what: i32) -> Result<i32, String> {
+    let ask = egl!(r, c"eglGetConfigAttrib", (Handle, Handle, i32, *mut i32) -> u32);
+    let mut v = -1;
+    let known = unsafe { ask(r.ctx.egl().display, config, what, &mut v) };
+    so(known == 1, || format!("nobody knows 0x{what:x} of a config")).map(|()| v)
+}
+
+/// The config says which of the APIs that it can draw with are right in all details.
+fn conformant(r: &Rig) -> Outcome {
+    let config = r.ctx.egl().config;
+    let [conformant, renderable] = [0x3042, 0x3040].map(|what| about_config(r, config, what));
+    let (conformant, renderable) = (conformant?, renderable?);
+    so(renderable & 4 != 0 && conformant & !0x7F == 0, || format!("0x{conformant:x} of 0x{renderable:x}"))
+}
+
+/// Configs come in the order of their groups.
+fn groups(r: &Rig) -> Outcome {
+    let choose = egl!(r, c"eglChooseConfig", (Handle, Attributes, *mut Handle, i32, *mut i32) -> u32);
+    let (mut configs, mut count) = ([std::ptr::null_mut(); 256], 0);
+    // EGL_SURFACE_TYPE: also those that are not for windows
+    let any = [0x3033, 0, NONE];
+    let known = unsafe { choose(r.ctx.egl().display, any.as_ptr(), configs.as_mut_ptr(), 256, &mut count) };
+    so(known == 1 && count > 0, || format!("{count} configs"))?;
+    let groups: Result<Vec<i32>, String> =
+        configs[..count as usize].iter().map(|&config| about_config(r, config, 0x34C0)).collect();
+    so(groups?.is_sorted(), || "a later config is in an earlier group".into())
+}
+
+/// How many bits each channel may be squeezed into.
+fn rates(r: &Rig) -> Outcome {
+    let ask = egl!(r, c"eglQuerySupportedCompressionRatesEXT", (Handle, Handle, *const isize, *mut i32, i32, *mut i32) -> u32);
+    let (egl, mut list, mut count) = (r.ctx.egl(), [0; 16], -1);
+    let known = unsafe { ask(egl.display, egl.config, std::ptr::null(), list.as_mut_ptr(), 16, &mut count) };
+    so(known == 1 && (0..=16).contains(&count), || format!("{count} rates"))?;
+    let valid = list[..count as usize].iter().all(|rate| (0x34B1..=0x34BF).contains(rate));
+    so(valid, || format!("the rates are {:x?}", &list[..count as usize]))
+}
+
+/// What EGL can do before there is a display.
+fn without_a_display(r: &Rig) -> Outcome {
+    let ask = egl!(r, c"eglQueryString", (Handle, i32) -> *const c_char);
+    let list = unsafe { ask(std::ptr::null_mut(), 0x3055) };
+    so(!list.is_null(), || "no list of extensions without a display".into())?;
+    let list = unsafe { CStr::from_ptr(list) }.to_string_lossy();
+    so(has_extension_token(&list, r.name), || format!("it is not in its own list: {list}"))
 }

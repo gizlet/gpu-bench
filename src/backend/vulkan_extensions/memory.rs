@@ -445,7 +445,7 @@ unsafe fn shared_memory(r: &Rig, kind: vk::ExternalMemoryHandleTypeFlags) -> Out
 #[cfg(target_os = "linux")]
 unsafe fn memory_of_others(d: &Dev, t: &ash::khr::external_memory_fd::DeviceFn) -> Outcome {
     let kind = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
-    let picture = crate::backend::dma_buf::system_memory()?;
+    let picture = crate::backend::outside::system_memory()?;
     let size = libc::lseek(picture.fd, 0, libc::SEEK_END) as u64;
     let mut external = vk::ExternalMemoryBufferCreateInfo::default().handle_types(kind);
     let usage = vk::BufferUsageFlags::TRANSFER_SRC;

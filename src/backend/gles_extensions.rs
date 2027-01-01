@@ -12,7 +12,7 @@
 use super::extensions::{unknown, wanted, Event, Outcome};
 use super::gles_ffi::{self, *};
 use crate::api::GraphicsApi;
-use std::ffi::{c_char, c_void, CString};
+use std::ffi::{c_char, c_void, CStr, CString};
 
 mod draws;
 mod egl;
@@ -59,7 +59,6 @@ const BLUE: [u8; 4] = [0, 0, 255, 255];
 const RED_F: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 const GREEN_F: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 const BLUE_F: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
-const WHITE_F: [f32; 4] = [1.0; 4];
 
 /// The whole picture as a triangle strip.
 const STRIP: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];

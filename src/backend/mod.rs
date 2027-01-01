@@ -3,8 +3,6 @@
 
 #[cfg(not(target_os = "emscripten"))]
 mod blocks;
-#[cfg(target_os = "linux")]
-mod dma_buf;
 #[cfg(not(target_os = "emscripten"))]
 pub mod driver_features;
 #[cfg(not(target_os = "emscripten"))]
@@ -18,6 +16,8 @@ pub mod gles_sweep;
 #[cfg(not(target_os = "emscripten"))]
 pub mod gles_table;
 pub mod gles_work;
+#[cfg(target_os = "linux")]
+mod outside;
 #[cfg(not(target_os = "emscripten"))]
 pub mod sweep;
 #[cfg(not(target_os = "emscripten"))]
