@@ -134,7 +134,7 @@ cargo test -- --ignored the_vulkan_sweep_notices_every_stub
 
 ### Every extension (`api_extensions`, `bench_version: 15`)
 
-A name in a list of extensions is a claim. `api_extensions` takes each extension and each optional feature of Vulkan 1.0 that the driver offers, uses it, and looks at what it did: a picture of 16×16 pixels, numbers that a shader wrote, memory that another object took in, or what a query says afterwards. Each check is made so that it only comes out right with the extension. For example, the pipeline says that nothing is drawn, and the command of the extension says otherwise. The value is the number of those that work.
+A name in a list of extensions is a claim. `api_extensions` takes each extension and each optional feature of Vulkan 1.0 that the driver offers, uses it, and looks at what it did: a small picture, numbers that a shader wrote, memory that another object took in, or what a query says afterwards. Each check is made so that it only comes out right with the extension. For example, the pipeline says that nothing is drawn, and the command of the extension says otherwise. The value is the number of those that work.
 
 - The result file has the names in `extensions`: `working`, `broken` with what went wrong, `unclear` for those that cannot be judged here (a surface of a window system that is not running, say), and `absent` for those that the driver does not offer. **X** on the result screen shows them, and so do the CLI and Compare.
 - Broken extensions do not make the test a `FAIL`, because most drivers have a few. They just do not count.
