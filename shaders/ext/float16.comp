@@ -1,0 +1,9 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer A { float a[]; };
+layout(std430, binding = 1) buffer O { float o[]; };
+void main() {
+    precise float16_t sum = float16_t(a[0]) + float16_t(a[1]);
+    o[0] = float(sum);
+}

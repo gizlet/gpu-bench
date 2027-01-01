@@ -2,6 +2,7 @@
 //! extensions, optional features, formats and limits. Two lists show what one
 //! driver has and the other lacks.
 
+use crate::result::ExtensionCoverage;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -39,6 +40,12 @@ pub struct DriverFeatures {
 /// What one driver has and the other lacks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Beyond {
+    /// Extensions and optional features that were seen at work here and not
+    /// there, with what went wrong there if that driver offers them as well.
+    pub works: Vec<(String, String)>,
+    /// Those that this driver offers although they do something else, and what.
+    pub broken: Vec<(String, String)>,
+    /// What only this driver says that it offers, without those that were tried.
     pub optional: Vec<String>,
     pub extensions: Vec<String>,
     /// Formats with the letters of the uses that only this side has.
@@ -67,6 +74,8 @@ impl Beyond {
             out.extend(entries.into_iter().map(|(text, note)| Line { heading: false, text, note }));
         };
         let plain = |names: &[String]| names.iter().map(|n| (n.clone(), String::new())).collect();
+        part(("试用有效，对方没有或不对", "At work, but not there"), self.works.clone());
+        part(("声称支持，试下来不对", "Offered, but not at work"), self.broken.clone());
         part(("可选功能", "Optional features"), plain(&self.optional));
         part(("扩展", "Extensions"), plain(&self.extensions));
         let formats = self.formats.iter().map(|(name, uses)| (name.clone(), use_names(uses, zh))).collect();
@@ -84,10 +93,32 @@ impl Beyond {
         };
         let formats = self.formats.iter().map(|(name, uses)| format!("{name} ({})", use_names(uses, false)));
         let limits = self.limits.iter().map(|(name, here, there)| format!("{name} {here} ({there})"));
-        list("optional features", self.optional.clone())
+        let with_reason = |(name, why): &(String, String)| match why.as_str() {
+            "" => name.clone(),
+            why => format!("{name} ({why})"),
+        };
+        list("at work, but not there", self.works.iter().map(with_reason).collect())
+            + &list("offered, but not at work", self.broken.iter().map(with_reason).collect())
+            + &list("optional features", self.optional.clone())
             + &list("extensions", self.extensions.clone())
             + &list("formats", formats.collect())
             + &list("wider limits", limits.collect())
+    }
+}
+
+impl Beyond {
+    /// Adds what became of the extensions and optional features of both
+    /// drivers when each of them was tried. That says more than a name in a list.
+    pub fn with_trials(mut self, mine: &ExtensionCoverage, theirs: &ExtensionCoverage) -> Self {
+        let there =
+            |name: &String| theirs.problems().find(|p| p.name == *name).map_or(String::new(), |p| p.why.clone());
+        let only_here = mine.working.iter().filter(|name| !theirs.working.contains(name));
+        self.works = only_here.map(|name| (name.clone(), there(name))).collect();
+        self.broken = mine.broken.iter().map(|p| (p.name.clone(), p.why.clone())).collect();
+        let tried = |name: &String| mine.working.contains(name) || mine.broken.iter().any(|p| p.name == *name);
+        self.optional.retain(|name| !tried(name));
+        self.extensions.retain(|name| !tried(name));
+        self
     }
 }
 
@@ -133,6 +164,8 @@ impl DriverFeatures {
             further.then(|| (name.clone(), mine, theirs))
         };
         Beyond {
+            works: Vec::new(),
+            broken: Vec::new(),
             optional: only(&self.optional, &other.optional),
             extensions: only(&self.extensions, &other.extensions),
             formats: self.formats.iter().filter_map(uses).collect(),
@@ -190,6 +223,35 @@ mod tests {
             (use_names("lc", true), use_names("sb", false)),
             ("线性过滤、渲染".into(), "sampled, blended".into())
         );
+    }
+
+    #[test]
+    fn what_was_tried_says_more_than_a_list() {
+        let failure = |name: &str, why: &str| crate::result::CommandFailure { name: name.into(), why: why.into() };
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let a = features(&["VK_A", "VK_B", "VK_C", "VK_X"], &[], &[]);
+        let b = features(&["VK_B", "VK_C"], &[], &[]);
+        let in_a = ExtensionCoverage {
+            working: names(&["VK_A", "VK_B"]),
+            broken: vec![failure("VK_C", "no picture")],
+            ..Default::default()
+        };
+        let in_b = ExtensionCoverage {
+            working: names(&["VK_C"]),
+            broken: vec![failure("VK_B", "red")],
+            absent: names(&["VK_A"]),
+            ..Default::default()
+        };
+        let only_a = a.beyond(&b).with_trials(&in_a, &in_b);
+        assert_eq!(only_a.works, [("VK_A".into(), String::new()), ("VK_B".into(), "red".into())]);
+        assert_eq!(only_a.broken, [("VK_C".into(), "no picture".into())]);
+        // Nobody knows how to try this one, so the list is all there is.
+        assert_eq!(only_a.extensions, ["VK_X"]);
+        let only_b = b.beyond(&a).with_trials(&in_b, &in_a);
+        assert_eq!(only_b.works, [("VK_C".into(), "no picture".into())]);
+        let text = only_a.text();
+        assert!(text.contains("at work, but not there (2): VK_A, VK_B (red)"), "{text}");
+        assert_eq!(in_a.summary(), "2 of 3 work, 1 do not");
     }
 
     #[test]

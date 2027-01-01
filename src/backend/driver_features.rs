@@ -271,7 +271,7 @@ fn gl_formats(gl: &GlFns, fine: &dyn Fn() -> bool) -> BTreeMap<String, String> {
 // ---- Vulkan ----
 
 /// The features of `VkPhysicalDeviceFeatures`, in its order.
-const OPTIONAL: [&str; 55] = [
+pub(super) const OPTIONAL: [&str; 55] = [
     "robustBufferAccess",
     "fullDrawIndexUint32",
     "imageCubeArray",

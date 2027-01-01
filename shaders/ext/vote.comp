@@ -1,0 +1,9 @@
+#version 450
+#extension GL_ARB_shader_group_vote : require
+layout(local_size_x = 32) in;
+layout(std430, binding = 0) buffer O { uint o[32]; };
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    bool five = i == 5u;
+    o[i] = uint(anyInvocationARB(five)) | uint(allInvocationsARB(!five)) << 1 | uint(allInvocationsEqualARB(i < 64u)) << 2;
+}

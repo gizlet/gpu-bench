@@ -95,6 +95,7 @@ pub const VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO: u32 = 42;
 pub const VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO: u32 = 43;
 pub const VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER: u32 = 45;
 pub const VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT: u32 = 1_000_190_001;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT: u32 = 1_000_190_002;
 
 // Physical device types
 pub const VK_PHYSICAL_DEVICE_TYPE_OTHER: u32 = 0;
@@ -944,6 +945,14 @@ pub struct VkVertexInputBindingDivisorDescriptionEXT {
 }
 
 #[repr(C)]
+pub struct VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT {
+    pub sType: u32,
+    pub pNext: *mut c_void,
+    pub vertexAttributeInstanceRateDivisor: VkBool32,
+    pub vertexAttributeInstanceRateZeroDivisor: VkBool32,
+}
+
+#[repr(C)]
 pub struct VkPipelineVertexInputDivisorStateCreateInfoEXT {
     pub sType: u32,
     pub pNext: *const c_void,
@@ -1773,6 +1782,12 @@ unsafe fn get_vulkan_loader_sym(lib: *mut c_void, name: &CStr) -> *const c_void 
     GetProcAddress(lib, name.as_ptr())
 }
 
+/// The address of `vkGetInstanceProcAddr`, for those who bring tables of their own.
+pub fn loader() -> Option<*const c_void> {
+    let p = unsafe { get_vulkan_loader_sym(open_vulkan_lib()?, c"vkGetInstanceProcAddr") };
+    (!p.is_null()).then_some(p)
+}
+
 pub fn probe(allow_software: bool) -> ApiAvailability {
     match create_context(allow_software) {
         Ok(ctx) => ApiAvailability::ok(ctx.info.clone()),
@@ -1816,7 +1831,9 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             *mut VkInstance,
         ) -> VkResult = global_fn!("vkCreateInstance");
 
-        // Check optional portability enumeration extension (for macOS MoltenVK)
+        // Portability enumeration is for MoltenVK on macOS. The other one is what VK_KHR_portability_subset and
+        // VK_EXT_vertex_attribute_divisor need to be enabled below.
+        let mut has_properties2 = false;
         let mut exts: Vec<*const c_char> = Vec::new();
         let mut inst_flags: VkFlags = 0;
         let enum_inst_ext_raw = get_inst_proc(std::ptr::null_mut(), c"vkEnumerateInstanceExtensionProperties".as_ptr());
@@ -1830,12 +1847,14 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             if enum_inst_ext(std::ptr::null(), &mut count, std::ptr::null_mut()) == VK_SUCCESS && count > 0 {
                 let mut props = vec![VkExtensionProperties { extensionName: [0; 256], specVersion: 0 }; count as usize];
                 if enum_inst_ext(std::ptr::null(), &mut count, props.as_mut_ptr()) == VK_SUCCESS {
-                    let has_portability = props.iter().any(|p| {
-                        CStr::from_ptr(p.extensionName.as_ptr()).to_str() == Ok("VK_KHR_portability_enumeration")
-                    });
-                    if has_portability {
+                    let offers = |name: &CStr| props.iter().any(|p| CStr::from_ptr(p.extensionName.as_ptr()) == name);
+                    if offers(c"VK_KHR_portability_enumeration") {
                         exts.push(c"VK_KHR_portability_enumeration".as_ptr());
                         inst_flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+                    }
+                    if offers(c"VK_KHR_get_physical_device_properties2") {
+                        exts.push(c"VK_KHR_get_physical_device_properties2".as_ptr());
+                        has_properties2 = true;
                     }
                 }
             }
@@ -2014,7 +2033,7 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
                     if let Ok(s) = CStr::from_ptr(ep.extensionName.as_ptr()).to_str() {
                         if s == "VK_KHR_portability_subset" {
                             dev_exts.push(c"VK_KHR_portability_subset".as_ptr());
-                        } else if s == "VK_EXT_vertex_attribute_divisor" {
+                        } else if s == "VK_EXT_vertex_attribute_divisor" && has_properties2 {
                             dev_exts.push(c"VK_EXT_vertex_attribute_divisor".as_ptr());
                             has_attrib_divisor = true;
                         } else if s == "VK_KHR_storage_buffer_storage_class" {
@@ -2052,9 +2071,16 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
             queueCount: 1,
             pQueuePriorities: &prio,
         };
+        // Every driver with the extension has this feature.
+        let divisor = VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT {
+            sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT,
+            pNext: std::ptr::null_mut(),
+            vertexAttributeInstanceRateDivisor: VK_TRUE,
+            vertexAttributeInstanceRateZeroDivisor: VK_FALSE,
+        };
         let dci = VkDeviceCreateInfo {
             sType: VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-            pNext: std::ptr::null(),
+            pNext: if has_attrib_divisor { (&divisor as *const _) as *const c_void } else { std::ptr::null() },
             flags: 0,
             queueCreateInfoCount: 1,
             pQueueCreateInfos: &qci,

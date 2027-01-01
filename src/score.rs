@@ -1,13 +1,13 @@
-//! Basic (6) and Full (16 groups, 63 tests) test definitions, per-API
+//! Basic (6) and Full (16 groups, 64 tests) test definitions, per-API
 //! applicability matrices, reference values and weighted geometric scoring.
 
 use crate::api::{GraphicsApi, Suite, TestMode};
 
 /// Changes whenever any workload's geometry, pass count or anti-cheat chain changes.
 /// `BenchTest::since` names the tests that changed, so the others stay comparable.
-pub const BENCH_VERSION: u32 = 14;
+pub const BENCH_VERSION: u32 = 15;
 /// Names the reference values in effect (calibrated/targeted at R36S V30 Mali-G31).
-pub const REFERENCE: &str = "r36s-v30-v4.7";
+pub const REFERENCE: &str = "r36s-v30-v4.8";
 /// G14 to G16 take a fifth of the Full composite. The older groups keep their balance to each other.
 const PRIOR_SCALE: f64 = 0.8 * 0.792;
 /// Every scored test renders into a 4-FBO ring of this off-screen size.
@@ -179,7 +179,7 @@ impl FullGroup {
     }
 }
 
-/// Full suite: all 63 deterministic coverage + throughput tests.
+/// Full suite: all 64 deterministic coverage + throughput tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FullTestId {
     AluFp32Trans,
@@ -222,6 +222,7 @@ pub enum FullTestId {
     Tex3dArrayCube,
     ComputeSsbo,
     ApiCommands,
+    ApiExtensions,
     ProgramPipeline,
     TexLayerUpdate,
     FboMsTexture,
@@ -247,7 +248,7 @@ pub enum FullTestId {
     TransformFeedback,
 }
 
-/// Any benchmark test across Basic (6) and Full (63).
+/// Any benchmark test across Basic (6) and Full (64).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BenchTest {
     Basic(TestId),
@@ -355,7 +356,7 @@ const SPECS: [Spec; 6] = [
     },
 ];
 
-const FULL_SPECS: [FullSpec; 63] = [
+const FULL_SPECS: [FullSpec; 64] = [
     FullSpec {
         key: "alu_fp32_trans",
         group: FullGroup::G1Fp32Math,
@@ -1051,6 +1052,24 @@ const FULL_SPECS: [FullSpec; 63] = [
         en_about: "Calls every command (ES 2.0: 142, ES 3.1: 314, Vulkan 1.0: 137) and checks what it did, then 768 draws with own uniforms",
     },
     FullSpec {
+        key: "api_extensions",
+        group: FullGroup::G13ApiCommands,
+        unit: "features",
+        // Mesa with GLES 3.0 on an R36MAX2.
+        reference: 175.0,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "扩展与可选功能逐个试用",
+        en: "Extensions in Use",
+        zh_about: "驱动声称支持的每个扩展和可选功能都真的用一次，看画面和数据对不对；成绩是真正能用的个数，出错的会列出原因",
+        en_about: "Uses each extension and optional feature that the driver offers and looks at what it did; counts those that work and names the others",
+    },
+    FullSpec {
         key: "program_pipeline",
         group: FullGroup::G13ApiCommands,
         unit: "K draws/s",
@@ -1483,7 +1502,7 @@ impl TestId {
 }
 
 impl FullTestId {
-    pub const ALL: [FullTestId; 63] = [
+    pub const ALL: [FullTestId; 64] = [
         FullTestId::AluFp32Trans,
         FullTestId::AluFp32Special,
         FullTestId::CfBranchDiv,
@@ -1524,6 +1543,7 @@ impl FullTestId {
         FullTestId::Tex3dArrayCube,
         FullTestId::ComputeSsbo,
         FullTestId::ApiCommands,
+        FullTestId::ApiExtensions,
         FullTestId::ProgramPipeline,
         FullTestId::TexLayerUpdate,
         FullTestId::FboMsTexture,
@@ -1581,7 +1601,7 @@ impl FullTestId {
     }
 
     pub fn applicable_count(api: GraphicsApi) -> usize {
-        FullTestId::ALL.iter().filter(|t| t.mode_for(api).is_applicable()).count()
+        FullTestId::ALL.into_iter().filter(|&t| BenchTest::Full(t).mode_here(api).is_applicable()).count()
     }
 }
 
@@ -1634,10 +1654,12 @@ impl BenchTest {
 
     /// The `BENCH_VERSION` that gave this test its present workload. Runs of
     /// that version and later ones measure the same thing. Version 2 came with
-    /// the app's 0.2, version 12 with 0.3, version 13 with 0.4 and version 14 with 0.5.
+    /// the app's 0.2, version 12 with 0.3, version 13 with 0.4, version 14
+    /// with 0.5 and version 15 with 0.6.
     pub fn since(self) -> u32 {
         match self {
             BenchTest::Basic(_) => 2,
+            BenchTest::Full(FullTestId::ApiExtensions) => 15,
             BenchTest::Full(id) => match id.spec().group {
                 FullGroup::G14Loading | FullGroup::G15DrawPaths | FullGroup::G16Compute => 14,
                 FullGroup::G13ApiCommands => 13,
@@ -1658,6 +1680,18 @@ impl BenchTest {
         match self {
             BenchTest::Basic(_) => TestMode::Core,
             BenchTest::Full(id) => id.mode_for(api),
+        }
+    }
+
+    /// The same on the system that this program runs on. Only Linux has
+    /// drivers of OpenGL ES that can be asked for their extensions. What stands
+    /// in for them elsewhere, which is OpenGL or a browser, has others.
+    pub fn mode_here(self, api: GraphicsApi) -> TestMode {
+        let has_extensions = api == GraphicsApi::Vulkan || cfg!(target_os = "linux");
+        if self == BenchTest::Full(FullTestId::ApiExtensions) && !has_extensions {
+            TestMode::Na
+        } else {
+            self.mode_for(api)
         }
     }
 
@@ -1708,6 +1742,10 @@ impl BenchTest {
             (BenchTest::Full(FullTestId::ClientArrays), GraphicsApi::Vulkan) => {
                 ("Vulkan 的顶点只能放在缓冲里", "Vulkan takes vertices from buffers only")
             }
+            (BenchTest::Full(FullTestId::ApiExtensions), _) => (
+                "这个系统上没有 GLES 驱动，代替它的接口有另一套扩展",
+                "What stands in for a GLES driver on this system has other extensions",
+            ),
             (BenchTest::Full(FullTestId::TransformFeedback), GraphicsApi::Vulkan) => {
                 ("Vulkan 1.0 核心没有变换反馈", "Vulkan 1.0 has no transform feedback in its core")
             }
@@ -1755,19 +1793,11 @@ pub fn composite(scores: &[(TestId, f64)]) -> Option<f64> {
     Some((sum / weight).exp())
 }
 
-/// Computes effective normalized weights for every applicable Full test under `api`.
-/// Each applicable group splits its weight evenly across its applicable tests, and
-/// if an entire group is N/A (such as G4 on GLES 2.0), remaining weights normalize to 1.0.
-pub fn full_weights(api: GraphicsApi) -> Vec<(FullTestId, f64)> {
-    weights_among(|t| t.mode_for(api).is_applicable())
-}
-
-/// The weights of the tests that both APIs have, for comparing one with the other.
-pub fn shared_weights(a: GraphicsApi, b: GraphicsApi) -> Vec<(FullTestId, f64)> {
-    weights_among(|t| t.mode_for(a).is_applicable() && t.mode_for(b).is_applicable())
-}
-
-fn weights_among(applies: impl Fn(FullTestId) -> bool) -> Vec<(FullTestId, f64)> {
+/// Computes effective normalized weights for the Full tests that apply, which
+/// may be those of one API or those that two have in common. Each group splits
+/// its weight evenly across its tests among them, and if an entire group is
+/// N/A (such as G4 on GLES 2.0), remaining weights normalize to 1.0.
+pub fn full_weights(applies: impl Fn(FullTestId) -> bool) -> Vec<(FullTestId, f64)> {
     let mut raw: Vec<(FullTestId, f64)> = Vec::new();
     let mut total_group_w = 0.0;
     for g in FullGroup::ALL {
@@ -1791,20 +1821,20 @@ fn weights_among(applies: impl Fn(FullTestId) -> bool) -> Vec<(FullTestId, f64)>
     raw
 }
 
-/// Computes `(official_composite, partial_composite)` for the Full suite under `api`.
+/// Computes `(official_composite, partial_composite)` for the Full suite from
+/// the scores and the weights of all tests that apply.
 ///
 /// - `official_composite` is `Some(...)` only when EVERY applicable test has a positive score.
 /// - `partial_composite` is the weighted geometric mean of all passing applicable tests
 ///   (useful during driver Bring-Up like `gizlet/g31` when 19/21 pass).
-pub fn full_composites(api: GraphicsApi, scores: &[(FullTestId, f64)]) -> (Option<f64>, Option<f64>) {
-    let weights = full_weights(api);
+pub fn full_composites(weights: &[(FullTestId, f64)], scores: &[(FullTestId, f64)]) -> (Option<f64>, Option<f64>) {
     if weights.is_empty() {
         return (None, None);
     }
     let mut all_present = true;
     let mut pass_w = 0.0;
     let mut pass_sum = 0.0;
-    for (id, w) in &weights {
+    for (id, w) in weights {
         match scores.iter().find(|(sid, _)| sid == id).map(|(_, v)| *v) {
             Some(v) if v.is_finite() && v > 0.0 => {
                 pass_w += *w;
@@ -1851,7 +1881,8 @@ pub fn times(a: f64, b: f64) -> String {
 
 /// A raw value with enough digits to compare.
 pub fn format_value(value: f64) -> String {
-    if value >= 100.0 {
+    // A count has no fractions.
+    if value >= 100.0 || value.fract() == 0.0 {
         format!("{value:.0}")
     } else if value >= 10.0 {
         format!("{value:.1}")
@@ -1864,6 +1895,10 @@ pub fn format_value(value: f64) -> String {
 mod tests {
     use super::*;
 
+    fn weights_of(api: GraphicsApi) -> Vec<(FullTestId, f64)> {
+        full_weights(|t| t.mode_for(api).is_applicable())
+    }
+
     #[test]
     fn weights_sum_to_one() {
         let sum: f64 = TestId::ALL.iter().map(|id| id.spec().weight).sum();
@@ -1871,7 +1906,7 @@ mod tests {
         let group_sum: f64 = FullGroup::ALL.iter().map(|g| g.spec().weight).sum();
         assert!((group_sum - 1.0).abs() < 1e-9);
         for api in GraphicsApi::ALL {
-            let wsum: f64 = full_weights(api).iter().map(|(_, w)| *w).sum();
+            let wsum: f64 = weights_of(api).iter().map(|(_, w)| *w).sum();
             assert!((wsum - 1.0).abs() < 1e-9, "{api:?} weight sum {wsum}");
         }
     }
@@ -1879,14 +1914,16 @@ mod tests {
     #[test]
     fn full_applicability_matches_spec() {
         assert_eq!(FullGroup::ALL.len(), 16);
-        assert_eq!(FullTestId::ALL.len(), 63);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 62);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 59);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 41);
+        assert_eq!(FullTestId::ALL.len(), 64);
+        let count = |api| FullTestId::ALL.iter().filter(|t| t.mode_for(api).is_applicable()).count();
+        assert_eq!(GraphicsApi::ALL.map(count), [42, 63, 60]);
+        // The extensions of OpenGL ES are not for everybody.
+        let others = usize::from(!cfg!(target_os = "linux"));
+        assert_eq!(GraphicsApi::ALL.map(FullTestId::applicable_count), [42 - others, 63 - others, 60]);
         let es2_core = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Core).count();
         let es2_red = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Reduced).count();
         let es2_na = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Na).count();
-        assert_eq!((es2_core, es2_red, es2_na), (32, 9, 22));
+        assert_eq!((es2_core, es2_red, es2_na), (33, 9, 22));
         for id in [FullTestId::VoxelCompactInstanced, FullTestId::U32IndexMultivboFmt, FullTestId::CompactTexFboMip] {
             assert_eq!(id.mode_for(GraphicsApi::Gles2), TestMode::Na);
             assert_eq!(id.mode_for(GraphicsApi::Gles3), TestMode::Core);
@@ -1930,7 +1967,7 @@ mod tests {
                 .filter(|t| t.mode_for(api).is_applicable())
                 .map(|&id| (id, score_full(id, id.spec().reference)))
                 .collect();
-            let (official, partial) = full_composites(api, &full_scores);
+            let (official, partial) = full_composites(&weights_of(api), &full_scores);
             assert!((official.unwrap() - 1000.0).abs() < 1e-6);
             assert!((partial.unwrap() - 1000.0).abs() < 1e-6);
         }
@@ -1940,7 +1977,7 @@ mod tests {
     fn full_partial_composite_preserved_on_failure() {
         let mut scores: Vec<_> = FullTestId::ALL.iter().map(|&id| (id, 900.0)).collect();
         scores.iter_mut().find(|(id, _)| *id == FullTestId::FboKeepLoad).unwrap().1 = 0.0;
-        let (official, partial) = full_composites(GraphicsApi::Gles3, &scores);
+        let (official, partial) = full_composites(&weights_of(GraphicsApi::Gles3), &scores);
         assert!(official.is_none());
         assert!((partial.unwrap() - 900.0).abs() < 1e-6);
     }

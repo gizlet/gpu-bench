@@ -1,0 +1,6 @@
+#version 450
+layout(local_size_x = 1) in;
+layout(binding = 0) uniform writeonly image2D i;
+void main() {
+    imageStore(i, ivec2(3, 8), vec4(0.0, 1.0, 0.0, 1.0));
+}

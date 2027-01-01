@@ -21,6 +21,7 @@ shot result.png result 1024 768
 shot ranking.png rank 1024 768
 shot run.png run 1024 768 GPU_BENCH_AT=5
 shot compare.png compare 1024 768
+shot features.png features 1024 768
 shot home.png home 1024 768
 shot stress.png stress 1024 768
 shot cover.png cover 1920 1080

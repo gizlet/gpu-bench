@@ -61,8 +61,9 @@ fn make_ppsspp_render_pass(ctx: &VkContext, depth_fmt: u32) -> Result<VkRenderPa
         pPreserveAttachments: std::ptr::null(),
     };
     // Mirrors PPSSPP's backbuffer/offscreen render-pass subpass dependencies using
-    // VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT + MEMORY_READ | MEMORY_WRITE.
+    // VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT + MEMORY_READ | MEMORY_WRITE. They leave out the depth buffer.
     let deps = [
+        after(VK_SUBPASS_EXTERNAL, 0, DEPTH_TESTS, DEPTH_TESTS),
         VkSubpassDependency {
             srcSubpass: VK_SUBPASS_EXTERNAL,
             dstSubpass: 0,

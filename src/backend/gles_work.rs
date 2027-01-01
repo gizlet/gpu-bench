@@ -817,6 +817,7 @@ fn create_workload(ctx: &GlContext, test: BenchTest) -> Result<Box<dyn GlesWorkl
             | FullTestId::ComputeDispatches
             | FullTestId::TransformFeedback),
         ) => g14::create(ctx, id),
+        BenchTest::Full(FullTestId::ApiExtensions) => Err("extensions are tried without a workload".into()),
     }
 }
 

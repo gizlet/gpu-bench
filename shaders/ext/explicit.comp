@@ -1,0 +1,14 @@
+//# --target-env spirv1.4
+#version 450
+#extension GL_EXT_shared_memory_block : require
+// The same memory with two faces.
+layout(local_size_x = 16) in;
+layout(std430, binding = 0) buffer O { uint o[16]; };
+shared One { uint one[16]; };
+shared Two { uvec4 two[4]; };
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    one[i] = i * 5u + 2u;
+    barrier();
+    o[i] = two[3u - i / 4u][i & 3u];
+}

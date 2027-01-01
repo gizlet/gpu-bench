@@ -45,6 +45,7 @@ mod compact_mip;
 
 #[path = "vulkan_g13.rs"]
 mod g13;
+use g13::{after, between, Access, COPY_READS, DEPTH_TESTS, DRAWS, SHADER_READS};
 
 #[path = "vulkan_g14.rs"]
 mod g14;
@@ -827,6 +828,17 @@ fn run_commands(ctx: &VkContext, cmd: VkCommandBuffer, fence: VkFence) -> Result
     Ok(())
 }
 
+/// Drawing to a color and a depth buffer.
+const DRAWS_WITH_DEPTH: Access = (DRAWS.0 | DEPTH_TESTS.0, DRAWS.1 | DEPTH_TESTS.1);
+/// A pass to the ring waits for what was drawn there before and for the shaders that read it. Only render passes with
+/// the same dependencies can share pipelines.
+const RING_ORDER: [VkSubpassDependency; 1] = [after(
+    VK_SUBPASS_EXTERNAL,
+    0,
+    (DRAWS_WITH_DEPTH.0 | SHADER_READS.0, DRAWS_WITH_DEPTH.1 | SHADER_READS.1),
+    DRAWS_WITH_DEPTH,
+)];
+
 struct VkEngine {
     cmd_pool: VkCommandPool,
     cmd: VkCommandBuffer,
@@ -1089,8 +1101,8 @@ impl VkEngine {
             pAttachments: atts.as_ptr(),
             subpassCount: 1,
             pSubpasses: &sub,
-            dependencyCount: 0,
-            pDependencies: std::ptr::null(),
+            dependencyCount: RING_ORDER.len() as u32,
+            pDependencies: RING_ORDER.as_ptr(),
         };
         let mut rp = VK_NULL_HANDLE;
         let r = unsafe { (ctx.vk.create_render_pass)(ctx.device, &rpci, std::ptr::null(), &mut rp) };
@@ -2100,6 +2112,7 @@ fn create_vk_workload(ctx: &VkContext, eng: &mut VkEngine, test: BenchTest) -> R
             | FullTestId::ComputeDispatches
             | FullTestId::TransformFeedback),
         ) => g14::create(ctx, eng, id),
+        BenchTest::Full(FullTestId::ApiExtensions) => Err("extensions are tried without a workload".into()),
         BenchTest::Full(FullTestId::ProgramPipeline) => Err("a Vulkan pipeline always has all shader stages".into()),
         BenchTest::Full(FullTestId::FboFeedbackAtlas) => Ok(Box::new(atlas::VkFeedbackAtlas::new(ctx, eng)?)),
     }
@@ -4302,6 +4315,7 @@ impl VkG8MrtBlit {
             preserveAttachmentCount: 0,
             pPreserveAttachments: std::ptr::null(),
         };
+        let order = between(SHADER_READS, SHADER_READS);
         let rpci = VkRenderPassCreateInfo {
             sType: VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
             pNext: std::ptr::null(),
@@ -4310,8 +4324,8 @@ impl VkG8MrtBlit {
             pAttachments: att_descs.as_ptr(),
             subpassCount: 1,
             pSubpasses: &sub,
-            dependencyCount: 0,
-            pDependencies: std::ptr::null(),
+            dependencyCount: order.len() as u32,
+            pDependencies: order.as_ptr(),
         };
         let mut mrt_rp = VK_NULL_HANDLE;
         let r = unsafe { (vk.create_render_pass)(ctx.device, &rpci, std::ptr::null(), &mut mrt_rp) };
@@ -4374,6 +4388,7 @@ impl VkG8MrtBlit {
             preserveAttachmentCount: 0,
             pPreserveAttachments: std::ptr::null(),
         };
+        let order = between(COPY_READS, COPY_READS);
         let rrpci = VkRenderPassCreateInfo {
             sType: VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
             pNext: std::ptr::null(),
@@ -4382,8 +4397,8 @@ impl VkG8MrtBlit {
             pAttachments: &res_att,
             subpassCount: 1,
             pSubpasses: &rsub,
-            dependencyCount: 0,
-            pDependencies: std::ptr::null(),
+            dependencyCount: order.len() as u32,
+            pDependencies: order.as_ptr(),
         };
         let mut res_rp = VK_NULL_HANDLE;
         let r = unsafe { (vk.create_render_pass)(ctx.device, &rrpci, std::ptr::null(), &mut res_rp) };
@@ -4494,24 +4509,6 @@ impl VkWorkload for VkG8MrtBlit {
         eng.cmd_draw_unit_quad(ctx);
         unsafe { (ctx.vk.cmd_end_render_pass)(eng.cmd) };
 
-        // Barrier MRT writes -> Fragment shader reads
-        for t in &self.mrt_texs {
-            cmd_barrier_image(
-                ctx,
-                eng.cmd,
-                t.image,
-                VK_IMAGE_ASPECT_COLOR_BIT,
-                1,
-                1,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                VK_ACCESS_SHADER_READ_BIT,
-            );
-        }
-
         // Pass 2: Resolve 4 MRTs to 320×240
         let rpbi2 = VkRenderPassBeginInfo {
             sType: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
@@ -4544,20 +4541,6 @@ impl VkWorkload for VkG8MrtBlit {
         unsafe { (ctx.vk.cmd_end_render_pass)(eng.cmd) };
 
         // Pass 3: vkCmdBlitImage 320×240 -> 640×480 ring image
-        cmd_barrier_image(
-            ctx,
-            eng.cmd,
-            self.res_tex.image,
-            VK_IMAGE_ASPECT_COLOR_BIT,
-            1,
-            1,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_ACCESS_TRANSFER_READ_BIT,
-        );
         eng.transition_ring(ctx, slot, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         let blit = VkImageBlit {
             srcSubresource: VkImageSubresourceLayers {
@@ -4682,6 +4665,7 @@ impl VkG8KeepLoad {
             preserveAttachmentCount: 0,
             pPreserveAttachments: std::ptr::null(),
         };
+        let order = between(DRAWS, DRAWS);
         let srpci = VkRenderPassCreateInfo {
             sType: VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
             pNext: std::ptr::null(),
@@ -4690,8 +4674,8 @@ impl VkG8KeepLoad {
             pAttachments: &satt,
             subpassCount: 1,
             pSubpasses: &ssub,
-            dependencyCount: 0,
-            pDependencies: std::ptr::null(),
+            dependencyCount: order.len() as u32,
+            pDependencies: order.as_ptr(),
         };
         let mut scratch_rp = VK_NULL_HANDLE;
         let r = unsafe { (vk.create_render_pass)(ctx.device, &srpci, std::ptr::null(), &mut scratch_rp) };
@@ -5336,16 +5320,11 @@ impl VkG10Fbfetch {
             dstAccessMask: VK_ACCESS_INPUT_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
             dependencyFlags: VK_DEPENDENCY_BY_REGION_BIT,
         };
+        // The second attachment belongs to all passes, and its first use in this one is in subpass 1.
+        let before = (SHADER_READS.0 | DRAWS.0, SHADER_READS.1 | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
         let deps = [
-            VkSubpassDependency {
-                srcSubpass: VK_SUBPASS_EXTERNAL,
-                dstSubpass: 0,
-                srcStageMask: VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                dstStageMask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                srcAccessMask: VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                dstAccessMask: VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                dependencyFlags: 0,
-            },
+            after(VK_SUBPASS_EXTERNAL, 0, before, DRAWS),
+            after(VK_SUBPASS_EXTERNAL, 1, before, DRAWS),
             mk_dep(0, 1),
             mk_dep(1, 2),
             mk_dep(2, 3),
@@ -5651,6 +5630,7 @@ impl VkG10Fbfetch {
             preserveAttachmentCount: 0,
             pPreserveAttachments: std::ptr::null(),
         };
+        let order = between(SHADER_READS, SHADER_READS);
         let rpci = VkRenderPassCreateInfo {
             sType: VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
             pNext: std::ptr::null(),
@@ -5659,8 +5639,8 @@ impl VkG10Fbfetch {
             pAttachments: &att,
             subpassCount: 1,
             pSubpasses: &sub,
-            dependencyCount: 0,
-            pDependencies: std::ptr::null(),
+            dependencyCount: order.len() as u32,
+            pDependencies: order.as_ptr(),
         };
         let mut rp_off = VK_NULL_HANDLE;
         let r = unsafe { (vk.create_render_pass)(ctx.device, &rpci, std::ptr::null(), &mut rp_off) };
@@ -5817,22 +5797,6 @@ impl VkWorkload for VkG10Fbfetch {
                 }
             }
             VkFbfetchImpl::Fallback(fb) => {
-                let barrier_ro = |img: VkImage| {
-                    cmd_barrier_image(
-                        ctx,
-                        eng.cmd,
-                        img,
-                        VK_IMAGE_ASPECT_COLOR_BIT,
-                        1,
-                        1,
-                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                        VK_ACCESS_SHADER_READ_BIT,
-                    );
-                };
                 let begin_off = |fbo: VkFramebuffer| {
                     let rpbi = VkRenderPassBeginInfo {
                         sType: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
@@ -5867,15 +5831,10 @@ impl VkWorkload for VkG10Fbfetch {
                 }
                 eng.cmd_draw_unit_quad(ctx);
                 unsafe { (ctx.vk.cmd_end_render_pass)(eng.cmd) };
-                barrier_ro(fb.tex_a.image);
 
                 // Layers 0..2 ping-pong A -> B -> A -> B
-                let steps = [
-                    (fb.ds_a, fb.fb_b, fb.tex_b.image),
-                    (fb.ds_b, fb.fb_a, fb.tex_a.image),
-                    (fb.ds_a, fb.fb_b, fb.tex_b.image),
-                ];
-                for (k, &(ds, dst_fb, dst_img)) in steps.iter().enumerate() {
+                let steps = [(fb.ds_a, fb.fb_b), (fb.ds_b, fb.fb_a), (fb.ds_a, fb.fb_b)];
+                for (k, &(ds, dst_fb)) in steps.iter().enumerate() {
                     begin_off(dst_fb);
                     eng.set_full_viewport_scissor(ctx, W, H);
                     unsafe {
@@ -5893,7 +5852,6 @@ impl VkWorkload for VkG10Fbfetch {
                     }
                     eng.cmd_draw_unit_quad(ctx);
                     unsafe { (ctx.vk.cmd_end_render_pass)(eng.cmd) };
-                    barrier_ro(dst_img);
                 }
 
                 // Layer 3: B -> ring color slot (leaves ring RP open for chain stamp)
@@ -6034,17 +5992,8 @@ impl VkG10CopySubrect {
                 preserveAttachmentCount: 0,
                 pPreserveAttachments: std::ptr::null(),
             };
-            let dep = VkSubpassDependency {
-                srcSubpass: VK_SUBPASS_EXTERNAL,
-                dstSubpass: 0,
-                srcStageMask: VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                dstStageMask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                srcAccessMask: VK_ACCESS_TRANSFER_READ_BIT
-                    | VK_ACCESS_TRANSFER_WRITE_BIT
-                    | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                dstAccessMask: VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                dependencyFlags: 0,
-            };
+            let copies = (VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+            let order = between(copies, copies);
             let rpci = VkRenderPassCreateInfo {
                 sType: VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
                 pNext: std::ptr::null(),
@@ -6053,8 +6002,8 @@ impl VkG10CopySubrect {
                 pAttachments: &att,
                 subpassCount: 1,
                 pSubpasses: &sub,
-                dependencyCount: 1,
-                pDependencies: &dep,
+                dependencyCount: order.len() as u32,
+                pDependencies: order.as_ptr(),
             };
             let mut rp = VK_NULL_HANDLE;
             let r = unsafe { (vk.create_render_pass)(ctx.device, &rpci, std::ptr::null(), &mut rp) };
@@ -6162,36 +6111,6 @@ impl VkWorkload for VkG10CopySubrect {
             (ctx.vk.cmd_begin_render_pass)(eng.cmd, &rpbi_b, VK_SUBPASS_CONTENTS_INLINE);
             (ctx.vk.cmd_end_render_pass)(eng.cmd);
         }
-
-        // Barriers from COLOR_ATTACHMENT_WRITE -> TRANSFER
-        cmd_barrier_image(
-            ctx,
-            eng.cmd,
-            self.tex_a.image,
-            VK_IMAGE_ASPECT_COLOR_BIT,
-            1,
-            1,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_ACCESS_TRANSFER_READ_BIT,
-        );
-        cmd_barrier_image(
-            ctx,
-            eng.cmd,
-            self.tex_b.image,
-            VK_IMAGE_ASPECT_COLOR_BIT,
-            1,
-            1,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_ACCESS_TRANSFER_WRITE_BIT,
-        );
 
         let mut lay_a = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         let mut lay_b = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;

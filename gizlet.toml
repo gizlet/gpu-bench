@@ -1,10 +1,10 @@
 id = "io.gizlet.gpu-bench"
-version = "0.5.0"
+version = "0.6.0"
 name = "GPU Bench"
 kind = "app"
 category = "app"
 subcategories = ["utility", "developer"]
-description = "Multi-API (GLES 2.0, GLES 3.0, Vulkan 1.0) GPU benchmark and coverage suite: 6 core throughput tests + 63 tests of instructions, extensions, frame graphs, hardware features, API commands and everyday paths (loading, readback, shader compilation) in isolated workers with 4-FBO anti-cheat verification, a ranking of GPUs and drivers, and side-by-side comparisons."
+description = "Multi-API (GLES 2.0, GLES 3.0, Vulkan 1.0) GPU benchmark and coverage suite: 6 core throughput tests + 64 tests of instructions, extensions, frame graphs, hardware features, API commands and everyday paths (loading, readback, shader compilation) in isolated workers with 4-FBO anti-cheat verification, a ranking of GPUs and drivers, and side-by-side comparisons."
 color = "#121A24"
 license = "MIT"
 runtime = 1
@@ -15,6 +15,7 @@ screenshots = [
   "store/result.png",
   "store/run.png",
   "store/compare.png",
+  "store/features.png",
   "store/home.png",
   "store/stress.png",
 ]
@@ -23,7 +24,7 @@ screenshots = [
 zh-CN = "显卡跑分"
 
 [descriptions]
-zh-CN = "支持 GLES 2.0 / GLES 3.0 / Vulkan 1.0 多接口的掌机显卡跑分与覆盖测试套件：Basic 6 项核心吞吐，Full 16 组 63 项覆盖指令、扩展、真实引擎帧图、硬件特性、全部 API 命令，以及贴图加载、回读、着色器编译等日常场景；独立子进程隔离防崩溃、4-FBO 环链防作弊校验，不同显卡和驱动的成绩可以排行、逐项对比。"
+zh-CN = "支持 GLES 2.0 / GLES 3.0 / Vulkan 1.0 多接口的掌机显卡跑分与覆盖测试套件：Basic 6 项核心吞吐，Full 16 组 64 项覆盖指令、扩展、真实引擎帧图、硬件特性、全部 API 命令，以及贴图加载、回读、着色器编译等日常场景；独立子进程隔离防崩溃、4-FBO 环链防作弊校验，不同显卡和驱动的成绩可以排行、逐项对比。"
 
 [about]
 en = "store/about.en.md"

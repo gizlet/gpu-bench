@@ -1,0 +1,9 @@
+#version 450
+layout(local_size_x = 16) in;
+layout(std430, binding = 0) buffer O { uint o[16]; };
+shared uint mine[1024];
+void main() {
+    for (uint i = gl_LocalInvocationIndex; i < 1024u; i += 16u) mine[i] = 0xA5A5A5A5u + o[0];
+    barrier();
+    o[gl_LocalInvocationIndex] = mine[1023u - gl_LocalInvocationIndex];
+}

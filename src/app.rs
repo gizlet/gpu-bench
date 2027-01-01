@@ -42,10 +42,7 @@ impl CmpView {
 
 /// What only A and what only B offers. Nothing where a result does not say it.
 pub fn feature_lines(a: &BenchResult, b: &BenchResult, zh: bool) -> [Vec<Line>; 2] {
-    match (a.features(), b.features()) {
-        (Some(fa), Some(fb)) => [fa.beyond(fb).lines(zh), fb.beyond(fa).lines(zh)],
-        _ => Default::default(),
-    }
+    a.beyond(b).map(|sides| sides.map(|only| only.lines(zh))).unwrap_or_default()
 }
 
 /// Home menu entries: Basic, Full, Single test, Thermal stress, Ranking & Compare.
@@ -312,7 +309,7 @@ impl App {
                 }
                 if c.pressed(Button::A) {
                     if let Some(&test) = tests.get(self.pick) {
-                        if self.active_api().available && test.mode_for(self.api).is_applicable() {
+                        if self.active_api().available && test.mode_here(self.api).is_applicable() {
                             let secs = if test.suite() == Suite::Full { self.full_seconds } else { self.seconds };
                             self.start(Plan::single(self.api, test, secs, self.native, self.allow_software));
                         }
@@ -645,7 +642,7 @@ mod tests {
         };
         let app = app_with(vec![gles3(Some("fbo_keep_load"), 2.0), gles3(None, 1.0)]);
         let full = app.latest(GraphicsApi::Gles3, Suite::Full).unwrap();
-        assert_eq!(full.passed_now(), (62, 62));
+        assert_eq!(full.passed_now(), (63, 63));
         assert!(app.latest(GraphicsApi::Gles3, Suite::Basic).is_none());
         // The list of tests shows what each one gave last.
         let speed = |id: FullTestId| {

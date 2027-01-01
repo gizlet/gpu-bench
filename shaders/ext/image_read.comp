@@ -1,0 +1,8 @@
+#version 450
+#extension GL_EXT_shader_image_load_formatted : require
+layout(local_size_x = 1) in;
+layout(binding = 0) uniform readonly image2D i;
+layout(std430, binding = 1) buffer O { uvec4 o; };
+void main() {
+    o = uvec4(imageLoad(i, ivec2(3, 4)) * 255.0 + 0.5);
+}
