@@ -2,7 +2,7 @@
 //! do, how they are made, and how they get to their resources.
 
 use super::features::{
-    across, as_floats, behind_a_buffer, color_for_each_instance, is_outline, layers_to_combine, vertex,
+    across, as_floats, behind_a_buffer, color_for_each_instance, combined, is_outline, layers_to_combine, vertex,
 };
 use super::passes::depth_stencil_format;
 use super::*;
@@ -223,13 +223,15 @@ unsafe fn third_states(r: &Rig) -> Outcome {
         let mut rects = layers_to_combine();
         let layers = rects.len() as u32;
         rects.push((RIGHT, 0.5, [0xFF; 4]));
-        let got = d.picture(&canvas, pipe, &rects, |cmd| {
-            (t.cmd_set_logic_op_enable_ext)(cmd, vk::TRUE);
-            d.rects(cmd, 0..layers);
-            (t.cmd_set_logic_op_enable_ext)(cmd, vk::FALSE);
-            d.rects(cmd, layers..layers + 1);
-        })?;
-        got.halves([0x0F; 4], [0xFF; 4]).map_err(|e| format!("exclusive or: {e}"))?;
+        let picture = || {
+            d.picture(&canvas, pipe, &rects, |cmd| {
+                (t.cmd_set_logic_op_enable_ext)(cmd, vk::TRUE);
+                d.rects(cmd, 0..layers);
+                (t.cmd_set_logic_op_enable_ext)(cmd, vk::FALSE);
+                d.rects(cmd, layers..layers + 1);
+            })
+        };
+        combined(picture, [0x0F; 4], [0xFF; 4]).map_err(|e| format!("exclusive or: {e}"))?;
     }
     if on(&[f.extended_dynamic_state3_polygon_mode]) && r.offers("fillModeNonSolid") {
         tried += 1;

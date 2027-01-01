@@ -581,6 +581,14 @@ impl Picture {
         same(self.at(12, 8), right)
     }
 
+    /// The same for every single pixel.
+    fn halves_everywhere(&self, left: [u8; 4], right: [u8; 4]) -> Outcome {
+        (0..SIZE * SIZE).try_for_each(|i| {
+            let (x, y) = (i % SIZE, i / SIZE);
+            same(self.at(x, y), if x < SIZE / 2 { left } else { right }).map_err(|e| format!("at {x}, {y} {e}"))
+        })
+    }
+
     fn count(&self, color: [u8; 4]) -> usize {
         self.0.iter().filter(|&&p| same(p, color).is_ok()).count()
     }

@@ -164,6 +164,14 @@ pub(super) fn layers_to_combine() -> Vec<Rect> {
     [(ALL, 0.5, [0xF0; 4])].into_iter().chain(all).chain([(LEFT, 0.5, [0xFF; 4])]).collect()
 }
 
+/// For the same reason this asks for the picture many times, and looks at every pixel.
+pub(super) fn combined(picture: impl Fn() -> Result<Picture, String>, left: [u8; 4], right: [u8; 4]) -> Outcome {
+    const TIMES: usize = 16;
+    let wrong: Vec<_> =
+        (0..TIMES).filter_map(|_| picture().and_then(|p| p.halves_everywhere(left, right)).err()).collect();
+    so(wrong.is_empty(), || format!("{} of {TIMES} pictures are wrong: {}", wrong.len(), wrong[0]))
+}
+
 unsafe fn exclusive_or(r: &Rig) -> Outcome {
     let d = r.device(&[])?;
     let canvas = d.canvas(None)?;
@@ -172,7 +180,7 @@ unsafe fn exclusive_or(r: &Rig) -> Outcome {
     recipe.stages[1].1 = spv!("slow.frag");
     let pipe = d.pipeline(&recipe)?;
     let rects = layers_to_combine();
-    d.picture(&canvas, pipe, &rects, |cmd| d.rects(cmd, 0..rects.len() as u32))?.halves([0x0F; 4], [0xF0; 4])
+    combined(|| d.picture(&canvas, pipe, &rects, |cmd| d.rects(cmd, 0..rects.len() as u32)), [0x0F; 4], [0xF0; 4])
 }
 
 unsafe fn several_from_a_buffer(r: &Rig) -> Outcome {
