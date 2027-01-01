@@ -1170,6 +1170,8 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         p.text(&fh, M + 24.0, box_y + 8.0, 14.0, Weight::Bold, status_color(fr.status));
         let diag_str = if let Some(d) = fr.short_diagnostic() {
             d
+        } else if let Some(e) = &fr.extensions {
+            extension_counts(lang, e)
         } else if let Some(chk) = &fr.check {
             format!(
                 "probes {}/{} · max Δ={}/{} · chain={}",
@@ -1286,7 +1288,11 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                     if let Some(c) = &tr.commands {
                         suffix += &format!(" · {} {}", c.ratio_str(), lang.pick("个命令", "commands"));
                     }
-                    format!("{:.0} · {}{}", score::score_full(id, tr.value), test_value_text(bt, tr.value), suffix)
+                    let value = match &tr.extensions {
+                        Some(e) => format!("{:.0}/{} {}", tr.value, e.offered(), lang.pick("个有效", "work")),
+                        None => test_value_text(bt, tr.value),
+                    };
+                    format!("{:.0} · {value}{suffix}", score::score_full(id, tr.value))
                 }
                 Some(tr) => tr.short_diagnostic().unwrap_or_else(|| tr.status.as_str().into()),
                 None => "—".into(),
@@ -1423,21 +1429,30 @@ fn command_list(p: &mut Painter, lang: Lang, c: &CommandCoverage, x: f32, y: f32
     problem_list(p, lang, &c.problems().collect::<Vec<_>>(), x, y + 28.0, w, bottom)
 }
 
-/// What became of the extensions and optional features: how many work, what is
-/// wrong with the others, and then the names of those that the driver does not
-/// have, as far as there is room.
-fn extension_list(p: &mut Painter, lang: Lang, e: &ExtensionCoverage, x: f32, y: f32, w: f32, bottom: f32) {
-    let (working, offered, absent) = (e.working.len(), e.offered(), e.absent.len());
-    let mut head = tr(
+/// How many extensions and optional features work, and how many do not.
+fn extension_counts(lang: Lang, e: &ExtensionCoverage) -> String {
+    let (working, offered) = (e.working.len(), e.offered());
+    let mut line = tr(
         lang,
         format!("驱动提供 {offered} 个，试用有效 {working} 个"),
         format!("{working} of the {offered} that the driver offers work"),
     );
-    if !e.unclear.is_empty() {
-        let n = e.unclear.len();
-        head += &tr(lang, format!("，{n} 个在这里没法判断"), format!(", {n} cannot be judged here"));
+    if let n @ 1.. = e.broken.len() {
+        line += &tr(lang, format!("，{n} 个不对"), format!(", {n} do not"));
     }
-    p.text(&head, x, y, 16.0, Weight::Bold, if e.broken.is_empty() { LIME } else { AMBER });
+    if let n @ 1.. = e.unclear.len() {
+        line += &tr(lang, format!("，{n} 个在这里没法判断"), format!(", {n} cannot be judged here"));
+    }
+    line
+}
+
+/// What became of the extensions and optional features: how many work, what is
+/// wrong with the others, and then the names of those that the driver does not
+/// have, as far as there is room.
+fn extension_list(p: &mut Painter, lang: Lang, e: &ExtensionCoverage, x: f32, y: f32, w: f32, bottom: f32) {
+    let absent = e.absent.len();
+    let color = if e.broken.is_empty() { LIME } else { AMBER };
+    p.text(&extension_counts(lang, e), x, y, 16.0, Weight::Bold, color);
     let problems: Vec<_> = e.problems().collect();
     // At least a few lines are left for the names of those that are missing.
     let room = if absent > 0 { bottom - 82.0 } else { bottom };
