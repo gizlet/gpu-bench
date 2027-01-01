@@ -7,8 +7,10 @@
 //! are called through the table, which has no address for what a driver lacks.
 
 use super::*;
+use crate::backend::driver_features;
 use crate::backend::sweep::Verdicts;
 use crate::backend::vulkan_table::{Commands, Nothing, COMMANDS};
+use crate::features::DriverFeatures;
 use crate::result::CommandCoverage;
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
@@ -103,12 +105,13 @@ pub(super) struct Sweep<'a> {
     out: VkBuf,
 }
 
-/// Tries all commands with a device of its own.
-pub fn run(allow_software: bool) -> Result<(ApiInfo, CommandCoverage), String> {
+/// Tries all commands with a device of its own, and asks what the driver offers besides.
+pub fn run(allow_software: bool) -> Result<(ApiInfo, CommandCoverage, DriverFeatures), String> {
     let ctx = vulkan_ffi::create_context(allow_software).map_err(|(en, _)| en)?;
+    let features = driver_features::of_vulkan(&ctx, &ctx.commands());
     let mut s = Sweep::new(&ctx, ctx.commands())?;
     s.run();
-    let report = (ctx.info.clone(), s.report());
+    let report = (ctx.info.clone(), s.report(), features);
     if s.lost.borrow().is_none() {
         s.destroy();
         return Ok(report);

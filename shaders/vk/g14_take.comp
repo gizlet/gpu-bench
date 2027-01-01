@@ -1,0 +1,10 @@
+#version 450
+// @compact
+// Takes a channel into an image of floats.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(set = 0, binding = 2, rgba8) uniform readonly image2D uIn;
+layout(set = 0, binding = 3, r32f) uniform writeonly image2D uOut;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    imageStore(uOut, p, vec4(floor(imageLoad(uIn, p).b * 255.0 + 0.5)));
+}

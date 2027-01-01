@@ -1,6 +1,6 @@
 //! Complete GLES 2.0 / GLES 3.0 / Desktop GL 3.3 off-screen benchmark engine:
 //! 4-FBO anti-cheat ring + same-RenderPass 8×8 feedback chain + all 6 Basic
-//! and 45 Full instruction/pipeline/extension/frame-graph/hardware-feature/command workloads.
+//! and 62 Full instruction/pipeline/extension/frame-graph/hardware-feature/command/everyday-path workloads.
 
 #![allow(clippy::too_many_arguments)]
 
@@ -20,8 +20,12 @@ use std::time::Instant;
 #[path = "gles_g12.rs"]
 mod g12;
 
+#[macro_use]
 #[path = "gles_g13.rs"]
 mod g13;
+
+#[path = "gles_g14.rs"]
+mod g14;
 
 #[path = "gles_atlas.rs"]
 mod atlas;
@@ -419,7 +423,12 @@ pub fn run_single(
     let ctx_res = if matches!(
         test,
         BenchTest::Full(
-            FullTestId::ComputeSsbo | FullTestId::ProgramPipeline | FullTestId::FboMsTexture | FullTestId::DrawIndirect
+            FullTestId::ComputeSsbo
+                | FullTestId::ProgramPipeline
+                | FullTestId::FboMsTexture
+                | FullTestId::DrawIndirect
+                | FullTestId::ComputeImage
+                | FullTestId::ComputeDispatches
         )
     ) {
         gles_ffi::create_context_es31(api, allow_software)
@@ -789,6 +798,25 @@ fn create_workload(ctx: &GlContext, test: BenchTest) -> Result<Box<dyn GlesWorkl
             | FullTestId::QueryFence
             | FullTestId::TexelBuffer),
         ) => g13::create(ctx, id),
+        BenchTest::Full(
+            id @ (FullTestId::TexLoadFormats
+            | FullTestId::TexLoadMipmaps
+            | FullTestId::TexStreamFrame
+            | FullTestId::FboReadback
+            | FullTestId::GpuRoundtrip
+            | FullTestId::ShaderCompile
+            | FullTestId::TexMinify
+            | FullTestId::StateChurn
+            | FullTestId::ClientArrays
+            | FullTestId::GeomPointsLines
+            | FullTestId::FboCopyGrab
+            | FullTestId::FboShadowMap
+            | FullTestId::FboHdrBlend
+            | FullTestId::UboStream
+            | FullTestId::ComputeImage
+            | FullTestId::ComputeDispatches
+            | FullTestId::TransformFeedback),
+        ) => g14::create(ctx, id),
     }
 }
 

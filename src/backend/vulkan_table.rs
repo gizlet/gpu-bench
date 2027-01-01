@@ -20,6 +20,18 @@ impl Nothing for *const c_void {
     const NOTHING: Self = std::ptr::null();
 }
 
+/// Calls a command of the table. One that does not exist answers with nothing.
+macro_rules! vk {
+    ($c:expr, $name:ident($($arg:expr),* $(,)?)) => {
+        match $c.$name {
+            #[allow(clippy::macro_metavars_in_unsafe)]
+            Some(f) => unsafe { f($($arg),*) },
+            None => $crate::backend::vulkan_table::Nothing::NOTHING,
+        }
+    };
+}
+pub(crate) use vk;
+
 /// Whom to ask for the address of a command: nobody, an instance or a device.
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy)]

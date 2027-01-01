@@ -3,7 +3,7 @@
 //! fits 640×480, 1024×768 and any desktop window.
 
 use crate::api::{GraphicsApi, Suite, TestMode, TestStatus};
-use crate::app::{App, Screen, MENU};
+use crate::app::{feature_lines, App, CmpView, Screen, MENU};
 use crate::bench::{Runner, Stage};
 use crate::input::{Button, Controls};
 use crate::result::{local_time, short_renderer, BenchResult, CommandCoverage, TestResult};
@@ -1357,6 +1357,16 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                     p.text(&l, mx + 24.0, dy, 16.0, Weight::Regular, TEXT);
                     dy += 24.0;
                 }
+                if let Some(f) = &fr.features {
+                    let (n, k) = (f.extensions.len(), f.formats.len());
+                    let s = tr(
+                        lang,
+                        format!("驱动有 {n} 个扩展、{} 项可选功能、{k} 种格式", f.optional.len()),
+                        format!("The driver has {n} extensions, {} optional features, {k} formats", f.optional.len()),
+                    );
+                    p.text(&s, mx + 24.0, dy, 16.0, Weight::Regular, TEXT);
+                    dy += 24.0;
+                }
                 if let Some(c) = &fr.commands {
                     command_list(p, lang, c, mx + 24.0, dy + 6.0, mw - 48.0, my + mh - 42.0);
                 }
@@ -1619,14 +1629,21 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     hints.insert(0, hint(c, Button::Left, lang.pick("换成绩", "Change")));
     hints.insert(
         1,
-        hint(c, Button::Up, if app.cmp_detail { lang.pick("滚动", "Scroll") } else { lang.pick("换 A/B", "A/B") }),
+        match app.cmp_view {
+            CmpView::Summary => hint(c, Button::Up, lang.pick("换 A/B", "A/B")),
+            _ => hint(c, Button::Up, lang.pick("滚动", "Scroll")),
+        },
     );
     hints.insert(
         2,
         hint(
             c,
             Button::X,
-            if app.cmp_detail { lang.pick("摘要", "Summary") } else { lang.pick("逐项对比", "Item diff") },
+            match app.cmp_view {
+                CmpView::Summary => lang.pick("逐项对比", "Item diff"),
+                CmpView::Tests => lang.pick("扩展对比", "Extensions"),
+                CmpView::Features => lang.pick("摘要", "Summary"),
+            },
         ),
     );
     hints.insert(3, hint(c, Button::Y, lang.pick("交换", "Swap")));
@@ -1635,7 +1652,7 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     let chh = 104.0;
     for (slot, (r, color, label)) in [(a, LIME, "A"), (b, CYAN, "B")].into_iter().enumerate() {
         let x = M + slot as f32 * (cw + 24.0);
-        if app.slot == slot && !app.cmp_detail {
+        if app.slot == slot && app.cmp_view == CmpView::Summary {
             focus_card(p, x, TOP, cw, chh, color);
             p.text_mid("‹", x + 6.0, TOP + chh / 2.0, 28.0, Weight::Bold, color);
             p.text_mid("›", x + cw - 18.0, TOP + chh / 2.0, 28.0, Weight::Bold, color);
@@ -1693,7 +1710,9 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         .filter(|c| c.tests < c.of)
         .map(|c| (tr(lang, format!("共同通过的 {} 项", c.tests), format!("The {} tests both passed", c.tests)), c));
 
-    if app.cmp_detail {
+    if app.cmp_view == CmpView::Features {
+        feature_page(app, p, a, b, rows_top, rows_bottom);
+    } else if app.cmp_view == CmpView::Tests {
         let list = if is_full { BenchTest::for_suite(Suite::Full) } else { BenchTest::for_suite(Suite::Basic) };
         let visible = 7usize.min(list.len()).max(1);
         let start = app.cmp_scroll.min(list.len().saturating_sub(visible));
@@ -1840,8 +1859,10 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     } else {
         // Full summary: Coverage + Official/Partial + commands + Group rollups
         let commands = [a.commands(), b.commands()];
+        let features = [a.features(), b.features()];
         let command_row = 2 + usize::from(shared.is_some());
-        let first_group = command_row + usize::from(commands != [None, None]);
+        let feature_row = command_row + usize::from(commands != [None, None]);
+        let first_group = feature_row + usize::from(features != [None, None]);
         let rows = FullGroup::ALL.len() + first_group;
         let rh = (rows_bottom - rows_top) / rows as f32;
         let draw_line = |p: &mut Painter, i: usize, label: &str, sa: &str, sb: &str, delta: &str, dc: Color| {
@@ -1904,16 +1925,27 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             let [sa, sb] = [common.a, common.b].map(|v| format!("{v:.0}"));
             draw_line(p, 2, label, &sa, &sb, &common.delta(), if common.a >= common.b { LIME } else { CYAN });
         }
-        if first_group > command_row {
+        // More is better, if both sides are about the same version.
+        let more = |x: usize, y: usize| match x as i64 - y as i64 {
+            0 => ("±0".to_string(), MUTED),
+            d => (format!("{d:+}"), if d > 0 { LIME } else { CORAL }),
+        };
+        if feature_row > command_row {
             let [sa, sb] = commands.map(|c| c.map_or("—".into(), CommandCoverage::ratio_str));
             let (delta, dc) = match commands {
-                [Some(x), Some(y)] if x.version == y.version => match i64::from(x.working) - i64::from(y.working) {
-                    0 => ("±0".into(), MUTED),
-                    d => (format!("{d:+}"), if d > 0 { LIME } else { CORAL }),
-                },
+                [Some(x), Some(y)] if x.version == y.version => more(x.working as usize, y.working as usize),
                 _ => ("—".to_string(), FAINT),
             };
             draw_line(p, command_row, lang.pick("可用的 API 命令", "Working API commands"), &sa, &sb, &delta, dc);
+        }
+        if first_group > feature_row {
+            let counts = features.map(|f| f.map(|f| f.extensions.len()));
+            let [sa, sb] = counts.map(|n| n.map_or("—".into(), |n| n.to_string()));
+            let (delta, dc) = match counts {
+                [Some(x), Some(y)] => more(x, y),
+                _ => ("—".to_string(), FAINT),
+            };
+            draw_line(p, feature_row, lang.pick("扩展", "Extensions"), &sa, &sb, &delta, dc);
         }
         for (gi, g) in FullGroup::ALL.into_iter().enumerate() {
             let group_tests: Vec<FullTestId> = FullTestId::ALL.into_iter().filter(|t| t.spec().group == g).collect();
@@ -1987,6 +2019,60 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     }
 
     hints
+}
+
+/// What only A and what only B offers, side by side.
+fn feature_page(app: &App, p: &mut Painter, a: &BenchResult, b: &BenchResult, top: f32, bottom: f32) {
+    let (w, lang) = (p.w, app.lang);
+    let (Some(fa), Some(fb)) = (a.features(), b.features()) else {
+        let msg = lang.pick(
+            "扩展、格式和上限只记在 0.5.0 起的完整测试里。",
+            "Only Full runs since version 0.5.0 know extensions, formats and limits.",
+        );
+        p.text_center(msg, w / 2.0, (top + bottom) / 2.0, 18.0, Weight::Regular, MUTED);
+        return;
+    };
+    let (cw, line) = ((w - 2.0 * M - 24.0) / 2.0, 21.0);
+    let first = top + 42.0;
+    let visible = ((bottom - first - 6.0) / line) as usize;
+    let sides = [("A", LIME, fa), ("B", CYAN, fb)];
+    for (side, ((name, color, all), lines)) in sides.into_iter().zip(feature_lines(a, b, lang == Lang::Zh)).enumerate()
+    {
+        let x = M + side as f32 * (cw + 24.0);
+        p.rect(x, top, cw, bottom - top, 10.0, alpha(PANEL, 0.72));
+        let title = tr(lang, format!("只有 {name} 有"), format!("Only in {name}"));
+        let tw = p.text(&title, x + 14.0, top + 10.0, 18.0, Weight::Bold, color);
+        let mut has =
+            tr(lang, format!("共 {} 个扩展", all.extensions.len()), format!("{} extensions", all.extensions.len()));
+        if !all.optional.is_empty() {
+            let n = all.optional.len();
+            has += &tr(lang, format!("、{n} 项可选功能"), format!(", {n} optional features"));
+        }
+        let has = p.fit(&has, cw - tw - 42.0, 14.0, Weight::Regular);
+        let hw = p.measure(&has, 14.0, Weight::Regular);
+        p.text(&has, x + cw - 14.0 - hw, top + 13.0, 14.0, Weight::Regular, MUTED);
+        if lines.is_empty() {
+            p.text(lang.pick("没有", "Nothing"), x + 14.0, first, 15.0, Weight::Regular, FAINT);
+        }
+        let start = app.cmp_scroll.min(lines.len().saturating_sub(visible));
+        for (i, l) in lines[start..].iter().take(visible).enumerate() {
+            let y = first + i as f32 * line;
+            if l.heading {
+                p.text(&l.text, x + 14.0, y, 15.0, Weight::Bold, AMBER);
+                continue;
+            }
+            let text = p.fit(&l.text, cw - 40.0, 14.0, Weight::Regular);
+            let tw = p.text(&text, x + 26.0, y, 14.0, Weight::Regular, TEXT);
+            let note = p.fit(&l.note, (cw - tw - 52.0).max(0.0), 13.0, Weight::Regular);
+            p.text(&note, x + 38.0 + tw, y + 1.0, 13.0, Weight::Regular, MUTED);
+        }
+        // Where this part of the list is.
+        if lines.len() > visible {
+            let (track, share) = (bottom - first - 10.0, visible as f32 / lines.len() as f32);
+            let at = start as f32 / lines.len() as f32;
+            p.rect(x + cw - 8.0, first + track * at, 4.0, track * share, 2.0, alpha(color, 0.6));
+        }
+    }
 }
 
 /// The banner over the native-resolution run.

@@ -1,0 +1,20 @@
+#version 450
+// @compact
+// Eight numbers that come from the eight before them.
+layout(local_size_x = 8, local_size_y = 1, local_size_z = 1) in;
+layout(push_constant) uniform Push {
+    uint step;
+    uint seed;
+} pc;
+layout(std430, set = 0, binding = 1) buffer Words {
+    uint v[];
+} words;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint k = pc.step;
+    uint n = pc.seed + i * 16777619u;
+    if (k != 0u) {
+        n = words.v[(k - 1u) * 8u + ((i + 1u) & 7u)];
+    }
+    words.v[k * 8u + i] = (n ^ (n >> 13u)) * 1540483477u + k * 2654435761u;
+}

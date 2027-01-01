@@ -1,6 +1,8 @@
 //! Isolated off-screen graphics backends (GLES 2.0, GLES 3.0, Vulkan 1.0) and
 //! shared 4-FBO anti-cheat execution loop.
 
+#[cfg(not(target_os = "emscripten"))]
+pub mod driver_features;
 pub mod gles_ffi;
 pub mod gles_shaders;
 #[cfg(not(target_os = "emscripten"))]
@@ -25,6 +27,7 @@ pub mod spv {
 
 use crate::api::{ApiAvailability, ApiInfo, GraphicsApi, TestMode, TestStatus};
 use crate::cpu_ref_g13::verify as g13;
+use crate::cpu_ref_g14::verify as g14;
 use crate::result::{CheckSummary, Diagnostic, TestResult};
 use crate::score::{self, BenchTest, FullTestId};
 
@@ -62,6 +65,20 @@ pub struct RunCallbacks<'a> {
 pub type FrameVerifier = fn(&[u8], bool, GraphicsApi) -> CheckSummary;
 
 pub fn full_frame_verifier(test: BenchTest) -> Option<FrameVerifier> {
+    /// Tests of G14 to G16, which share one verifier.
+    macro_rules! g14_tests {
+        ($($id:ident)*) => {
+            match test {
+                $(BenchTest::Full(FullTestId::$id) => return Some(|r, c, api| g14(FullTestId::$id, r, c, api)),)*
+                _ => {}
+            }
+        };
+    }
+    g14_tests!(
+        TexLoadFormats TexLoadMipmaps TexStreamFrame FboReadback GpuRoundtrip ShaderCompile
+        TexMinify StateChurn ClientArrays GeomPointsLines FboCopyGrab FboShadowMap FboHdrBlend UboStream
+        ComputeImage ComputeDispatches TransformFeedback
+    );
     match test {
         BenchTest::Full(score::FullTestId::ShaderRegPressure) => Some(crate::cpu_ref_g12::verify_regp_frame),
         BenchTest::Full(score::FullTestId::FboMsaaResolve) => {
@@ -198,7 +215,7 @@ pub fn run_test(
             GraphicsApi::Vulkan => vulkan_work::try_commands(allow_software),
             _ => gles_sweep::run(api, allow_software),
         };
-        let (info, commands) = match tried {
+        let (info, commands, features) = match tried {
             Ok(tried) => tried,
             Err(e) => return (None, fail_result(test, mode, "api_error", "Load", e, None)),
         };
@@ -208,6 +225,7 @@ pub fn run_test(
             (Some(info), fail_result(test, mode, "commands_missing", "Load", commands.summary(), None))
         };
         result.commands = Some(commands);
+        result.features = Some(Box::new(features));
         return (info, result);
     }
     run_workload(api, test, seconds, warmup, allow_software, cb)
@@ -366,6 +384,7 @@ pub fn build_pass_or_fail_result(
         render_path: None,
         hw_route: None,
         commands: None,
+        features: None,
     }
 }
 
