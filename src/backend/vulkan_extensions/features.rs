@@ -154,17 +154,25 @@ unsafe fn two_sources(r: &Rig) -> Outcome {
     same(d.read(canvas.color.image)?.at(8, 8), [77, 51, 51, 255])
 }
 
-/// The second rectangle needs what the first one leaves behind, although it
-/// covers it. More than once, because a GPU that throws covered pixels away
-/// may still be lucky.
+/// Rectangles on top of each other, for an exclusive or. Each of them needs
+/// what the one below leaves behind, although it covers it, so a GPU must not
+/// throw any of them away. One that does it has to be in time for it, so there
+/// are many of them, for a shader that is slow. Together they are 0x0F on the
+/// left and 0xF0 on the right.
+pub(super) fn layers_to_combine() -> Vec<Rect> {
+    let all = (1..16).map(|i| (ALL, 0.5, [i * 0x11; 4]));
+    [(ALL, 0.5, [0xF0; 4])].into_iter().chain(all).chain([(LEFT, 0.5, [0xFF; 4])]).collect()
+}
+
 unsafe fn exclusive_or(r: &Rig) -> Outcome {
     let d = r.device(&[])?;
     let canvas = d.canvas(None)?;
     let mut recipe = d.recipe(canvas.pass)?;
     recipe.logic = Some(vk::LogicOp::XOR);
+    recipe.stages[1].1 = spv!("slow.frag");
     let pipe = d.pipeline(&recipe)?;
-    let rects = [(ALL, 0.5, [0xF0; 4]), (LEFT, 0.5, [0xFF; 4])];
-    (0..8).try_for_each(|_| d.picture(&canvas, pipe, &rects, |cmd| d.rects(cmd, 0..2))?.halves([0x0F; 4], [0xF0; 4]))
+    let rects = layers_to_combine();
+    d.picture(&canvas, pipe, &rects, |cmd| d.rects(cmd, 0..rects.len() as u32))?.halves([0x0F; 4], [0xF0; 4])
 }
 
 unsafe fn several_from_a_buffer(r: &Rig) -> Outcome {

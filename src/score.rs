@@ -1055,8 +1055,8 @@ const FULL_SPECS: [FullSpec; 64] = [
         key: "api_extensions",
         group: FullGroup::G13ApiCommands,
         unit: "features",
-        // Mesa's OpenGL ES 3.0 driver on an R36MAX2.
-        reference: 164.0,
+        // Mesa with GLES 3.0 on an R36MAX2.
+        reference: 175.0,
         tolerance: 1,
         es2_tolerance: 1,
         es2: TestMode::Core,
@@ -1881,7 +1881,8 @@ pub fn times(a: f64, b: f64) -> String {
 
 /// A raw value with enough digits to compare.
 pub fn format_value(value: f64) -> String {
-    if value >= 100.0 {
+    // A count has no fractions.
+    if value >= 100.0 || value.fract() == 0.0 {
         format!("{value:.0}")
     } else if value >= 10.0 {
         format!("{value:.1}")
