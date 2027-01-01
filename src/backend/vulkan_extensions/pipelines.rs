@@ -1,9 +1,7 @@
 //! Extensions that are about pipelines: what they leave open, what they can
 //! do, how they are made, and how they get to their resources.
 
-use super::features::{
-    across, as_floats, behind_a_buffer, color_for_each_instance, combined, is_outline, layers_to_combine, vertex,
-};
+use super::features::{across, as_floats, behind_a_buffer, color_for_each_instance, is_outline, vertex, LAYERS};
 use super::passes::depth_stencil_format;
 use super::*;
 
@@ -217,21 +215,17 @@ unsafe fn third_states(r: &Rig) -> Outcome {
         tried += 1;
         let mut recipe = d.recipe(canvas.pass)?;
         recipe.logic = Some(vk::LogicOp::XOR);
-        recipe.stages[1].1 = spv!("slow.frag");
         recipe.dynamic.push(vk::DynamicState::LOGIC_OP_ENABLE_EXT);
         let pipe = d.pipeline(&recipe)?;
-        let mut rects = layers_to_combine();
-        let layers = rects.len() as u32;
-        rects.push((RIGHT, 0.5, [0xFF; 4]));
-        let picture = || {
-            d.picture(&canvas, pipe, &rects, |cmd| {
-                (t.cmd_set_logic_op_enable_ext)(cmd, vk::TRUE);
-                d.rects(cmd, 0..layers);
-                (t.cmd_set_logic_op_enable_ext)(cmd, vk::FALSE);
-                d.rects(cmd, layers..layers + 1);
-            })
+        let rects = [&LAYERS[..], &[(RIGHT, 0.5, [0xFF; 4])]].concat();
+        let draw = |cmd| {
+            (t.cmd_set_logic_op_enable_ext)(cmd, vk::TRUE);
+            d.rects(cmd, 0..4);
+            (t.cmd_set_logic_op_enable_ext)(cmd, vk::FALSE);
+            d.rects(cmd, 4..5);
         };
-        combined(picture, [0x0F; 4], [0xFF; 4]).map_err(|e| format!("exclusive or: {e}"))?;
+        d.large_halves(canvas.pass, pipe, &rects, draw, ([0x0F; 4], [0xFF; 4]))
+            .map_err(|e| format!("exclusive or: {e}"))?;
     }
     if on(&[f.extended_dynamic_state3_polygon_mode]) && r.offers("fillModeNonSolid") {
         tried += 1;

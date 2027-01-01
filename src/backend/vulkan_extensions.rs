@@ -581,14 +581,6 @@ impl Picture {
         same(self.at(12, 8), right)
     }
 
-    /// The same for every single pixel.
-    fn halves_everywhere(&self, left: [u8; 4], right: [u8; 4]) -> Outcome {
-        (0..SIZE * SIZE).try_for_each(|i| {
-            let (x, y) = (i % SIZE, i / SIZE);
-            same(self.at(x, y), if x < SIZE / 2 { left } else { right }).map_err(|e| format!("at {x}, {y} {e}"))
-        })
-    }
-
     fn count(&self, color: [u8; 4]) -> usize {
         self.0.iter().filter(|&&p| same(p, color).is_ok()).count()
     }
@@ -1079,11 +1071,20 @@ impl<'a> Dev<'a> {
     }
 
     unsafe fn framebuffer(&self, pass: vk::RenderPass, views: &[vk::ImageView]) -> Result<vk::Framebuffer, String> {
+        self.framebuffer_of(SIZE, pass, views)
+    }
+
+    unsafe fn framebuffer_of(
+        &self,
+        side: u32,
+        pass: vk::RenderPass,
+        views: &[vk::ImageView],
+    ) -> Result<vk::Framebuffer, String> {
         let info = vk::FramebufferCreateInfo::default()
             .render_pass(pass)
             .attachments(views)
-            .width(SIZE)
-            .height(SIZE)
+            .width(side)
+            .height(side)
             .layers(1);
         let fbo = self.create_framebuffer(&info, None).told("vkCreateFramebuffer")?;
         self.later(move |d| d.destroy_framebuffer(fbo, None));
@@ -1282,6 +1283,48 @@ impl<'a> Dev<'a> {
         draw: impl FnOnce(vk::CommandBuffer),
     ) -> Result<Picture, String> {
         self.drawn(canvas, pipe, self.vertices(rects)?, draw)
+    }
+
+    /// The two halves of a picture that is much larger, pixel by pixel. What is wrong with layers that cover each
+    /// other may only show here: a GPU that works tile by tile can treat a picture of a single tile differently.
+    unsafe fn large_halves(
+        &self,
+        pass: vk::RenderPass,
+        pipe: vk::Pipeline,
+        rects: &[Rect],
+        draw: impl FnOnce(vk::CommandBuffer),
+        (left, right): ([u8; 4], [u8; 4]),
+    ) -> Outcome {
+        const SIDE: u32 = 64;
+        let info = texture_info(FORMAT, SIDE, SIDE, vk::ImageUsageFlags::COLOR_ATTACHMENT);
+        let color = self.image(&info, vk::ImageViewType::TYPE_2D, COLOR)?;
+        let fbo = self.framebuffer_of(SIDE, pass, &[color.view])?;
+        let (vertices, to) = (self.vertices(rects)?, self.buffer(u64::from(SIDE * SIDE) * 4)?);
+        let all = area([0.0, 0.0, SIDE as f32, SIDE as f32]);
+        let clear = [clear_color(BLACK)];
+        let info =
+            vk::RenderPassBeginInfo::default().render_pass(pass).framebuffer(fbo).render_area(all).clear_values(&clear);
+        let region = vk::BufferImageCopy {
+            image_subresource: layer(COLOR, 0, 0),
+            image_extent: extent(SIDE, SIDE),
+            ..Default::default()
+        };
+        self.submit(|cmd| {
+            self.cmd_begin_render_pass(cmd, &info, vk::SubpassContents::INLINE);
+            self.bind(cmd, pipe, vertices);
+            self.cmd_set_viewport(cmd, 0, &[vk::Viewport { width: SIDE as f32, height: SIDE as f32, ..viewport() }]);
+            self.cmd_set_scissor(cmd, 0, &[all]);
+            draw(cmd);
+            self.cmd_end_render_pass(cmd);
+            self.barrier(cmd);
+            self.cmd_copy_image_to_buffer(cmd, color.image, GENERAL, to.buffer, &[region]);
+        })?;
+        let pixels = to.numbers((SIDE * SIDE) as usize).into_iter().map(u32::to_ne_bytes);
+        let wrong: Vec<_> = (0..)
+            .zip(pixels)
+            .filter_map(|(i, p)| same(p, if i % SIDE < SIDE / 2 { left } else { right }).err())
+            .collect();
+        so(wrong.is_empty(), || format!("{} of {} pixels are wrong: {}", wrong.len(), SIDE * SIDE, wrong[0]))
     }
 
     unsafe fn drawn(

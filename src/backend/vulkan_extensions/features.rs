@@ -156,31 +156,18 @@ unsafe fn two_sources(r: &Rig) -> Outcome {
 
 /// Rectangles on top of each other, for an exclusive or. Each of them needs
 /// what the one below leaves behind, although it covers it, so a GPU must not
-/// throw any of them away. One that does it has to be in time for it, so there
-/// are many of them, for a shader that is slow. Together they are 0x0F on the
-/// left and 0xF0 on the right.
-pub(super) fn layers_to_combine() -> Vec<Rect> {
-    let all = (1..16).map(|i| (ALL, 0.5, [i * 0x11; 4]));
-    [(ALL, 0.5, [0xF0; 4])].into_iter().chain(all).chain([(LEFT, 0.5, [0xFF; 4])]).collect()
-}
-
-/// For the same reason this asks for the picture many times, and looks at every pixel.
-pub(super) fn combined(picture: impl Fn() -> Result<Picture, String>, left: [u8; 4], right: [u8; 4]) -> Outcome {
-    const TIMES: usize = 16;
-    let wrong: Vec<_> =
-        (0..TIMES).filter_map(|_| picture().and_then(|p| p.halves_everywhere(left, right)).err()).collect();
-    so(wrong.is_empty(), || format!("{} of {TIMES} pictures are wrong: {}", wrong.len(), wrong[0]))
-}
+/// throw any of them away. Together they are 0x0F on the left and 0xF0 on the
+/// right.
+pub(super) const LAYERS: [Rect; 4] =
+    [(ALL, 0.5, [0xF0; 4]), (ALL, 0.5, [0x3C; 4]), (ALL, 0.5, [0x3C; 4]), (LEFT, 0.5, [0xFF; 4])];
 
 unsafe fn exclusive_or(r: &Rig) -> Outcome {
     let d = r.device(&[])?;
     let canvas = d.canvas(None)?;
     let mut recipe = d.recipe(canvas.pass)?;
     recipe.logic = Some(vk::LogicOp::XOR);
-    recipe.stages[1].1 = spv!("slow.frag");
     let pipe = d.pipeline(&recipe)?;
-    let rects = layers_to_combine();
-    combined(|| d.picture(&canvas, pipe, &rects, |cmd| d.rects(cmd, 0..rects.len() as u32)), [0x0F; 4], [0xF0; 4])
+    d.large_halves(canvas.pass, pipe, &LAYERS, |cmd| d.rects(cmd, 0..4), ([0x0F; 4], [0xF0; 4]))
 }
 
 unsafe fn several_from_a_buffer(r: &Rig) -> Outcome {
