@@ -13,11 +13,13 @@
 //! The sweep has a context of its own. Nothing that it leaves behind changes a
 //! measurement.
 
+use super::driver_features;
 use super::gles_ffi::{self, *};
 use super::gles_shaders as sh;
 use super::gles_table::{Commands, GLsync, Nothing, COMMANDS};
 use super::sweep::Verdicts;
 use crate::api::{ApiInfo, GraphicsApi};
+use crate::features::DriverFeatures;
 use crate::result::CommandCoverage;
 use std::ffi::{c_void, CStr, CString};
 
@@ -105,12 +107,13 @@ fn error_name(e: GLenum) -> String {
     }
 }
 
-/// Tries all commands of `api` in a context of its own.
-pub fn run(api: GraphicsApi, allow_software: bool) -> Result<(ApiInfo, CommandCoverage), String> {
+/// Tries all commands of `api` in a context of its own, and asks what the driver offers besides.
+pub fn run(api: GraphicsApi, allow_software: bool) -> Result<(ApiInfo, CommandCoverage, DriverFeatures), String> {
     let ctx = gles_ffi::create_context_es31(api, allow_software).map_err(|(en, _)| en)?;
+    let features = driver_features::of_gl(&ctx);
     let mut s = Sweep::new(&ctx, api)?;
     s.run();
-    Ok((ctx.info.clone(), s.report()))
+    Ok((ctx.info.clone(), s.report(), features))
 }
 
 impl<'a> Sweep<'a> {

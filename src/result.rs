@@ -5,6 +5,7 @@ use crate::api::{
     format_detail_api_label, format_target_dialect, parse_vulkan_version, ApiInfo, GraphicsApi, Suite, TestMode,
     TestStatus,
 };
+use crate::features::DriverFeatures;
 use crate::score::{self, BenchTest, FullTestId, TestId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -388,6 +389,9 @@ pub struct TestResult {
     /// Only `api_commands` tries every command of the API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commands: Option<CommandCoverage>,
+    /// What the driver says that it offers besides. `api_commands` asks for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<Box<DriverFeatures>>,
 }
 
 impl TestResult {
@@ -787,6 +791,11 @@ impl BenchResult {
     /// Which commands of the API work, if this run tried them.
     pub fn commands(&self) -> Option<&CommandCoverage> {
         self.full_test(FullTestId::ApiCommands)?.commands.as_ref()
+    }
+
+    /// What the driver offers besides the commands, if this run asked for it.
+    pub fn features(&self) -> Option<&DriverFeatures> {
+        self.full_test(FullTestId::ApiCommands)?.features.as_deref()
     }
 
     /// Whether this run did `test` the way this version of the benchmark does.
@@ -1345,6 +1354,20 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
         if bt == BenchTest::Full(FullTestId::ApiCommands) {
             let ratio = |r: &BenchResult| r.commands().map_or("—".into(), CommandCoverage::ratio_str);
             let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$}", "  working commands", ratio(a), ratio(b));
+            let counts = |r: &BenchResult| {
+                let f = r.features();
+                let text = |n: Option<usize>| n.map_or("—".into(), |n| n.to_string());
+                [
+                    text(f.map(|f| f.extensions.len())),
+                    text(f.map(|f| f.optional.len())),
+                    text(f.map(DriverFeatures::format_uses)),
+                ]
+            };
+            for ((name, na), nb) in
+                ["extensions", "optional features", "uses of formats"].iter().zip(counts(a)).zip(counts(b))
+            {
+                let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$}", format!("  {name}"), na, nb);
+            }
         }
         if let BenchTest::Basic(TestId::Scene) = bt {
             if let (Some(na), Some(nb)) = (ta.and_then(|t| t.native.as_ref()), tb.and_then(|t| t.native.as_ref())) {
@@ -1376,6 +1399,15 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
                         let _ = writeln!(out, "    [{tag}]   {}: {}", p.name, p.why);
                     }
                 }
+            }
+        }
+    }
+
+    if let (Some(fa), Some(fb)) = (a.features(), b.features()) {
+        for (tag, only) in [("A", fa.beyond(fb)), ("B", fb.beyond(fa))] {
+            let text = only.text();
+            if !text.is_empty() {
+                let _ = write!(out, "only {tag} offers\n{text}");
             }
         }
     }
@@ -1711,7 +1743,7 @@ mod tests {
         assert_eq!(vk.coverage.total, FullTestId::ALL.len() as u32);
         assert_eq!(vk.coverage.applicable, FullTestId::applicable_count(GraphicsApi::Vulkan) as u32);
         assert_eq!(vk.coverage.passed, FullTestId::applicable_count(GraphicsApi::Vulkan) as u32);
-        assert_eq!(vk.coverage.unsupported, 2);
+        assert_eq!(vk.coverage.unsupported, 4);
         assert_eq!(vk.tests["cf_preprocessor"].status, TestStatus::Unsupported);
         assert_eq!(vk.tests["program_pipeline"].status, TestStatus::Unsupported);
     }
@@ -2050,9 +2082,9 @@ mod tests {
         assert_eq!(old.composite, None);
         assert!((old.partial_composite.unwrap() - 1200.0).abs() < 1e-6);
         assert!(old.is_whole_suite());
-        assert_eq!((old.passed_now(), now.passed_now()), ((39, 45), (45, 45)));
+        assert_eq!((old.passed_now(), now.passed_now()), ((39, 62), (62, 62)));
         let c = old.common(&now).unwrap();
-        assert_eq!((c.tests, c.of, c.delta().as_str()), (39, 45, "+20%"));
+        assert_eq!((c.tests, c.of, c.delta().as_str()), (39, 62, "+20%"));
 
         // Version 2 had other tests in Full, but the same ones in Basic.
         old.bench_version = 2;

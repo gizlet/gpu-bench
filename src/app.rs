@@ -3,6 +3,7 @@
 use crate::api::{ApiAvailability, ApiInfo, GraphicsApi, Suite};
 use crate::bench::{Plan, Runner};
 use crate::device::Thermo;
+use crate::features::Line;
 use crate::input::{Button, Controls};
 use crate::rank::{rank, same_setup, Ranking};
 use crate::result::{BenchResult, DeviceInfo, TestResult};
@@ -18,6 +19,33 @@ pub enum Screen {
     Result,
     Rank,
     Compare,
+}
+
+/// What Compare shows of two results: groups of tests, every test, or what
+/// only one of the two drivers offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CmpView {
+    Summary,
+    Tests,
+    Features,
+}
+
+impl CmpView {
+    fn next(self) -> Self {
+        match self {
+            CmpView::Summary => CmpView::Tests,
+            CmpView::Tests => CmpView::Features,
+            CmpView::Features => CmpView::Summary,
+        }
+    }
+}
+
+/// What only A and what only B offers. Nothing where a result does not say it.
+pub fn feature_lines(a: &BenchResult, b: &BenchResult, zh: bool) -> [Vec<Line>; 2] {
+    match (a.features(), b.features()) {
+        (Some(fa), Some(fb)) => [fa.beyond(fb).lines(zh), fb.beyond(fa).lines(zh)],
+        _ => Default::default(),
+    }
 }
 
 /// Home menu entries: Basic, Full, Single test, Thermal stress, Ranking & Compare.
@@ -54,7 +82,7 @@ pub struct App {
     /// Compare slots A and B (indices into `filtered_results()`).
     pub cmp: [usize; 2],
     pub slot: usize,
-    pub cmp_detail: bool,
+    pub cmp_view: CmpView,
     pub cmp_scroll: usize,
     /// The screen that Compare goes back to.
     pub cmp_from: Screen,
@@ -102,7 +130,7 @@ impl App {
             cmp_filter: None,
             cmp: [0, 1],
             slot: 0,
-            cmp_detail: false,
+            cmp_view: CmpView::Summary,
             cmp_scroll: 0,
             cmp_from: Screen::Home,
             device,
@@ -365,26 +393,23 @@ impl App {
                     self.cycle_cmp_filter(true);
                 }
                 if c.pressed(Button::X) && self.pair().is_some() {
-                    self.cmp_detail = !self.cmp_detail;
+                    self.cmp_view = self.cmp_view.next();
                     self.cmp_scroll = 0;
                 }
                 let n = self.filtered_results().len();
-                if self.cmp_detail {
-                    let max_rows = self
-                        .pair()
-                        .map(|(a, b)| {
-                            if a.suite == Suite::Full || b.suite == Suite::Full {
-                                FullTestId::ALL.len()
-                            } else {
-                                TestId::ALL.len()
-                            }
-                        })
-                        .unwrap_or(0);
+                if self.cmp_view != CmpView::Summary {
+                    let rows = self.pair().map_or(0, |(a, b)| match self.cmp_view {
+                        CmpView::Features => feature_lines(a, b, true).iter().map(Vec::len).max().unwrap_or(0),
+                        _ if a.suite == Suite::Full || b.suite == Suite::Full => FullTestId::ALL.len(),
+                        _ => TestId::ALL.len(),
+                    });
+                    // The lists of features are long.
+                    let step = if self.cmp_view == CmpView::Features { 5 } else { 1 };
                     if c.nav(Button::Up) {
-                        self.cmp_scroll = self.cmp_scroll.saturating_sub(1);
+                        self.cmp_scroll = self.cmp_scroll.saturating_sub(step);
                     }
-                    if c.nav(Button::Down) && self.cmp_scroll + 1 < max_rows {
-                        self.cmp_scroll += 1;
+                    if c.nav(Button::Down) && self.cmp_scroll + step < rows {
+                        self.cmp_scroll += step;
                     }
                 } else if c.nav(Button::Up) || c.nav(Button::Down) {
                     self.slot ^= 1;
@@ -402,8 +427,9 @@ impl App {
                     self.cmp.swap(0, 1);
                 }
                 if c.pressed(Button::B) {
-                    if self.cmp_detail {
-                        self.cmp_detail = false;
+                    if self.cmp_view != CmpView::Summary {
+                        self.cmp_view = CmpView::Summary;
+                        self.cmp_scroll = 0;
                     } else {
                         self.go(self.cmp_from);
                     }
@@ -479,7 +505,7 @@ impl App {
     pub fn open_compare(&mut self, a: usize, b: usize, from: Screen) {
         let api = |i: usize| self.results.get(i).map(|s| s.result.api);
         self.cmp_filter = if api(a) == api(b) { api(a) } else { None };
-        self.cmp_detail = false;
+        self.cmp_view = CmpView::Summary;
         self.cmp_scroll = 0;
         // The slots count within the filter.
         let place = |i: usize| self.results[..i].iter().filter(|s| self.is_filtered_in(s)).count();
@@ -619,7 +645,7 @@ mod tests {
         };
         let app = app_with(vec![gles3(Some("fbo_keep_load"), 2.0), gles3(None, 1.0)]);
         let full = app.latest(GraphicsApi::Gles3, Suite::Full).unwrap();
-        assert_eq!(full.passed_now(), (45, 45));
+        assert_eq!(full.passed_now(), (62, 62));
         assert!(app.latest(GraphicsApi::Gles3, Suite::Basic).is_none());
         // The list of tests shows what each one gave last.
         let speed = |id: FullTestId| {

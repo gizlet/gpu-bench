@@ -202,8 +202,8 @@ mod tests {
         let text = table(&ranking, &results, GraphicsApi::Gles3, Suite::Full);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "GLES 3.0 · FULL");
-        assert!(lines[2].contains("1000   45/45      —") && lines[2].ends_with("(best of 2)"), "{text}");
-        assert!(lines[3].contains("1300*   44/45   +30%") && lines[3].contains("· G31 "), "{text}");
+        assert!(lines[2].contains("1000   62/62      —") && lines[2].ends_with("(best of 2)"), "{text}");
+        assert!(lines[3].contains("1300*   61/62   +30%") && lines[3].contains("· G31 "), "{text}");
         assert!(lines[4].starts_with("* mean of the tests that passed"), "{text}");
     }
 

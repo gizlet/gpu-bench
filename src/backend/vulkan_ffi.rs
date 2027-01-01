@@ -438,12 +438,26 @@ pub const VK_FEATURE_MULTI_DRAW_INDIRECT: usize = 9;
 pub const VK_FEATURE_DRAW_INDIRECT_FIRST_INSTANCE: usize = 10;
 pub const VK_FEATURE_DEPTH_BOUNDS: usize = 14;
 pub const VK_FEATURE_WIDE_LINES: usize = 15;
-const VK_FEATURES_OF_COMMANDS: [usize; 4] = [
+pub const VK_FEATURE_LARGE_POINTS: usize = 16;
+const VK_FEATURES_OF_COMMANDS: [usize; 5] = [
     VK_FEATURE_MULTI_DRAW_INDIRECT,
     VK_FEATURE_DRAW_INDIRECT_FIRST_INSTANCE,
     VK_FEATURE_DEPTH_BOUNDS,
     VK_FEATURE_WIDE_LINES,
+    VK_FEATURE_LARGE_POINTS,
 ];
+
+// What only the tests of G14 to G16 need.
+pub const VK_FORMAT_B4G4R4A4_UNORM_PACK16: u32 = 3;
+pub const VK_FORMAT_A1R5G5B5_UNORM_PACK16: u32 = 8;
+pub const VK_FORMAT_B8G8R8A8_UNORM: u32 = 44;
+pub const VK_FORMAT_A2B10G10R10_UNORM_PACK32: u32 = 64;
+pub const VK_FORMAT_R32_SFLOAT: u32 = 100;
+pub const VK_FORMAT_B10G11R11_UFLOAT_PACK32: u32 = 122;
+pub const VK_FORMAT_E5B9G9R9_UFLOAT_PACK32: u32 = 123;
+pub const VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT: VkFlags = 0x100;
+pub const VK_MEMORY_PROPERTY_HOST_CACHED_BIT: VkFlags = 0x08;
+pub const VK_PRIMITIVE_TOPOLOGY_POINT_LIST: u32 = 0;
 
 /// Hardware capabilities probed at device creation for the G12 workloads.
 #[derive(Clone, Debug, Default)]
@@ -485,6 +499,14 @@ pub fn vk_format_name(f: u32) -> &'static str {
         VK_FORMAT_R8G8B8A8_UNORM => "R8G8B8A8_UNORM",
         VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK => "ETC2_R8G8B8_UNORM_BLOCK",
         VK_FORMAT_ASTC_4X4_UNORM_BLOCK => "ASTC_4x4_UNORM_BLOCK",
+        VK_FORMAT_B4G4R4A4_UNORM_PACK16 => "B4G4R4A4_UNORM_PACK16",
+        VK_FORMAT_A1R5G5B5_UNORM_PACK16 => "A1R5G5B5_UNORM_PACK16",
+        VK_FORMAT_B8G8R8A8_UNORM => "B8G8R8A8_UNORM",
+        VK_FORMAT_A2B10G10R10_UNORM_PACK32 => "A2B10G10R10_UNORM_PACK32",
+        VK_FORMAT_R16G16B16A16_SFLOAT => "R16G16B16A16_SFLOAT",
+        VK_FORMAT_R32_SFLOAT => "R32_SFLOAT",
+        VK_FORMAT_B10G11R11_UFLOAT_PACK32 => "B10G11R11_UFLOAT_PACK32",
+        VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 => "E5B9G9R9_UFLOAT_PACK32",
         _ => "?",
     }
 }
@@ -2016,7 +2038,7 @@ pub fn create_context(allow_software: bool) -> Result<VkContext, (String, String
         // 20 = textureCompressionETC2, 21 = textureCompressionASTC_LDR (G12 tex_compressed)
         req_feats.raw[20] = avail_feats.raw[20];
         req_feats.raw[21] = avail_feats.raw[21];
-        // For the command sweep and G13: multiDrawIndirect, drawIndirectFirstInstance, depthBounds and wideLines
+        // For the command sweep, G13 and G15: indirect draws, depthBounds, wideLines and largePoints
         for i in VK_FEATURES_OF_COMMANDS {
             req_feats.raw[i] = avail_feats.raw[i];
         }

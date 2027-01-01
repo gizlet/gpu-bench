@@ -1,15 +1,15 @@
-//! Basic (6) and Full (13 groups, 46 tests) test definitions, per-API
+//! Basic (6) and Full (16 groups, 63 tests) test definitions, per-API
 //! applicability matrices, reference values and weighted geometric scoring.
 
 use crate::api::{GraphicsApi, Suite, TestMode};
 
 /// Changes whenever any workload's geometry, pass count or anti-cheat chain changes.
 /// `BenchTest::since` names the tests that changed, so the others stay comparable.
-pub const BENCH_VERSION: u32 = 13;
+pub const BENCH_VERSION: u32 = 14;
 /// Names the reference values in effect (calibrated/targeted at R36S V30 Mali-G31).
-pub const REFERENCE: &str = "r36s-v30-v4.6";
-/// G1–G12 keep their relative balance; G13 takes the remaining 10 % of the Full composite.
-const PRIOR_SCALE: f64 = 0.792;
+pub const REFERENCE: &str = "r36s-v30-v4.7";
+/// G14 to G16 take a fifth of the Full composite. The older groups keep their balance to each other.
+const PRIOR_SCALE: f64 = 0.8 * 0.792;
 /// Every scored test renders into a 4-FBO ring of this off-screen size.
 pub const OFFSCREEN: (i32, i32) = (640, 480);
 
@@ -24,7 +24,7 @@ pub enum TestId {
     Scene,
 }
 
-/// Full suite: the thirteen instruction, extension, frame-graph, hardware-feature & command coverage groups.
+/// Full suite: the sixteen instruction, extension, frame-graph, hardware-feature, command & everyday-path groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FullGroup {
     G1Fp32Math,
@@ -40,6 +40,9 @@ pub enum FullGroup {
     G11EngineFramegraph,
     G12HwFeatures,
     G13ApiCommands,
+    G14Loading,
+    G15DrawPaths,
+    G16Compute,
 }
 
 pub struct GroupSpec {
@@ -50,7 +53,7 @@ pub struct GroupSpec {
     pub en: &'static str,
 }
 
-const GROUP_SPECS: [GroupSpec; 13] = [
+const GROUP_SPECS: [GroupSpec; 16] = [
     GroupSpec {
         id: "G1_fp32_math",
         code: "G1",
@@ -131,21 +134,28 @@ const GROUP_SPECS: [GroupSpec; 13] = [
     GroupSpec {
         id: "G12_hw_features",
         code: "G12",
-        weight: 0.108,
+        weight: 0.8 * 0.108,
         zh: "寄存器压力、MSAA、压缩/3D 纹理与计算",
         en: "RegPressure, MSAA, Tex & Compute",
     },
     GroupSpec {
         id: "G13_api_commands",
         code: "G13",
-        weight: 0.10,
+        weight: 0.8 * 0.10,
         zh: "全部 API 命令与少见用法",
         en: "API Commands & Rare Paths",
+    },
+    GroupSpec {
+        id: "G14_loading_sync", code: "G14", weight: 0.08, zh: "加载、回读与等待", en: "Loading & Sync"
+    },
+    GroupSpec { id: "G15_draw_paths", code: "G15", weight: 0.08, zh: "日常绘制路径", en: "Everyday Draw Paths" },
+    GroupSpec {
+        id: "G16_compute_feedback", code: "G16", weight: 0.04, zh: "计算与粒子", en: "Compute & Feedback"
     },
 ];
 
 impl FullGroup {
-    pub const ALL: [FullGroup; 13] = [
+    pub const ALL: [FullGroup; 16] = [
         FullGroup::G1Fp32Math,
         FullGroup::G2BranchLoop,
         FullGroup::G3FuncTernary,
@@ -159,6 +169,9 @@ impl FullGroup {
         FullGroup::G11EngineFramegraph,
         FullGroup::G12HwFeatures,
         FullGroup::G13ApiCommands,
+        FullGroup::G14Loading,
+        FullGroup::G15DrawPaths,
+        FullGroup::G16Compute,
     ];
 
     pub fn spec(self) -> &'static GroupSpec {
@@ -166,7 +179,7 @@ impl FullGroup {
     }
 }
 
-/// Full suite: all 46 deterministic coverage + throughput tests.
+/// Full suite: all 63 deterministic coverage + throughput tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FullTestId {
     AluFp32Trans,
@@ -215,9 +228,26 @@ pub enum FullTestId {
     DrawIndirect,
     QueryFence,
     TexelBuffer,
+    TexLoadFormats,
+    TexLoadMipmaps,
+    TexStreamFrame,
+    FboReadback,
+    GpuRoundtrip,
+    ShaderCompile,
+    TexMinify,
+    StateChurn,
+    ClientArrays,
+    GeomPointsLines,
+    FboCopyGrab,
+    FboShadowMap,
+    FboHdrBlend,
+    UboStream,
+    ComputeImage,
+    ComputeDispatches,
+    TransformFeedback,
 }
 
-/// Any benchmark test across Basic (6) and Full (46).
+/// Any benchmark test across Basic (6) and Full (63).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BenchTest {
     Basic(TestId),
@@ -325,7 +355,7 @@ const SPECS: [Spec; 6] = [
     },
 ];
 
-const FULL_SPECS: [FullSpec; 46] = [
+const FULL_SPECS: [FullSpec; 63] = [
     FullSpec {
         key: "alu_fp32_trans",
         group: FullGroup::G1Fp32Math,
@@ -1128,6 +1158,312 @@ const FULL_SPECS: [FullSpec; 46] = [
         zh_about: "片元着色器读取 160×120 的纹素缓冲，每帧用拷贝、内联更新和填充三种命令改写，并单独清除深度图像",
         en_about: "Fragment shader reads a 160x120 texel buffer that copy, update and fill commands change; depth image cleared apart",
     },
+    FullSpec {
+        key: "tex_load_formats",
+        group: FullGroup::G14Loading,
+        unit: "MTexels/s",
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 28.0,
+        tolerance: 2,
+        es2_tolerance: 2,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "多格式贴图加载",
+        en: "Texture Loading",
+        zh_about: "每帧新建 8～12 种格式的 256² 贴图，上传、画出来再删掉：进关卡、切场景时的加载开销",
+        en_about: "New 256x256 textures in 8 to 12 formats a pass: created, uploaded, drawn and deleted, like when a level loads",
+    },
+    FullSpec {
+        key: "tex_load_mipmaps",
+        group: FullGroup::G14Loading,
+        unit: "MTexels/s",
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 37.0,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "加载并生成 Mipmap",
+        en: "Loading with Mipmaps",
+        zh_about: "每帧新建 4 张 512² 贴图并生成全部 Mipmap，逐级核对前 5 级",
+        en_about: "Four new 512x512 textures a pass with all mipmaps made by the driver; the first five levels are checked",
+    },
+    FullSpec {
+        key: "tex_stream_frame",
+        group: FullGroup::G14Loading,
+        unit: "MTexels/s",
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 25.0,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "逐帧画面上传",
+        en: "Frame Streaming",
+        zh_about: "每帧更新 565、5551 和 RGBA8 画面（最大 320×240）再显示，像模拟器和视频播放器；GLES 3.0 另走像素缓冲",
+        en_about: "New 565, 5551 and RGBA8 pictures of up to 320x240 for every pass, like emulators and video players; GLES 3.0 also takes a pixel buffer",
+    },
+    FullSpec {
+        key: "fbo_readback",
+        group: FullGroup::G14Loading,
+        unit: "MPix/s",
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 6.0,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "回读、改写再上传",
+        en: "Readback & Reupload",
+        zh_about: "把 320×240 的渲染结果读回内存，由 CPU 改写后重新上传显示：截图、存档缩略图和软件后处理",
+        en_about: "Reads a 320x240 picture back, changes it on the CPU and shows it again: screenshots, save thumbnails, software effects",
+    },
+    FullSpec {
+        key: "gpu_roundtrip",
+        group: FullGroup::G14Loading,
+        unit: "K trips/s",
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 1.6,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "GPU 往返延迟",
+        en: "GPU Round Trips",
+        zh_about: "每帧 16 次：提交一个很小的绘制，等它完成，用结果决定下一次。测提交与等待的延迟",
+        en_about: "16 times a pass: submit a tiny draw, wait for it, and let its result decide the next one; measures latency",
+    },
+    FullSpec {
+        key: "shader_compile",
+        group: FullGroup::G14Loading,
+        unit: "programs/s",
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 4.9,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "着色器编译",
+        en: "Shader Compilation",
+        zh_about: "每帧从头编译链接 2 个没有缓存的着色器程序（光照与调色）并立即使用：首次进入场景时的卡顿",
+        en_about: "Two shader programs a pass that no cache has seen, compiled, linked and used at once: the stutter of a new scene",
+    },
+    FullSpec {
+        key: "tex_minify",
+        group: FullGroup::G15DrawPaths,
+        unit: "MPix/s",
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 164.0,
+        tolerance: 3,
+        es2_tolerance: 3,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "大图缩小显示",
+        en: "Minified Pictures",
+        zh_about: "两张没有 Mipmap 的 1024×768 大图缩小 1.5 倍叠加：背景图、立绘和高清素材",
+        en_about: "Two 1024x768 pictures without mipmaps, shown 1.5 times smaller and mixed: backgrounds and high-resolution art",
+    },
+    FullSpec {
+        key: "state_churn",
+        group: FullGroup::G15DrawPaths,
+        unit: "K draws/s",
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 33.0,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "频繁切换状态",
+        en: "State Changes",
+        zh_about: "每帧 768 次绘制，每次都换贴图、裁剪、深度、模板、混合和环绕方式",
+        en_about: "768 draws a pass, each with its own texture, scissor, depth, stencil, blend and wrap state",
+    },
+    FullSpec {
+        key: "client_arrays",
+        group: FullGroup::G15DrawPaths,
+        unit: "K draws/s",
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 97.0,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Na,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "内存顶点数组",
+        en: "Client-Side Arrays",
+        zh_about: "顶点和索引直接放在程序内存里，用扇形、带状和索引方式画 768 次：老游戏和移植作品的常见写法",
+        en_about: "768 fans, strips and indexed draws whose vertices lie in the memory of the program, as older games and ports do",
+    },
+    FullSpec {
+        key: "geom_points_lines",
+        group: FullGroup::G15DrawPaths,
+        unit: "MPrims/s",
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 2.35,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "点与线",
+        en: "Points & Lines",
+        zh_about: "每帧重新上传并绘制 1024 个带 gl_PointCoord 的点和 6144 条线：粒子、网格和调试线框",
+        en_about: "1,024 points with gl_PointCoord and 6,144 lines from new vertices a pass: particles, grids and wire frames",
+    },
+    FullSpec {
+        key: "fbo_copy_grab",
+        group: FullGroup::G15DrawPaths,
+        unit: "K copies/s",
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 1.2,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Core,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "",
+        es2_note_en: "",
+        zh: "画面抓取与折射",
+        en: "Screen Grabs",
+        zh_about: "每帧 47 次：把刚画好的一块屏幕拷贝成贴图，再用它画下一块，每步都依赖上一步",
+        en_about: "47 times a pass: copies a part of the screen that was just drawn to a texture and draws the next part with it",
+    },
+    FullSpec {
+        key: "fbo_shadow_map",
+        group: FullGroup::G15DrawPaths,
+        unit: "MPix/s",
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 420.0,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Reduced,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "深度打包进 RGBA8",
+        es2_note_en: "depth packed into RGBA8",
+        zh: "阴影贴图",
+        en: "Shadow Map",
+        zh_about: "先把 96 个遮挡物只画进 1024² 深度图，再用硬件比较采样决定每个像素的明暗",
+        en_about: "96 casters drawn to a 1024x1024 depth map without colors, then lookups that compare decide on light and shadow",
+    },
+    FullSpec {
+        key: "fbo_hdr_blend",
+        group: FullGroup::G15DrawPaths,
+        unit: "MPix/s",
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 137.0,
+        tolerance: 2,
+        es2_tolerance: 2,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需要 GLES 3.0 浮点渲染目标",
+        es2_note_en: "needs GLES 3.0 float targets",
+        zh: "HDR 光照叠加",
+        en: "HDR Light Blending",
+        zh_about: "6 层光照叠加到 RGBA16F，降采样（GLES 用 R11F_G11F_B10F），再做色调映射",
+        en_about: "Six layers of light added up in RGBA16F, downsampled (GLES: to R11F_G11F_B10F) and tone mapped",
+    },
+    FullSpec {
+        key: "ubo_stream",
+        group: FullGroup::G15DrawPaths,
+        unit: "K draws/s",
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 17.5,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需要 GLES 3.0 Uniform 缓冲",
+        es2_note_en: "needs GLES 3.0 uniform buffers",
+        zh: "Uniform 缓冲流式更新",
+        en: "Uniform Streaming",
+        zh_about: "768 次绘制各用一块新的 Uniform 数据，轮流用几种常见写法：局部写入、重建、映射、环形缓冲；Vulkan 用动态偏移、推送常量和新描述符集",
+        en_about: "768 draws with a new uniform block each, in turn by sub-data, new storage, mapping and a ring; Vulkan: dynamic offsets, push constants, new sets",
+    },
+    FullSpec {
+        key: "compute_image",
+        group: FullGroup::G16Compute,
+        unit: "MPix/s",
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 91.0,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需要 GLES 3.1 计算着色器",
+        es2_note_en: "needs GLES 3.1 compute shaders",
+        zh: "计算着色器读写图像",
+        en: "Compute Images",
+        zh_about: "4 个计算步骤：写入 RGBA8 图像、读图做十字模糊、写入 R32F 并原地更新，最后画到屏幕",
+        en_about: "Four compute steps: fill an RGBA8 image, blur it through image loads, write an R32F image and change it in place",
+    },
+    FullSpec {
+        key: "compute_dispatches",
+        group: FullGroup::G16Compute,
+        unit: "K dispatches/s",
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 6.5,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Core,
+        es2_note_zh: "需要 GLES 3.1 计算着色器",
+        es2_note_en: "needs GLES 3.1 compute shaders",
+        zh: "连续小计算任务",
+        en: "Small Dispatches",
+        zh_about: "每帧 128 个很小的计算任务，每个都要等上一个的结果，最后的数据直接当顶点属性画出来",
+        en_about: "128 tiny dispatches a pass, each of which reads what the last one wrote; the result is drawn as vertex attributes",
+    },
+    FullSpec {
+        key: "transform_feedback",
+        group: FullGroup::G16Compute,
+        unit: "K verts/s",
+        // Mesa on an R36MAX2 at 1008/480 MHz, median of three runs.
+        reference: 1160.0,
+        tolerance: 1,
+        es2_tolerance: 1,
+        es2: TestMode::Na,
+        es3: TestMode::Core,
+        vk: TestMode::Na,
+        es2_note_zh: "需要 GLES 3.0 变换反馈",
+        es2_note_en: "needs GLES 3.0 transform feedback",
+        zh: "变换反馈粒子",
+        en: "Transform Feedback",
+        zh_about: "24 组粒子各 128 个，由顶点着色器移动并写回缓冲，再画成点",
+        en_about: "24 systems of 128 particles that the vertex shader moves and writes back to a buffer, drawn as points",
+    },
 ];
 
 impl TestId {
@@ -1147,7 +1483,7 @@ impl TestId {
 }
 
 impl FullTestId {
-    pub const ALL: [FullTestId; 46] = [
+    pub const ALL: [FullTestId; 63] = [
         FullTestId::AluFp32Trans,
         FullTestId::AluFp32Special,
         FullTestId::CfBranchDiv,
@@ -1194,6 +1530,23 @@ impl FullTestId {
         FullTestId::DrawIndirect,
         FullTestId::QueryFence,
         FullTestId::TexelBuffer,
+        FullTestId::TexLoadFormats,
+        FullTestId::TexLoadMipmaps,
+        FullTestId::TexStreamFrame,
+        FullTestId::FboReadback,
+        FullTestId::GpuRoundtrip,
+        FullTestId::ShaderCompile,
+        FullTestId::TexMinify,
+        FullTestId::StateChurn,
+        FullTestId::ClientArrays,
+        FullTestId::GeomPointsLines,
+        FullTestId::FboCopyGrab,
+        FullTestId::FboShadowMap,
+        FullTestId::FboHdrBlend,
+        FullTestId::UboStream,
+        FullTestId::ComputeImage,
+        FullTestId::ComputeDispatches,
+        FullTestId::TransformFeedback,
     ];
 
     pub fn spec(self) -> &'static FullSpec {
@@ -1281,12 +1634,15 @@ impl BenchTest {
 
     /// The `BENCH_VERSION` that gave this test its present workload. Runs of
     /// that version and later ones measure the same thing. Version 2 came with
-    /// the app's 0.2, version 12 with 0.3 and version 13 with 0.4.
+    /// the app's 0.2, version 12 with 0.3, version 13 with 0.4 and version 14 with 0.5.
     pub fn since(self) -> u32 {
         match self {
             BenchTest::Basic(_) => 2,
-            BenchTest::Full(id) if id.spec().group == FullGroup::G13ApiCommands => 13,
-            BenchTest::Full(_) => 12,
+            BenchTest::Full(id) => match id.spec().group {
+                FullGroup::G14Loading | FullGroup::G15DrawPaths | FullGroup::G16Compute => 14,
+                FullGroup::G13ApiCommands => 13,
+                _ => 12,
+            },
         }
     }
 
@@ -1348,6 +1704,12 @@ impl BenchTest {
             }
             (BenchTest::Full(FullTestId::TexelBuffer), GraphicsApi::Gles3) => {
                 ("GLES 3.1 没有纹素缓冲", "GLES 3.1 has no texel buffers")
+            }
+            (BenchTest::Full(FullTestId::ClientArrays), GraphicsApi::Vulkan) => {
+                ("Vulkan 的顶点只能放在缓冲里", "Vulkan takes vertices from buffers only")
+            }
+            (BenchTest::Full(FullTestId::TransformFeedback), GraphicsApi::Vulkan) => {
+                ("Vulkan 1.0 核心没有变换反馈", "Vulkan 1.0 has no transform feedback in its core")
             }
             _ => ("此测试在当前 API 下不适用", "Not applicable on this API"),
         }
@@ -1516,15 +1878,15 @@ mod tests {
 
     #[test]
     fn full_applicability_matches_spec() {
-        assert_eq!(FullGroup::ALL.len(), 13);
-        assert_eq!(FullTestId::ALL.len(), 46);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 45);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 44);
-        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 29);
+        assert_eq!(FullGroup::ALL.len(), 16);
+        assert_eq!(FullTestId::ALL.len(), 63);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles3), 62);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Vulkan), 59);
+        assert_eq!(FullTestId::applicable_count(GraphicsApi::Gles2), 41);
         let es2_core = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Core).count();
         let es2_red = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Reduced).count();
         let es2_na = FullTestId::ALL.iter().filter(|t| t.mode_for(GraphicsApi::Gles2) == TestMode::Na).count();
-        assert_eq!((es2_core, es2_red, es2_na), (21, 8, 17));
+        assert_eq!((es2_core, es2_red, es2_na), (32, 9, 22));
         for id in [FullTestId::VoxelCompactInstanced, FullTestId::U32IndexMultivboFmt, FullTestId::CompactTexFboMip] {
             assert_eq!(id.mode_for(GraphicsApi::Gles2), TestMode::Na);
             assert_eq!(id.mode_for(GraphicsApi::Gles3), TestMode::Core);

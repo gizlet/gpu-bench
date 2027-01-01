@@ -5,41 +5,31 @@ use super::g12::{
     cap, cmd_memory_barrier, destroy_pipe_objs, make_framebuffer_g12, make_render_pass_g12, quad_ubo, G12Img,
 };
 use super::*;
-use crate::backend::vulkan_table::{Commands, Nothing};
+use crate::backend::vulkan_table::{vk, Commands};
 use crate::cpu_ref_g13 as g13;
 use crate::result::LayerFormat;
 use std::ptr::null;
 
-macro_rules! vk {
-    ($c:expr, $name:ident($($arg:expr),* $(,)?)) => {
-        match $c.$name {
-            #[allow(clippy::macro_metavars_in_unsafe)]
-            Some(f) => unsafe { f($($arg),*) },
-            None => Nothing::NOTHING,
-        }
-    };
-}
-
-const GRAPHICS: u32 = VK_PIPELINE_BIND_POINT_GRAPHICS;
-const VERTEX: VkFlags = VK_SHADER_STAGE_VERTEX_BIT;
-const FRAGMENT: VkFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-const PER_VERTEX: u32 = VK_VERTEX_INPUT_RATE_VERTEX;
-const PER_INSTANCE: u32 = VK_VERTEX_INPUT_RATE_INSTANCE;
+pub(super) const GRAPHICS: u32 = VK_PIPELINE_BIND_POINT_GRAPHICS;
+pub(super) const VERTEX: VkFlags = VK_SHADER_STAGE_VERTEX_BIT;
+pub(super) const FRAGMENT: VkFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+pub(super) const PER_VERTEX: u32 = VK_VERTEX_INPUT_RATE_VERTEX;
+pub(super) const PER_INSTANCE: u32 = VK_VERTEX_INPUT_RATE_INSTANCE;
 /// Two 16-bit numbers.
-const SHORTS: u32 = VK_FORMAT_R16G16_SINT;
-const BYTES: u32 = VK_FORMAT_R8G8B8A8_UNORM;
+pub(super) const SHORTS: u32 = VK_FORMAT_R16G16_SINT;
+pub(super) const BYTES: u32 = VK_FORMAT_R8G8B8A8_UNORM;
 
 /// A stage and what it does with memory, for barriers.
-type Access = (VkFlags, VkFlags);
-const SHADER_READS: Access = (VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+pub(super) type Access = (VkFlags, VkFlags);
+pub(super) const SHADER_READS: Access = (VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
 const VERTEX_READS: Access = (VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT);
-const COPY_READS: Access = (VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-const COPY_WRITES: Access = (VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-const DEPTH_TESTS: Access = (
+pub(super) const COPY_READS: Access = (VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+pub(super) const COPY_WRITES: Access = (VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+pub(super) const DEPTH_TESTS: Access = (
     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
 );
-const DRAWS: Access = (
+pub(super) const DRAWS: Access = (
     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
     VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
 );
@@ -58,7 +48,7 @@ pub(super) fn create(ctx: &VkContext, eng: &mut VkEngine, id: FullTestId) -> Res
 }
 
 /// Without these there is nothing to measure.
-fn need(c: &Commands, names: &[&str]) -> Result<(), String> {
+pub(super) fn need(c: &Commands, names: &[&str]) -> Result<(), String> {
     match names.iter().find(|n| !c.exists(n)) {
         Some(name) => Err(cap(format!("{name} is missing"))),
         None => Ok(()),
@@ -67,7 +57,12 @@ fn need(c: &Commands, names: &[&str]) -> Result<(), String> {
 
 /// A pipeline that takes its vertices from `(stride, rate)` for each buffer and
 /// `(buffer, format, offset)` for each attribute.
-fn desc(vs: &'static [u32], fs: &'static [u32], buffers: &[(u32, u32)], attribs: &[(u32, u32, u32)]) -> PipelineDesc {
+pub(super) fn desc(
+    vs: &'static [u32],
+    fs: &'static [u32],
+    buffers: &[(u32, u32)],
+    attribs: &[(u32, u32, u32)],
+) -> PipelineDesc {
     let buffer = |(&(stride, rate), binding)| VkVertexInputBindingDescription { binding, stride, inputRate: rate };
     let attrib = |(&(binding, format, offset), location)| VkVertexInputAttributeDescription {
         location,
@@ -82,7 +77,7 @@ fn desc(vs: &'static [u32], fs: &'static [u32], buffers: &[(u32, u32)], attribs:
     }
 }
 
-fn push_range(stages: VkFlags, size: u32) -> VkPushConstantRange {
+pub(super) fn push_range(stages: VkFlags, size: u32) -> VkPushConstantRange {
     VkPushConstantRange { stageFlags: stages, offset: 0, size }
 }
 
@@ -90,7 +85,7 @@ fn colors() -> Vec<[f32; 4]> {
     g13::cell_colors().iter().map(|&c| g13::unit(c)).collect()
 }
 
-fn background() -> [f32; 4] {
+pub(super) fn background() -> [f32; 4] {
     clear_col_f32(cpu_ref::CLEAR_BG)
 }
 
@@ -118,11 +113,11 @@ fn wait_for(ctx: &VkContext, eng: &VkEngine, from: Access, to: Access) {
     cmd_memory_barrier(ctx, eng.cmd, from.0, from.1, to.0, to.1, None);
 }
 
-fn both(a: Access, b: Access) -> Access {
+pub(super) fn both(a: Access, b: Access) -> Access {
     (a.0 | b.0, a.1 | b.1)
 }
 
-fn layer_of(layer: usize) -> VkImageSubresourceLayers {
+pub(super) fn layer_of(layer: usize) -> VkImageSubresourceLayers {
     let color = VK_IMAGE_ASPECT_COLOR_BIT;
     VkImageSubresourceLayers { aspectMask: color, mipLevel: 0, baseArrayLayer: layer as u32, layerCount: 1 }
 }
@@ -210,11 +205,11 @@ struct LayerUpdate {
 /// A square of an uploaded layer: which layer, which version, where and how large.
 type Piece = (usize, usize, [usize; 2], usize);
 
-const SHOWN: (Access, u32) = (SHADER_READS, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-const COPIED_TO: (Access, u32) = (COPY_WRITES, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-const COPIED_FROM: (Access, u32) = (COPY_READS, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+pub(super) const SHOWN: (Access, u32) = (SHADER_READS, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+pub(super) const COPIED_TO: (Access, u32) = (COPY_WRITES, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+pub(super) const COPIED_FROM: (Access, u32) = (COPY_READS, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 /// Earlier passes may still read what is about to be replaced as a whole.
-const REPLACED: (Access, u32) = (SHADER_READS, VK_IMAGE_LAYOUT_UNDEFINED);
+pub(super) const REPLACED: (Access, u32) = (SHADER_READS, VK_IMAGE_LAYOUT_UNDEFINED);
 
 impl LayerUpdate {
     const CHUNK: usize = 64;

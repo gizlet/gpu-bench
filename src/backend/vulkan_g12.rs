@@ -289,7 +289,12 @@ fn color_image_barrier(
     }
 }
 
-fn set_viewport_scissor(ctx: &VkContext, cmd: VkCommandBuffer, vp: (i32, i32, i32, i32), sc: (i32, i32, i32, i32)) {
+pub(super) fn set_viewport_scissor(
+    ctx: &VkContext,
+    cmd: VkCommandBuffer,
+    vp: (i32, i32, i32, i32),
+    sc: (i32, i32, i32, i32),
+) {
     let v = VkViewport {
         x: vp.0 as f32,
         y: vp.1 as f32,
@@ -829,7 +834,7 @@ struct VkG12Tex3d {
     ds: VkDescriptorSet,
 }
 
-fn make_compare_sampler(ctx: &VkContext, filter: u32) -> Result<VkSampler, String> {
+pub(super) fn make_compare_sampler(ctx: &VkContext, filter: u32) -> Result<VkSampler, String> {
     let sci = VkSamplerCreateInfo {
         sType: VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
         pNext: std::ptr::null(),
@@ -1235,7 +1240,11 @@ struct VkG12Compute {
     ds: VkDescriptorSet,
 }
 
-fn create_compute_pipeline(ctx: &VkContext, layout: VkPipelineLayout, words: &[u32]) -> Result<VkPipeline, String> {
+pub(super) fn create_compute_pipeline(
+    ctx: &VkContext,
+    layout: VkPipelineLayout,
+    words: &[u32],
+) -> Result<VkPipeline, String> {
     let create = ctx.vk.create_compute_pipelines.ok_or_else(|| cap("vkCreateComputePipelines missing"))?;
     let module = make_shader_module(ctx, words)?;
     let ci = VkComputePipelineCreateInfo {

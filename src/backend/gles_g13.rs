@@ -26,7 +26,7 @@ macro_rules! place {
     };
 }
 
-fn static_buffer(gl: &GlFns, target: GLenum, bytes: &[u8]) -> GLuint {
+pub(super) fn static_buffer(gl: &GlFns, target: GLenum, bytes: &[u8]) -> GLuint {
     let mut b = 0;
     unsafe {
         (gl.gen_buffers)(1, &mut b);
@@ -36,7 +36,7 @@ fn static_buffer(gl: &GlFns, target: GLenum, bytes: &[u8]) -> GLuint {
     b
 }
 
-fn bytes_of<T: Copy>(v: &[T]) -> &[u8] {
+pub(super) fn bytes_of<T: Copy>(v: &[T]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v.as_ptr().cast(), std::mem::size_of_val(v)) }
 }
 

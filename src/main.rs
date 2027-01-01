@@ -1,12 +1,12 @@
 //! Gizlet GPU Bench · 显卡跑分: a deterministic multi-API (`GLES 2.0`,
 //! `GLES 3.0`, `Vulkan 1.0`) GPU benchmark and instruction-coverage suite
-//! (`Basic` 6 tests + `Full` 13 groups / 46 tests) for Gizlet OS handhelds,
+//! (`Basic` 6 tests + `Full` 16 groups / 63 tests) for Gizlet OS handhelds,
 //! Linux, macOS, Windows and the web.
 //!
 //! ```text
 //! gpu-bench                                          interactive UI (L1/R1 API switch)
 //! gpu-bench --probe-apis [--json] [--allow-software] probe GLES 2.0 / GLES 3.0 / Vulkan 1.0+
-//! gpu-bench --list-tests [--api API] [--suite S]     list Basic (6) / Full (46) tests
+//! gpu-bench --list-tests [--api API] [--suite S]     list Basic (6) / Full (63) tests
 //! gpu-bench --run-all [--api gles2|gles3|vulkan|all] [--suite basic|full]
 //!                     [--seconds S] [--timeout T] [--no-native]
 //!                     [--json PATH | --json-dir DIR] [--allow-software]
@@ -27,7 +27,9 @@ mod cpu_ref;
 mod cpu_ref_atlas;
 mod cpu_ref_g12;
 mod cpu_ref_g13;
+mod cpu_ref_g14;
 mod device;
+mod features;
 mod gl;
 mod input;
 mod mesh;
@@ -46,7 +48,7 @@ mod work;
 mod worker;
 
 use api::{ApiAvailability, ApiInfo, GraphicsApi, Suite, TestStatus};
-use app::{App, Screen};
+use app::{App, CmpView, Screen};
 use bench::{Plan, Stage};
 use raylib_sys::{self as ffi, ConfigFlags as F};
 use rayui::paint::Painter;
@@ -77,7 +79,7 @@ usage:
   gpu-bench --compare A.json B.json | --list | --version
 
 apis:   gles2 (GLES 2.0), gles3 (GLES 3.0), vulkan (Vulkan 1.0 / SPIR-V 1.0), all
-suites: basic (6 tests), full (13 groups / 46 tests)
+suites: basic (6 tests), full (16 groups / 63 tests)
 exit:   0 all applicable PASS, 1 fatal I/O error, 2 bad args / API unavailable,
         3 pixel or chain check FAIL, 4 worker CRASH or TIMEOUT";
 
@@ -1083,12 +1085,17 @@ impl Main {
                 app.res_expand = cap.scene == "details";
                 app.go(Screen::Result);
             }
-            scene @ ("rank" | "compare") => {
+            scene @ ("rank" | "compare" | "tests" | "features") => {
                 app.open_rank(None);
                 app.rank_by(suite);
                 app.rank_at = focus.min(app.ranking.places.len().saturating_sub(1));
-                if let Some((a, b)) = app.rank_pair().filter(|_| scene == "compare") {
+                if let Some((a, b)) = app.rank_pair().filter(|_| scene != "rank") {
                     app.open_compare(a, b, Screen::Rank);
+                    app.cmp_view = match scene {
+                        "tests" => CmpView::Tests,
+                        "features" => CmpView::Features,
+                        _ => CmpView::Summary,
+                    };
                 }
             }
             "cover" | "icon" => cap.scenery = work::create(TestId::Scene).ok(),
@@ -1256,6 +1263,9 @@ fn summary(r: &result::BenchResult) -> String {
             for p in c.problems() {
                 let _ = writeln!(out, "    {:<32} {}", p.name, p.why);
             }
+        }
+        if let Some(f) = &t.features {
+            let _ = writeln!(out, "  {:<22} {}", "  the driver offers", f.summary());
         }
         if let Some(n) = &t.native {
             let _ = writeln!(

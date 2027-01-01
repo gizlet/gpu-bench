@@ -632,7 +632,7 @@ impl GlFns {
         }
     }
 
-    fn compile_shader(&self, kind: GLenum, src: &str) -> Result<GLuint, String> {
+    pub fn compile_shader(&self, kind: GLenum, src: &str) -> Result<GLuint, String> {
         let csrc = CString::new(src).map_err(|_| "shader source contains NUL byte".to_string())?;
         let sh = unsafe { (self.create_shader)(kind) };
         if sh == 0 {
@@ -690,6 +690,9 @@ pub struct GlContext {
     pub gl_version: (u32, u32),
     /// Space-separated extension list (via `glGetStringi` on desktop core profiles).
     pub extensions: String,
+    /// The same for EGL, where the context comes from it: of the client and of the display.
+    pub egl_extensions: String,
+    pub egl_version: (i32, i32),
     pub default_vao: GLuint,
     _guard: PlatformGuard,
 }
@@ -798,6 +801,7 @@ mod platform {
 
     const EGL_FALSE: EGLBoolean = 0;
     const EGL_NONE: EGLint = 0x3038;
+    const EGL_EXTENSIONS: EGLint = 0x3055;
     const EGL_RED_SIZE: EGLint = 0x3024;
     const EGL_GREEN_SIZE: EGLint = 0x3023;
     const EGL_BLUE_SIZE: EGLint = 0x3022;
@@ -1136,6 +1140,17 @@ mod platform {
                 }
             }
 
+            let query: Option<unsafe extern "C" fn(EGLDisplay, EGLint) -> *const c_char> =
+                std::mem::transmute(libc::dlsym(egl_lib, c"eglQueryString".as_ptr()));
+            let mut egl_extensions = String::new();
+            for of in [std::ptr::null_mut(), display] {
+                let names = query.map_or(std::ptr::null(), |query| query(of, EGL_EXTENSIONS));
+                if !names.is_null() {
+                    egl_extensions += &CStr::from_ptr(names).to_string_lossy();
+                    egl_extensions.push(' ');
+                }
+            }
+
             let dialect = if want_es3 { GlDialect::Es3 } else { GlDialect::Es2 };
             Ok(GlContext {
                 gl,
@@ -1160,6 +1175,8 @@ mod platform {
                 has_ext_blend_func_extended,
                 gl_version: (0, 0),
                 extensions: String::new(),
+                egl_extensions,
+                egl_version: (maj, min),
                 default_vao,
                 _guard: guard,
             })
@@ -1336,6 +1353,8 @@ mod platform {
                 has_ext_blend_func_extended: true,
                 gl_version: (0, 0),
                 extensions: String::new(),
+                egl_extensions: String::new(),
+                egl_version: (0, 0),
                 default_vao,
                 _guard: guard,
             })
@@ -1405,6 +1424,8 @@ mod platform {
             has_ext_blend_func_extended: false,
             gl_version: (0, 0),
             extensions: String::new(),
+            egl_extensions: String::new(),
+            egl_version: (0, 0),
             default_vao: 0,
             _guard: (),
         })

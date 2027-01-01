@@ -3,7 +3,7 @@
 //!   `COLOR_ATTACHMENT_WRITE -> FRAGMENT_SHADER_READ` image memory barriers
 //! - Same-RenderPass `8×8` feedback chain stamp + staging readback fence
 //! - Precompiled SPIR-V 1.0 modules embedded via `build.rs` (zero runtime `glslc`)
-//! - All 6 Basic and all 44 applicable Full instruction, extension, frame-graph & command workloads
+//! - All 6 Basic and all 59 applicable Full instruction, extension, frame-graph, command & everyday-path workloads
 
 #![allow(clippy::too_many_arguments, dead_code)]
 
@@ -46,6 +46,9 @@ mod compact_mip;
 #[path = "vulkan_g13.rs"]
 mod g13;
 
+#[path = "vulkan_g14.rs"]
+mod g14;
+
 #[path = "vulkan_sweep.rs"]
 mod sweep;
 pub use sweep::run as try_commands;
@@ -72,6 +75,22 @@ struct VkBuf {
 
 impl VkBuf {
     fn new(ctx: &VkContext, size: u64, usage: VkFlags, host_visible: bool) -> Result<Self, String> {
+        let props = if host_visible {
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+        } else {
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+        };
+        Self::with_memory(ctx, size, usage, &[props, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT], host_visible)
+    }
+
+    /// Takes the first kind of memory that there is, and maps it if `host_visible`.
+    fn with_memory(
+        ctx: &VkContext,
+        size: u64,
+        usage: VkFlags,
+        kinds: &[VkFlags],
+        host_visible: bool,
+    ) -> Result<Self, String> {
         let vk = &ctx.vk;
         let bci = VkBufferCreateInfo {
             sType: VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -90,14 +109,10 @@ impl VkBuf {
         }
         let mut req = VkMemoryRequirements::default();
         unsafe { (vk.get_buffer_memory_requirements)(ctx.device, buf, &mut req) };
-        let props = if host_visible {
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
-        } else {
-            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
-        };
-        let mem_idx = match ctx.find_memory_type(req.memoryTypeBits, props) {
-            Ok(i) => i,
-            Err(_) => ctx.find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)?,
+        let find = |&props: &VkFlags| ctx.find_memory_type(req.memoryTypeBits, props).ok();
+        let Some(mem_idx) = kinds.iter().find_map(find) else {
+            unsafe { (vk.destroy_buffer)(ctx.device, buf, std::ptr::null()) };
+            return Err(format!("no memory for a buffer among the kinds {kinds:x?}"));
         };
         let mai = VkMemoryAllocateInfo {
             sType: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
@@ -545,13 +560,31 @@ fn create_pipeline_masked(
     dyn_states: &[u32],
     mask: Option<&u32>,
 ) -> Result<VkPipeline, String> {
-    let vsm = make_shader_module(ctx, desc.vs)?;
-    let fsm = match make_shader_module(ctx, desc.fs) {
-        Ok(m) => m,
-        Err(e) => {
-            unsafe { (ctx.vk.destroy_shader_module)(ctx.device, vsm, std::ptr::null()) };
-            return Err(e);
-        }
+    create_pipeline_of(ctx, rp, subpass, layout, desc, [desc.vs, desc.fs], samples, dyn_states, mask)
+}
+
+/// Takes other shaders than the description has. Without words there is no fragment shader.
+fn create_pipeline_of(
+    ctx: &VkContext,
+    rp: VkRenderPass,
+    subpass: u32,
+    layout: VkPipelineLayout,
+    desc: &PipelineDesc,
+    [vs, fs]: [&[u32]; 2],
+    samples: VkFlags,
+    dyn_states: &[u32],
+    mask: Option<&u32>,
+) -> Result<VkPipeline, String> {
+    let vsm = make_shader_module(ctx, vs)?;
+    let fsm = match fs {
+        [] => VK_NULL_HANDLE,
+        fs => match make_shader_module(ctx, fs) {
+            Ok(m) => m,
+            Err(e) => {
+                unsafe { (ctx.vk.destroy_shader_module)(ctx.device, vsm, std::ptr::null()) };
+                return Err(e);
+            }
+        },
     };
     let stages = [
         VkPipelineShaderStageCreateInfo {
@@ -673,7 +706,7 @@ fn create_pipeline_masked(
         sType: VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
         pNext: std::ptr::null(),
         flags: 0,
-        stageCount: stages.len() as u32,
+        stageCount: if fsm == VK_NULL_HANDLE { 1 } else { 2 },
         pStages: stages.as_ptr(),
         pVertexInputState: &vi_ci,
         pInputAssemblyState: &ia_ci,
@@ -696,7 +729,9 @@ fn create_pipeline_masked(
     };
     unsafe {
         (ctx.vk.destroy_shader_module)(ctx.device, vsm, std::ptr::null());
-        (ctx.vk.destroy_shader_module)(ctx.device, fsm, std::ptr::null());
+        if fsm != VK_NULL_HANDLE {
+            (ctx.vk.destroy_shader_module)(ctx.device, fsm, std::ptr::null());
+        }
     }
     if r != VK_SUCCESS {
         return Err(format!("vkCreateGraphicsPipelines failed: {}", vk_result_name(r)));
@@ -707,6 +742,90 @@ fn create_pipeline_masked(
 // ============================================================================
 // Headless Vulkan Ring Engine (4-Image Ring + Command Buffer + Staging + UBO Ring)
 // ============================================================================
+
+/// A command buffer in a pool of its own, and a fence to wait for it.
+fn make_commands(ctx: &VkContext) -> Result<(VkCommandPool, VkCommandBuffer, VkFence), String> {
+    let cpci = VkCommandPoolCreateInfo {
+        sType: VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        pNext: std::ptr::null(),
+        flags: VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+        queueFamilyIndex: ctx.queue_family,
+    };
+    let mut cmd_pool = VK_NULL_HANDLE;
+    let r = unsafe { (ctx.vk.create_command_pool)(ctx.device, &cpci, std::ptr::null(), &mut cmd_pool) };
+    if r != VK_SUCCESS {
+        return Err(format!("vkCreateCommandPool failed: {}", vk_result_name(r)));
+    }
+    let cbai = VkCommandBufferAllocateInfo {
+        sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        pNext: std::ptr::null(),
+        commandPool: cmd_pool,
+        level: VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+        commandBufferCount: 1,
+    };
+    let mut cmd: VkCommandBuffer = std::ptr::null_mut();
+    let r = unsafe { (ctx.vk.allocate_command_buffers)(ctx.device, &cbai, &mut cmd) };
+    if r != VK_SUCCESS {
+        return Err(format!("vkAllocateCommandBuffers failed: {}", vk_result_name(r)));
+    }
+    let fci = VkFenceCreateInfo { sType: VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, pNext: std::ptr::null(), flags: 0 };
+    let mut fence = VK_NULL_HANDLE;
+    let r = unsafe { (ctx.vk.create_fence)(ctx.device, &fci, std::ptr::null(), &mut fence) };
+    if r != VK_SUCCESS {
+        return Err(format!("vkCreateFence failed: {}", vk_result_name(r)));
+    }
+    Ok((cmd_pool, cmd, fence))
+}
+
+fn begin_commands(ctx: &VkContext, cmd: VkCommandBuffer) -> Result<(), String> {
+    unsafe {
+        let r = (ctx.vk.reset_command_buffer)(cmd, 0);
+        if r != VK_SUCCESS {
+            return Err(format!("vkResetCommandBuffer failed: {}", vk_result_name(r)));
+        }
+        let bi = VkCommandBufferBeginInfo {
+            sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            pNext: std::ptr::null(),
+            flags: VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+            pInheritanceInfo: std::ptr::null(),
+        };
+        let r = (ctx.vk.begin_command_buffer)(cmd, &bi);
+        if r != VK_SUCCESS {
+            return Err(format!("vkBeginCommandBuffer failed: {}", vk_result_name(r)));
+        }
+    }
+    Ok(())
+}
+
+fn run_commands(ctx: &VkContext, cmd: VkCommandBuffer, fence: VkFence) -> Result<(), String> {
+    unsafe {
+        let r = (ctx.vk.end_command_buffer)(cmd);
+        if r != VK_SUCCESS {
+            return Err(format!("vkEndCommandBuffer failed: {}", vk_result_name(r)));
+        }
+        let _ = (ctx.vk.reset_fences)(ctx.device, 1, &fence);
+        let si = VkSubmitInfo {
+            sType: VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            pNext: std::ptr::null(),
+            waitSemaphoreCount: 0,
+            pWaitSemaphores: std::ptr::null(),
+            pWaitDstStageMask: std::ptr::null(),
+            commandBufferCount: 1,
+            pCommandBuffers: &cmd,
+            signalSemaphoreCount: 0,
+            pSignalSemaphores: std::ptr::null(),
+        };
+        let r = (ctx.vk.queue_submit)(ctx.queue, 1, &si, fence);
+        if r != VK_SUCCESS {
+            return Err(format!("vkQueueSubmit failed: {}", vk_result_name(r)));
+        }
+        let r = (ctx.vk.wait_for_fences)(ctx.device, 1, &fence, VK_TRUE, 15_000_000_000);
+        if r != VK_SUCCESS {
+            return Err(format!("vkWaitForFences failed: {}", vk_result_name(r)));
+        }
+    }
+    Ok(())
+}
 
 struct VkEngine {
     cmd_pool: VkCommandPool,
@@ -738,36 +857,7 @@ struct VkEngine {
 impl VkEngine {
     fn new(ctx: &VkContext) -> Result<Self, String> {
         let vk = &ctx.vk;
-        let cpci = VkCommandPoolCreateInfo {
-            sType: VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-            pNext: std::ptr::null(),
-            flags: VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
-            queueFamilyIndex: ctx.queue_family,
-        };
-        let mut cmd_pool = VK_NULL_HANDLE;
-        let r = unsafe { (vk.create_command_pool)(ctx.device, &cpci, std::ptr::null(), &mut cmd_pool) };
-        if r != VK_SUCCESS {
-            return Err(format!("vkCreateCommandPool failed: {}", vk_result_name(r)));
-        }
-        let cbai = VkCommandBufferAllocateInfo {
-            sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-            pNext: std::ptr::null(),
-            commandPool: cmd_pool,
-            level: VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-            commandBufferCount: 1,
-        };
-        let mut cmd: VkCommandBuffer = std::ptr::null_mut();
-        let r = unsafe { (vk.allocate_command_buffers)(ctx.device, &cbai, &mut cmd) };
-        if r != VK_SUCCESS {
-            return Err(format!("vkAllocateCommandBuffers failed: {}", vk_result_name(r)));
-        }
-        let fci = VkFenceCreateInfo { sType: VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, pNext: std::ptr::null(), flags: 0 };
-        let mut fence = VK_NULL_HANDLE;
-        let r = unsafe { (vk.create_fence)(ctx.device, &fci, std::ptr::null(), &mut fence) };
-        if r != VK_SUCCESS {
-            return Err(format!("vkCreateFence failed: {}", vk_result_name(r)));
-        }
-
+        let (cmd_pool, cmd, fence) = make_commands(ctx)?;
         let rp_clear = Self::make_render_pass(ctx, true)?;
         let rp_load = Self::make_render_pass(ctx, false)?;
 
@@ -1148,53 +1238,11 @@ impl VkEngine {
     fn begin_cmd(&mut self, ctx: &VkContext) -> Result<(), String> {
         self.ubo_cursor = 0;
         self.dyn_vb_cursor = 0;
-        unsafe {
-            let r = (ctx.vk.reset_command_buffer)(self.cmd, 0);
-            if r != VK_SUCCESS {
-                return Err(format!("vkResetCommandBuffer failed: {}", vk_result_name(r)));
-            }
-            let bi = VkCommandBufferBeginInfo {
-                sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-                pNext: std::ptr::null(),
-                flags: VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-                pInheritanceInfo: std::ptr::null(),
-            };
-            let r = (ctx.vk.begin_command_buffer)(self.cmd, &bi);
-            if r != VK_SUCCESS {
-                return Err(format!("vkBeginCommandBuffer failed: {}", vk_result_name(r)));
-            }
-        }
-        Ok(())
+        begin_commands(ctx, self.cmd)
     }
 
     fn submit_and_wait(&self, ctx: &VkContext) -> Result<(), String> {
-        unsafe {
-            let r = (ctx.vk.end_command_buffer)(self.cmd);
-            if r != VK_SUCCESS {
-                return Err(format!("vkEndCommandBuffer failed: {}", vk_result_name(r)));
-            }
-            let _ = (ctx.vk.reset_fences)(ctx.device, 1, &self.fence);
-            let si = VkSubmitInfo {
-                sType: VK_STRUCTURE_TYPE_SUBMIT_INFO,
-                pNext: std::ptr::null(),
-                waitSemaphoreCount: 0,
-                pWaitSemaphores: std::ptr::null(),
-                pWaitDstStageMask: std::ptr::null(),
-                commandBufferCount: 1,
-                pCommandBuffers: &self.cmd,
-                signalSemaphoreCount: 0,
-                pSignalSemaphores: std::ptr::null(),
-            };
-            let r = (ctx.vk.queue_submit)(ctx.queue, 1, &si, self.fence);
-            if r != VK_SUCCESS {
-                return Err(format!("vkQueueSubmit failed: {}", vk_result_name(r)));
-            }
-            let r = (ctx.vk.wait_for_fences)(ctx.device, 1, &self.fence, VK_TRUE, 15_000_000_000);
-            if r != VK_SUCCESS {
-                return Err(format!("vkWaitForFences failed: {}", vk_result_name(r)));
-            }
-        }
-        Ok(())
+        run_commands(ctx, self.cmd, self.fence)
     }
 
     fn alloc_ubo(&mut self, bytes: &[u8]) -> u32 {
@@ -1600,7 +1648,9 @@ trait VkWorkload {
     /// Records one complete pass into `ring.colors[slot]`, leaving the final RenderPass
     /// OPEN on `ring.fbos[slot]` so `engine.cmd_stamp_in_pass` executes in the SAME RenderPass!
     fn record_pass(&mut self, ctx: &VkContext, eng: &mut VkEngine, slot: usize, seq: u64, probe: bool);
-    fn probes(&self) -> Vec<Probe>;
+    fn probes(&self) -> Vec<Probe> {
+        Vec::new()
+    }
     fn destroy(&mut self, ctx: &VkContext);
 }
 
@@ -2031,6 +2081,25 @@ fn create_vk_workload(ctx: &VkContext, eng: &mut VkEngine, test: BenchTest) -> R
             | FullTestId::QueryFence
             | FullTestId::TexelBuffer),
         ) => g13::create(ctx, eng, id),
+        BenchTest::Full(
+            id @ (FullTestId::TexLoadFormats
+            | FullTestId::TexLoadMipmaps
+            | FullTestId::TexStreamFrame
+            | FullTestId::FboReadback
+            | FullTestId::GpuRoundtrip
+            | FullTestId::ShaderCompile
+            | FullTestId::TexMinify
+            | FullTestId::StateChurn
+            | FullTestId::ClientArrays
+            | FullTestId::GeomPointsLines
+            | FullTestId::FboCopyGrab
+            | FullTestId::FboShadowMap
+            | FullTestId::FboHdrBlend
+            | FullTestId::UboStream
+            | FullTestId::ComputeImage
+            | FullTestId::ComputeDispatches
+            | FullTestId::TransformFeedback),
+        ) => g14::create(ctx, eng, id),
         BenchTest::Full(FullTestId::ProgramPipeline) => Err("a Vulkan pipeline always has all shader stages".into()),
         BenchTest::Full(FullTestId::FboFeedbackAtlas) => Ok(Box::new(atlas::VkFeedbackAtlas::new(ctx, eng)?)),
     }
