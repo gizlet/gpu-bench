@@ -9,7 +9,7 @@
 use crate::api::{ApiInfo, GraphicsApi, Suite, TestMode, TestStatus};
 use crate::device::Thermo;
 use crate::result::{BenchResult, DeviceInfo, Diagnostic, NativeStats, StressStats, TestResult};
-use crate::score::{BenchTest, TestId};
+use crate::score::{BenchTest, FullTestId, TestId};
 use crate::{store, work};
 use raylib_sys as ffi;
 
@@ -33,6 +33,10 @@ use std::time::Instant;
 pub const BASIC_WARMUP: f64 = 0.8;
 /// Default warm-up seconds for Full tests.
 pub const FULL_WARMUP: f64 = 0.3;
+/// The test that tries extensions one by one. It has no frames and no time to
+/// fill, and takes as long as a handheld needs for some 150 of them.
+pub const EXTENSIONS: BenchTest = BenchTest::Full(FullTestId::ApiExtensions);
+const EXTENSIONS_TAKE: f64 = 12.0;
 /// Frames skipped before timing the native-resolution run.
 const NATIVE_SKIP: u64 = 20;
 /// Seconds per point of the thermal stress chart.
@@ -120,8 +124,10 @@ impl Plan {
         if self.stress {
             return self.seconds;
         }
-        let applicable = self.tests.iter().filter(|t| t.mode_for(self.api).is_applicable()).count();
-        applicable as f64 * (self.seconds * 1.1 + self.warmup + 0.35) + self.native_seconds + 0.5
+        let measured = self.seconds * 1.1 + self.warmup + 0.35;
+        let applicable = self.tests.iter().filter(|t| t.mode_here(self.api).is_applicable());
+        let tests: f64 = applicable.map(|&t| if t == EXTENSIONS { EXTENSIONS_TAKE } else { measured }).sum();
+        tests + self.native_seconds + 0.5
     }
 }
 
@@ -411,7 +417,7 @@ impl Runner {
 
             // Skip N/A tests immediately without spawning a worker
             while let Some(test) = self.current() {
-                if !test.mode_for(self.plan.api).is_applicable() {
+                if !test.mode_here(self.plan.api).is_applicable() {
                     self.result.tests.insert(test.key().into(), unsupported_result(self.plan.api, test));
                     self.at += 1;
                 } else {
@@ -447,7 +453,7 @@ impl Runner {
                         TestResult {
                             group: test.group_id().into(),
                             status: TestStatus::Crash,
-                            mode: test.mode_for(self.plan.api),
+                            mode: test.mode_here(self.plan.api),
                             unit: test.unit().into(),
                             diagnostic: Some(Diagnostic {
                                 kind: "signal".into(),
@@ -574,7 +580,7 @@ impl Runner {
         }
         if self.stepper.is_none() {
             while let Some(test) = self.current() {
-                if !test.mode_for(self.plan.api).is_applicable() {
+                if !test.mode_here(self.plan.api).is_applicable() {
                     self.result.tests.insert(test.key().into(), unsupported_result(self.plan.api, test));
                     self.at += 1;
                 } else {
@@ -843,10 +849,11 @@ mod tests {
         assert_eq!(full_es3.tests.len(), crate::score::FullTestId::ALL.len());
         // At two measured seconds, include warmup, the 10% measurement
         // allowance, per-worker overhead and a half-second startup cost.
-        for (api, applicable) in [(GraphicsApi::Gles3, 62), (GraphicsApi::Gles2, 41), (GraphicsApi::Vulkan, 59)] {
+        for (api, measured) in [(GraphicsApi::Gles3, 62), (GraphicsApi::Gles2, 41), (GraphicsApi::Vulkan, 59)] {
             let plan = Plan::full(api, 2.0, false);
-            let seconds = 0.5 + f64::from(applicable) * 2.85;
-            assert!((plan.estimate() - seconds).abs() < 1e-9, "{api:?}: {}", plan.estimate());
+            let extensions = if EXTENSIONS.mode_here(api).is_applicable() { EXTENSIONS_TAKE } else { 0.0 };
+            let seconds = 0.5 + f64::from(measured) * 2.85 + extensions;
+            assert!((plan.estimate() - seconds).abs() < 1e-6, "{api:?}: {}", plan.estimate());
         }
 
         assert!(Plan::stress(GraphicsApi::Gles3, 180.0, false).stress);

@@ -1,0 +1,10 @@
+#version 450
+#extension GL_EXT_debug_printf : require
+// Nobody has to print it, and everybody has to accept it.
+layout(local_size_x = 4) in;
+layout(std430, binding = 0) buffer A { uint a[]; };
+layout(std430, binding = 1) buffer O { uint o[]; };
+void main() {
+    debugPrintfEXT("%u", a[0]);
+    o[gl_LocalInvocationIndex] = a[gl_LocalInvocationIndex] * 3u;
+}

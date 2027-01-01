@@ -1,12 +1,12 @@
 //! Gizlet GPU Bench · 显卡跑分: a deterministic multi-API (`GLES 2.0`,
 //! `GLES 3.0`, `Vulkan 1.0`) GPU benchmark and instruction-coverage suite
-//! (`Basic` 6 tests + `Full` 16 groups / 63 tests) for Gizlet OS handhelds,
+//! (`Basic` 6 tests + `Full` 16 groups / 64 tests) for Gizlet OS handhelds,
 //! Linux, macOS, Windows and the web.
 //!
 //! ```text
 //! gpu-bench                                          interactive UI (L1/R1 API switch)
 //! gpu-bench --probe-apis [--json] [--allow-software] probe GLES 2.0 / GLES 3.0 / Vulkan 1.0+
-//! gpu-bench --list-tests [--api API] [--suite S]     list Basic (6) / Full (63) tests
+//! gpu-bench --list-tests [--api API] [--suite S]     list Basic (6) / Full (64) tests
 //! gpu-bench --run-all [--api gles2|gles3|vulkan|all] [--suite basic|full]
 //!                     [--seconds S] [--timeout T] [--no-native]
 //!                     [--json PATH | --json-dir DIR] [--allow-software]
@@ -79,7 +79,7 @@ usage:
   gpu-bench --compare A.json B.json | --list | --version
 
 apis:   gles2 (GLES 2.0), gles3 (GLES 3.0), vulkan (Vulkan 1.0 / SPIR-V 1.0), all
-suites: basic (6 tests), full (16 groups / 63 tests)
+suites: basic (6 tests), full (16 groups / 64 tests)
 exit:   0 all applicable PASS, 1 fatal I/O error, 2 bad args / API unavailable,
         3 pixel or chain check FAIL, 4 worker CRASH or TIMEOUT";
 
@@ -108,6 +108,12 @@ enum CliAction {
         warmup: f64,
         allow_software: bool,
         preview_fd: Option<i32>,
+    },
+    #[cfg(not(target_os = "emscripten"))]
+    WorkerExtensions {
+        api: GraphicsApi,
+        skip: usize,
+        allow_software: bool,
     },
     #[cfg(not(target_os = "emscripten"))]
     WorkerStress {
@@ -168,6 +174,7 @@ fn parse_cli(args: &[String]) -> CliAction {
 
     let mut is_worker = false;
     let mut is_worker_probe = false;
+    let mut extensions_from: Option<usize> = None;
     let mut is_probe_apis = false;
     let mut is_list_tests = false;
     let mut is_run_all = false;
@@ -245,6 +252,7 @@ fn parse_cli(args: &[String]) -> CliAction {
             }
             "--worker" => is_worker = true,
             "--worker-probe" => is_worker_probe = true,
+            "--worker-extensions" => extensions_from = Some(next(&mut i).and_then(|v| v.parse().ok()).unwrap_or(0)),
             "--probe-apis" => is_probe_apis = true,
             "--list-tests" => is_list_tests = true,
             "--run-all" => is_run_all = true,
@@ -353,7 +361,7 @@ fn parse_cli(args: &[String]) -> CliAction {
     }
 
     #[cfg(not(target_os = "emscripten"))]
-    if is_worker {
+    if is_worker || extensions_from.is_some() {
         let api = match api_sel {
             ApiSel::One(a) => a,
             _ => {
@@ -361,6 +369,9 @@ fn parse_cli(args: &[String]) -> CliAction {
                 return CliAction::Exit(2);
             }
         };
+        if let Some(skip) = extensions_from {
+            return CliAction::WorkerExtensions { api, skip, allow_software };
+        }
         if let Some(secs) = stress_secs {
             return CliAction::WorkerStress { api, seconds: secs, allow_software, preview_fd };
         }
@@ -380,7 +391,7 @@ fn parse_cli(args: &[String]) -> CliAction {
         };
     }
     #[cfg(target_os = "emscripten")]
-    let _ = (is_worker, is_worker_probe, preview_fd);
+    let _ = (is_worker, is_worker_probe, extensions_from, preview_fd);
 
     if let Some(paths) = rank_paths {
         return CliAction::Rank { api: api_sel, suite, paths };
@@ -457,7 +468,7 @@ fn run_list_tests(api: Option<GraphicsApi>, suite: Option<Suite>) -> i32 {
                     "{:<22} {:<4} {:<10} {:<10} ±{:<7} {}",
                     s.key,
                     s.group.spec().code,
-                    id.mode_for(a).label(),
+                    BenchTest::Full(id).mode_here(a).label(),
                     s.unit,
                     id.tolerance_for(a),
                     s.en
@@ -638,7 +649,7 @@ fn run_headless_suite(
     res.thermals.start_c = thermo.celsius();
 
     for &test in tests {
-        if !test.mode_for(api).is_applicable() {
+        if !test.mode_here(api).is_applicable() {
             res.tests.insert(test.key().into(), bench::unsupported_result(api, test));
             continue;
         }
@@ -661,7 +672,7 @@ fn run_headless_suite(
             Err(e) => result::TestResult {
                 group: test.group_id().into(),
                 status: TestStatus::Crash,
-                mode: test.mode_for(api),
+                mode: test.mode_here(api),
                 unit: test.unit().into(),
                 diagnostic: Some(result::Diagnostic {
                     kind: "signal".into(),
@@ -848,6 +859,10 @@ fn main() {
             std::process::exit(worker::run_test_worker(api, test, seconds, warmup, allow_software, preview_fd));
         }
         #[cfg(not(target_os = "emscripten"))]
+        CliAction::WorkerExtensions { api, skip, allow_software } => {
+            std::process::exit(worker::run_extension_worker(api, skip, allow_software));
+        }
+        #[cfg(not(target_os = "emscripten"))]
         CliAction::WorkerStress { api, seconds, allow_software, preview_fd } => {
             #[cfg(target_os = "macos")]
             mac::begin_activity();
@@ -916,7 +931,7 @@ fn main() {
             let mut results = Vec::new();
             let mut worst_code = 0i32;
             for avail in &targets {
-                if !test.mode_for(avail.api).is_applicable() {
+                if !test.mode_here(avail.api).is_applicable() {
                     eprintln!("gpu-bench: {} is N/A (UNSUPPORTED) on {}", test.key(), avail.display_api_label());
                     worst_code = worst_code.max(2);
                     continue;
@@ -1266,6 +1281,15 @@ fn summary(r: &result::BenchResult) -> String {
         }
         if let Some(f) = &t.features {
             let _ = writeln!(out, "  {:<22} {}", "  the driver offers", f.summary());
+        }
+        if let Some(e) = &t.extensions {
+            let _ = writeln!(out, "  {:<22} {}", "  extensions in use", e.summary());
+            for p in e.problems() {
+                let _ = writeln!(out, "    {:<44} {}", p.name, p.why);
+            }
+            if !e.absent.is_empty() {
+                let _ = writeln!(out, "    not there: {}", e.absent.join(", "));
+            }
         }
         if let Some(n) = &t.native {
             let _ = writeln!(

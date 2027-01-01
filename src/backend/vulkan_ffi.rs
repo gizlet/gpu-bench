@@ -1773,6 +1773,12 @@ unsafe fn get_vulkan_loader_sym(lib: *mut c_void, name: &CStr) -> *const c_void 
     GetProcAddress(lib, name.as_ptr())
 }
 
+/// The address of `vkGetInstanceProcAddr`, for those who bring tables of their own.
+pub fn loader() -> Option<*const c_void> {
+    let p = unsafe { get_vulkan_loader_sym(open_vulkan_lib()?, c"vkGetInstanceProcAddr") };
+    (!p.is_null()).then_some(p)
+}
+
 pub fn probe(allow_software: bool) -> ApiAvailability {
     match create_context(allow_software) {
         Ok(ctx) => ApiAvailability::ok(ctx.info.clone()),

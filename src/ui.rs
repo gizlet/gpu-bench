@@ -4,9 +4,11 @@
 
 use crate::api::{GraphicsApi, Suite, TestMode, TestStatus};
 use crate::app::{feature_lines, App, CmpView, Screen, MENU};
-use crate::bench::{Runner, Stage};
+use crate::bench::{self, Runner, Stage};
 use crate::input::{Button, Controls};
-use crate::result::{local_time, short_renderer, BenchResult, CommandCoverage, TestResult};
+use crate::result::{
+    local_time, short_renderer, BenchResult, CommandCoverage, CommandFailure, ExtensionCoverage, TestResult,
+};
 use crate::score::{self, BenchTest, FullGroup, FullTestId, TestId};
 use crate::store;
 use crate::text::Lang;
@@ -630,7 +632,7 @@ fn pick(app: &App, p: &mut Painter, c: &Controls) -> Hints {
 
     let bar_y = TOP - 4.0;
     let bx = suite_tabs(p, lang, app.pick_suite, bar_y + 14.0);
-    let applicable = tests.iter().filter(|t| t.mode_for(app.api).is_applicable()).count();
+    let applicable = tests.iter().filter(|t| t.mode_here(app.api).is_applicable()).count();
     let api_lbl = app.active_api().detail_api_label();
     let meta = tr(
         lang,
@@ -652,7 +654,7 @@ fn pick(app: &App, p: &mut Painter, c: &Controls) -> Hints {
         let y = list_top + vi as f32 * (rh + gap);
         let focus = app.pick == idx;
         let latest = app.latest_test(app.api, t);
-        let mode = latest.map_or_else(|| t.mode_for(app.api), |r| r.mode);
+        let mode = latest.map_or_else(|| t.mode_here(app.api), |r| r.mode);
         let ok = app.active_api().available && mode.is_applicable();
         if focus {
             focus_card(p, M, y, w - 2.0 * M, rh, if ok { LIME } else { CORAL });
@@ -725,10 +727,16 @@ fn clock(seconds: f64) -> String {
     format!("{:02}:{:02}", s / 60, s % 60)
 }
 
+/// The one test that draws no pictures worth looking at.
+fn tries_extensions(r: &Runner) -> bool {
+    !r.plan.stress && r.current() == Some(bench::EXTENSIONS)
+}
+
 fn stage_text(lang: Lang, r: &Runner) -> String {
     match r.stage {
         Stage::Load => lang.pick("启动隔离进程", "Starting worker").into(),
         Stage::Warmup => lang.pick("预热与校准", "Warming up").into(),
+        Stage::Measure if tries_extensions(r) => lang.pick("逐个试用", "One after the other").into(),
         Stage::Measure => {
             tr(lang, format!("测量中 · 每批 {} 帧", r.batch), format!("Measuring · {} passes/batch", r.batch))
         }
@@ -749,6 +757,14 @@ fn run(app: &App, p: &mut Painter, c: &Controls) -> Hints {
     p.rect(M - 6.0, TOP - 6.0, pw + 12.0, ph + 12.0, 14.0, PANEL);
     p.outline(M - 6.0, TOP - 6.0, pw + 12.0, ph + 12.0, 14.0, 1.5, LINE);
     match r.preview() {
+        _ if tries_extensions(r) => {
+            p.rect(M, TOP, pw, ph, 8.0, BG);
+            let (cx, cy) = (M + pw / 2.0, TOP + ph / 2.0);
+            let count = r.live_value().map_or("—".into(), |v| format!("{v:.0}"));
+            p.text_center(&count, cx, cy - 14.0, 84.0, Weight::Display, LIME);
+            let what = lang.pick("个扩展和可选功能试用有效", "extensions and features at work so far");
+            p.text_center(what, cx, cy + 46.0, 17.0, Weight::Regular, MUTED);
+        }
         Some((tex, flipped)) => blit(p, tex, flipped, M, TOP, pw, ph),
         None => {
             p.rect(M, TOP, pw, ph, 8.0, BG);
@@ -1050,6 +1066,14 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                 format!("API 命令：{} 个可用", c.ratio_str()),
                 format!("API commands: {} work", c.ratio_str()),
             );
+            let line = match res.extensions() {
+                Some(e) => {
+                    let n = e.working.len();
+                    line + &tr(lang, format!(" · 扩展 {n} 个"), format!(" · {n} extensions"))
+                }
+                None => line,
+            };
+            let line = p.fit(&line, lw - 44.0, 15.0, Weight::Bold);
             p.text(&line, M + 22.0, y - 4.0, 15.0, Weight::Bold, if c.complete() { LIME } else { CORAL });
             y += 22.0;
         }
@@ -1342,6 +1366,8 @@ fn result(app: &App, p: &mut Painter, c: &Controls) -> Hints {
                         dy += 18.0;
                     }
                 }
+            } else if let Some(e) = &fr.extensions {
+                extension_list(p, lang, e, mx + 24.0, dy, mw - 48.0, my + mh - 42.0);
             } else {
                 let s = format!(
                     "Value: {}  |  Score: {:.0}  |  Passes: {} in {:.2}s  |  Batch ms: [{:.2}, {:.2}, {:.2}]",
@@ -1394,9 +1420,57 @@ fn command_list(p: &mut Painter, lang: Lang, c: &CommandCoverage, x: f32, y: f32
         format!("{}: {} commands work", c.version, c.ratio_str()),
     );
     p.text(&head, x, y, 16.0, Weight::Bold, if c.complete() { LIME } else { CORAL });
-    let (top, line, column) = (y + 28.0, 19.0, w / 2.0);
+    problem_list(p, lang, &c.problems().collect::<Vec<_>>(), x, y + 28.0, w, bottom)
+}
+
+/// What became of the extensions and optional features: how many work, what is
+/// wrong with the others, and then the names of those that the driver does not
+/// have, as far as there is room.
+fn extension_list(p: &mut Painter, lang: Lang, e: &ExtensionCoverage, x: f32, y: f32, w: f32, bottom: f32) {
+    let (working, offered, absent) = (e.working.len(), e.offered(), e.absent.len());
+    let mut head = tr(
+        lang,
+        format!("驱动提供 {offered} 个，试用有效 {working} 个"),
+        format!("{working} of the {offered} that the driver offers work"),
+    );
+    if !e.unclear.is_empty() {
+        let n = e.unclear.len();
+        head += &tr(lang, format!("，{n} 个在这里没法判断"), format!(", {n} cannot be judged here"));
+    }
+    p.text(&head, x, y, 16.0, Weight::Bold, if e.broken.is_empty() { LIME } else { AMBER });
+    let problems: Vec<_> = e.problems().collect();
+    // At least a few lines are left for the names of those that are missing.
+    let room = if absent > 0 { bottom - 82.0 } else { bottom };
+    let y = problem_list(p, lang, &problems, x, y + 28.0, w, room);
+    if absent == 0 {
+        return;
+    }
+    let (y, line) = (y + 12.0, 17.0);
+    let head = tr(lang, format!("驱动没有的 {absent} 个"), format!("{absent} that the driver does not have"));
+    p.text(&head, x, y, 14.0, Weight::Bold, MUTED);
+    let names: Vec<&str> = e.absent.iter().map(|n| n.strip_prefix("VK_").unwrap_or(n)).collect();
+    let rows = ((bottom - y - 21.0) / line) as usize;
+    let lines = p.wrap(&names.join("  "), w, 12.0, Weight::Regular);
+    for (i, l) in lines.iter().take(rows).enumerate() {
+        let more = i + 1 == rows && lines.len() > rows;
+        let l = if more { p.fit(&format!("{l}  {}", lines[i + 1]), w, 12.0, Weight::Regular) } else { l.clone() };
+        p.text(&l, x, y + 21.0 + i as f32 * line, 12.0, Weight::Regular, FAINT);
+    }
+}
+
+/// Names and what is wrong with them, in two columns that start at `top` and
+/// end above `bottom`. Returns where the list ends.
+fn problem_list(
+    p: &mut Painter,
+    lang: Lang,
+    problems: &[&CommandFailure],
+    x: f32,
+    top: f32,
+    w: f32,
+    bottom: f32,
+) -> f32 {
+    let (line, column) = (19.0, w / 2.0);
     let rows = (((bottom - top) / line) as usize).max(1);
-    let problems: Vec<_> = c.problems().collect();
     // The last place says how many there are besides.
     let fits = if problems.len() <= rows * 2 { problems.len() } else { rows * 2 - 1 };
     let place = |i: usize| (x + (i / rows) as f32 * column, top + (i % rows) as f32 * line);
@@ -1939,13 +2013,20 @@ fn compare(app: &App, p: &mut Painter, c: &Controls) -> Hints {
             draw_line(p, command_row, lang.pick("可用的 API 命令", "Working API commands"), &sa, &sb, &delta, dc);
         }
         if first_group > feature_row {
-            let counts = features.map(|f| f.map(|f| f.extensions.len()));
+            // How many are at work says more than how many there are.
+            let (label, counts) = match [a.extensions(), b.extensions()] {
+                [Some(x), Some(y)] => (
+                    lang.pick("试用有效的扩展与功能", "Extensions at work"),
+                    [Some(x.working.len()), Some(y.working.len())],
+                ),
+                _ => (lang.pick("扩展", "Extensions"), features.map(|f| f.map(|f| f.extensions.len()))),
+            };
             let [sa, sb] = counts.map(|n| n.map_or("—".into(), |n| n.to_string()));
             let (delta, dc) = match counts {
                 [Some(x), Some(y)] => more(x, y),
                 _ => ("—".to_string(), FAINT),
             };
-            draw_line(p, feature_row, lang.pick("扩展", "Extensions"), &sa, &sb, &delta, dc);
+            draw_line(p, feature_row, label, &sa, &sb, &delta, dc);
         }
         for (gi, g) in FullGroup::ALL.into_iter().enumerate() {
             let group_tests: Vec<FullTestId> = FullTestId::ALL.into_iter().filter(|t| t.spec().group == g).collect();
@@ -2035,9 +2116,9 @@ fn feature_page(app: &App, p: &mut Painter, a: &BenchResult, b: &BenchResult, to
     let (cw, line) = ((w - 2.0 * M - 24.0) / 2.0, 21.0);
     let first = top + 42.0;
     let visible = ((bottom - first - 6.0) / line) as usize;
-    let sides = [("A", LIME, fa), ("B", CYAN, fb)];
-    for (side, ((name, color, all), lines)) in sides.into_iter().zip(feature_lines(a, b, lang == Lang::Zh)).enumerate()
-    {
+    let sides = [("A", LIME, fa, a), ("B", CYAN, fb, b)];
+    let all_lines = feature_lines(a, b, lang == Lang::Zh);
+    for (side, ((name, color, all, result), lines)) in sides.into_iter().zip(all_lines).enumerate() {
         let x = M + side as f32 * (cw + 24.0);
         p.rect(x, top, cw, bottom - top, 10.0, alpha(PANEL, 0.72));
         let title = tr(lang, format!("只有 {name} 有"), format!("Only in {name}"));
@@ -2047,6 +2128,10 @@ fn feature_page(app: &App, p: &mut Painter, a: &BenchResult, b: &BenchResult, to
         if !all.optional.is_empty() {
             let n = all.optional.len();
             has += &tr(lang, format!("、{n} 项可选功能"), format!(", {n} optional features"));
+        }
+        if let Some(e) = result.extensions() {
+            let (n, of) = (e.working.len(), e.offered());
+            has = tr(lang, format!("试用 {of} 个，有效 {n} 个"), format!("{n} of {of} tried ones work"));
         }
         let has = p.fit(&has, cw - tw - 42.0, 14.0, Weight::Regular);
         let hw = p.measure(&has, 14.0, Weight::Regular);

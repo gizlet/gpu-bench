@@ -1,0 +1,9 @@
+#version 450
+#extension GL_EXT_scalar_block_layout : require
+// An array in a uniform buffer without gaps.
+layout(local_size_x = 4) in;
+layout(std430, binding = 0) uniform U { uint a[16]; };
+layout(std430, binding = 1) buffer O { uint o[]; };
+void main() {
+    o[gl_LocalInvocationIndex] = a[gl_LocalInvocationIndex + 1u] * 3u;
+}

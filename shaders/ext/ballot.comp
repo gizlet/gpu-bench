@@ -1,0 +1,11 @@
+#version 450
+#extension GL_ARB_shader_ballot : require
+#extension GL_EXT_spirv_intrinsics : require
+spirv_instruction(extensions = ["SPV_KHR_shader_ballot"], capabilities = [4423], id = 4421) uvec4 ballot(bool yes);
+layout(local_size_x = 32) in;
+layout(std430, binding = 0) buffer O { uvec4 o[32]; };
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    uvec4 odd = ballot((i & 1u) == 1u);
+    o[i] = uvec4(readFirstInvocationARB(i), gl_SubGroupSizeARB, bitCount(odd.x) + bitCount(odd.y), gl_SubGroupInvocationARB);
+}

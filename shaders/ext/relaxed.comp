@@ -1,0 +1,10 @@
+#version 450
+#extension GL_EXT_scalar_block_layout : require
+// Three numbers start right behind the first one.
+layout(local_size_x = 1) in;
+layout(scalar, binding = 0) buffer A { uint x; uvec3 y; };
+layout(scalar, binding = 1) buffer O { uint last; uvec3 o; };
+void main() {
+    o = y * 3u;
+    last = x * 3u;
+}

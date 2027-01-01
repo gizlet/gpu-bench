@@ -2100,6 +2100,7 @@ fn create_vk_workload(ctx: &VkContext, eng: &mut VkEngine, test: BenchTest) -> R
             | FullTestId::ComputeDispatches
             | FullTestId::TransformFeedback),
         ) => g14::create(ctx, eng, id),
+        BenchTest::Full(FullTestId::ApiExtensions) => Err("extensions are tried without a workload".into()),
         BenchTest::Full(FullTestId::ProgramPipeline) => Err("a Vulkan pipeline always has all shader stages".into()),
         BenchTest::Full(FullTestId::FboFeedbackAtlas) => Ok(Box::new(atlas::VkFeedbackAtlas::new(ctx, eng)?)),
     }

@@ -1,0 +1,11 @@
+#version 450
+#extension GL_EXT_scalar_block_layout : require
+// Nothing between the numbers, neither for three of them nor for structures.
+struct Mixed { uint x; uvec3 y; uvec2 z; };
+layout(local_size_x = 1) in;
+layout(scalar, binding = 0) buffer A { Mixed a[]; };
+layout(scalar, binding = 1) buffer O { uvec3 o; uint last; };
+void main() {
+    o = a[1].y;
+    last = a[1].z.y;
+}

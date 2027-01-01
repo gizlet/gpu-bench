@@ -1,0 +1,17 @@
+#version 450
+// What lies outside is black. Its alpha may be 0 or 1.
+layout(local_size_x = 1) in;
+layout(rgba8, binding = 0) uniform image2D image;
+layout(std430, binding = 1) buffer O { uint o[]; };
+void main() {
+    uint seen = 0u;
+    for (int i = 0; i < 16; i++) {
+        ivec2 at = (i & 1) == 0 ? ivec2(16 + i * 5, i) : ivec2(i, 16 + i * 7);
+        vec4 v = imageLoad(image, at);
+        if (v.rgb != vec3(0.0) || v.a != 0.0 && v.a != 1.0) seen++;
+        imageStore(image, at, vec4(1.0));
+        imageStore(image, -at, vec4(1.0));
+    }
+    o[0] = seen;
+    o[1] = 1u;
+}

@@ -1,0 +1,13 @@
+//# --target-env spirv1.3
+#version 450
+#pragma use_vulkan_memory_model
+#extension GL_KHR_memory_scope_semantics : require
+layout(local_size_x = 16) in;
+layout(std430, binding = 0) buffer O { uint o[16]; };
+shared uint mine[16];
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    atomicStore(mine[i], i * 7u + 1u, gl_ScopeWorkgroup, gl_StorageSemanticsShared, gl_SemanticsRelease);
+    controlBarrier(gl_ScopeWorkgroup, gl_ScopeWorkgroup, gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);
+    o[i] = atomicLoad(mine[(i + 1u) & 15u], gl_ScopeWorkgroup, gl_StorageSemanticsShared, gl_SemanticsAcquire);
+}

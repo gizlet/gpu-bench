@@ -1,7 +1,7 @@
 [package]
 name = "gpu-bench"
 description = "Gizlet GPU Bench · 显卡跑分: a deterministic multi-API (GLES 2.0, GLES 3.0, Vulkan 1.0) GPU benchmark and instruction coverage suite for Gizlet OS handhelds, desktop and the web."
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 license = "MIT"
 rust-version = "1.88"
@@ -26,6 +26,10 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Only the structures and tables of Vulkan, for the extension checks. Nothing links a loader.
+[target.'cfg(not(target_os = "emscripten"))'.dependencies]
+ash = { version = "0.38", default-features = false, features = ["std"] }
 
 [build-dependencies]
 naga = { version = "30", default-features = false, features = ["glsl-in", "spv-out"] }

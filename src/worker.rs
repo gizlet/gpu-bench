@@ -8,7 +8,7 @@
 use crate::api::{ApiAvailability, ApiInfo, GraphicsApi, TestStatus};
 use crate::backend::{self, PREVIEW_H, PREVIEW_W};
 use crate::result::{Diagnostic, TestResult};
-use crate::score::BenchTest;
+use crate::score::{BenchTest, FullTestId};
 use serde::{Deserialize, Serialize};
 
 pub const PREVIEW_BYTES: usize = PREVIEW_W * PREVIEW_H * 3;
@@ -28,7 +28,7 @@ pub enum WorkerEvent {
     Stage { stage: String },
     Progress { progress: f32, live_value: Option<f64>, batch: u32, passes: u64 },
     StressSample { seconds: f64, fps: f64 },
-    Result { result: TestResult },
+    Result { result: Box<TestResult> },
     StressDone { seconds: f64, passes: u64 },
     Error { message: String },
 }
@@ -38,7 +38,9 @@ pub fn default_timeout(test: BenchTest, seconds: f64) -> f64 {
     match test {
         // Slow GPUs need several seconds per register-pressure frame (warm-up + >=1
         // measured batch + probe frame), so this test gets a longer watchdog.
-        BenchTest::Full(crate::score::FullTestId::ShaderRegPressure) => (seconds + 45.0).max(50.0),
+        BenchTest::Full(FullTestId::ShaderRegPressure) => (seconds + 45.0).max(50.0),
+        // It looks after its processes itself, and knows which one takes too long.
+        BenchTest::Full(FullTestId::ApiExtensions) => 240.0,
         BenchTest::Full(_) => (seconds + 13.0).max(15.0),
         BenchTest::Basic(_) => seconds + 15.0,
     }
@@ -80,6 +82,8 @@ pub enum WorkerOutcome {
 #[cfg(not(target_os = "emscripten"))]
 mod native {
     use super::*;
+    use crate::backend::extensions;
+    use crate::result::ExtensionCoverage;
     use std::collections::VecDeque;
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Child, Command, ExitStatus, Stdio};
@@ -186,12 +190,82 @@ mod native {
             on_progress: &mut on_progress,
             on_preview: &mut on_preview,
         };
-        let (info, result) = backend::run_test(api, test, seconds, warmup, allow_software, &mut cb);
+        let (info, result) = if test == BenchTest::Full(FullTestId::ApiExtensions) {
+            count_extensions(api, allow_software, &mut cb)
+        } else {
+            backend::run_test(api, test, seconds, warmup, allow_software, &mut cb)
+        };
         if let Some(info) = info {
             emit_event(&WorkerEvent::ApiInfo { info });
         }
-        emit_event(&WorkerEvent::Result { result });
+        emit_event(&WorkerEvent::Result { result: Box::new(result) });
         0
+    }
+
+    /// The result of `api_extensions`, which is how many of them work. An
+    /// extension that does not is no failure of the test: most drivers have some.
+    fn count_extensions(
+        api: GraphicsApi,
+        allow_software: bool,
+        cb: &mut backend::RunCallbacks<'_>,
+    ) -> (Option<ApiInfo>, TestResult) {
+        let test = BenchTest::Full(FullTestId::ApiExtensions);
+        let (mode, begin) = (test.mode_here(api), Instant::now());
+        (cb.on_stage)(backend::WorkerStage::Measure);
+        let on_progress = &mut cb.on_progress;
+        let tried = try_extensions(api, allow_software, &mut |progress, working| {
+            on_progress(progress, Some(working as f64), 1, 0);
+        });
+        let (info, extensions) = match tried {
+            Ok(tried) => tried,
+            Err(e) => return (None, backend::fail_result(test, mode, "api_error", "Measure", e, None)),
+        };
+        let value = extensions.working.len() as f64;
+        let passed = value > 0.0;
+        let result = TestResult {
+            group: test.group_id().into(),
+            status: if passed { TestStatus::Pass } else { TestStatus::Fail },
+            mode,
+            value,
+            unit: test.unit().into(),
+            score: crate::score::score_test(test, value),
+            passes: extensions.offered() as u64,
+            seconds: begin.elapsed().as_secs_f64(),
+            verified: passed,
+            extensions: Some(Box::new(extensions)),
+            ..TestResult::default()
+        };
+        (Some(info), result)
+    }
+
+    /// Child entrypoint for `--worker-extensions <count> --api <api> ...`. It
+    /// leaves out the first `skip` extensions.
+    pub fn run_extension_worker(api: GraphicsApi, skip: usize, allow_software: bool) -> i32 {
+        match backend::try_extensions(api, allow_software, skip, &mut extensions::tell) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        }
+    }
+
+    /// Tries the extensions of the driver in processes that may fall over.
+    fn try_extensions(
+        api: GraphicsApi,
+        allow_software: bool,
+        progress: &mut dyn FnMut(f32, usize),
+    ) -> Result<(ApiInfo, ExtensionCoverage), String> {
+        let start = |skip: usize| {
+            let mut cmd = self_command()?;
+            cmd.args(["--worker-extensions", &skip.to_string(), "--api", api.key()]);
+            if allow_software {
+                cmd.arg("--allow-software");
+            }
+            extensions::with_pipes(cmd)
+        };
+        let describe = |status| format_signal(status).unwrap_or_else(|| status.to_string());
+        extensions::collect(&start, &describe, progress)
     }
 
     /// Child entrypoint for `--worker --api <api> --stress <seconds> ...`.
@@ -659,7 +733,7 @@ mod native {
                                         WorkerEvent::StressSample { seconds, fps } => {
                                             g.stress_samples.push((seconds, fps));
                                         }
-                                        WorkerEvent::Result { result } => g.result = Some(result),
+                                        WorkerEvent::Result { result } => g.result = Some(*result),
                                         WorkerEvent::StressDone { seconds, passes } => {
                                             g.stress_done = Some((seconds, passes));
                                         }
@@ -757,7 +831,7 @@ mod native {
                     result: TestResult {
                         group: test.group_id().into(),
                         status,
-                        mode: test.mode_for(self.api),
+                        mode: test.mode_here(self.api),
                         unit: test.unit().into(),
                         verified: false,
                         diagnostic: Some(Diagnostic { kind: kind.into(), signal, stage, message, stderr_tail: tail }),
@@ -894,7 +968,9 @@ mod native {
 }
 
 #[cfg(not(target_os = "emscripten"))]
-pub use native::{probe_all_apis, run_probe_worker, run_stress_worker, run_test_worker, WorkerHandle};
+pub use native::{
+    probe_all_apis, run_extension_worker, run_probe_worker, run_stress_worker, run_test_worker, WorkerHandle,
+};
 
 // ============================================================================
 // WebAssembly / Emscripten stubs (in-page WebGL 1 only; no OS subprocesses)
@@ -923,7 +999,7 @@ mod tests {
 
     #[test]
     fn default_timeouts_follow_spec() {
-        assert!((default_timeout(BenchTest::Full(crate::score::FullTestId::AluFp32Trans), 2.0) - 15.0).abs() < 1e-6);
+        assert!((default_timeout(BenchTest::Full(FullTestId::AluFp32Trans), 2.0) - 15.0).abs() < 1e-6);
         assert!((default_timeout(BenchTest::Basic(crate::score::TestId::Fill), 5.0) - 20.0).abs() < 1e-6);
     }
 

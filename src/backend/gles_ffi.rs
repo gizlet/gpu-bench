@@ -188,6 +188,9 @@ pub const GL_TEXTURE_FETCH_BARRIER_BIT: GLbitfield = 0x0008;
 pub const GL_SHADER_IMAGE_ACCESS_BARRIER_BIT: GLbitfield = 0x0020;
 pub const GL_WRITE_ONLY: GLenum = 0x88B9;
 pub const GL_DYNAMIC_COPY: GLenum = 0x88EA;
+pub const GL_LUMINANCE_ALPHA: GLenum = 0x190A;
+pub const GL_POLYGON_OFFSET_FILL: GLenum = 0x8037;
+pub const GL_R32UI: GLenum = 0x8236;
 
 /// The browser's WebGL 1 is GLES 2.0 without some things that drivers allow.
 /// Where a test needs one of them it goes another way to the same pixels.
@@ -697,6 +700,41 @@ pub struct GlContext {
     _guard: PlatformGuard,
 }
 
+/// EGL itself, for what only it can do.
+#[cfg(target_os = "linux")]
+pub struct Egl {
+    pub display: *mut c_void,
+    pub config: *mut c_void,
+    pub context: *mut c_void,
+    lib: *mut c_void,
+    get_proc: unsafe extern "C" fn(*const c_char) -> *const c_void,
+}
+
+#[cfg(target_os = "linux")]
+impl Egl {
+    pub fn address(&self, name: &CStr) -> *const c_void {
+        let p = unsafe { libc::dlsym(self.lib, name.as_ptr()) };
+        if p.is_null() {
+            unsafe { (self.get_proc)(name.as_ptr()) }
+        } else {
+            p
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl GlContext {
+    /// Starts over with a new context. Everything that belonged to the old one is gone.
+    pub fn renew(&mut self) -> Result<(), String> {
+        self.default_vao = 0;
+        self._guard.renew()
+    }
+
+    pub fn egl(&self) -> Egl {
+        self._guard.egl()
+    }
+}
+
 impl Drop for GlContext {
     fn drop(&mut self) {
         if self.default_vao != 0 {
@@ -828,11 +866,40 @@ mod platform {
         display: EGLDisplay,
         surface: EGLSurface,
         context: EGLContext,
+        config: EGLConfig,
+        attributes: Vec<EGLint>,
+        create_context: unsafe extern "C" fn(EGLDisplay, EGLConfig, EGLContext, *const EGLint) -> EGLContext,
+        get_proc: unsafe extern "C" fn(*const c_char) -> *const c_void,
         make_current: unsafe extern "C" fn(EGLDisplay, EGLSurface, EGLSurface, EGLContext) -> EGLBoolean,
         destroy_surface: unsafe extern "C" fn(EGLDisplay, EGLSurface) -> EGLBoolean,
         destroy_context: unsafe extern "C" fn(EGLDisplay, EGLContext) -> EGLBoolean,
         terminate: unsafe extern "C" fn(EGLDisplay) -> EGLBoolean,
         gbm_destroy: Option<unsafe extern "C" fn(*mut c_void)>,
+    }
+
+    impl LinuxEglGuard {
+        /// Puts a new context of the same kind in the place of this one.
+        pub fn renew(&mut self) -> Result<(), String> {
+            unsafe {
+                let none = std::ptr::null_mut();
+                let fresh = (self.create_context)(self.display, self.config, none, self.attributes.as_ptr());
+                if fresh.is_null() {
+                    return Err("the driver makes no second context".into());
+                }
+                if (self.make_current)(self.display, self.surface, self.surface, fresh) == EGL_FALSE {
+                    (self.destroy_context)(self.display, fresh);
+                    return Err("the second context cannot be used".into());
+                }
+                (self.destroy_context)(self.display, self.context);
+                self.context = fresh;
+            }
+            Ok(())
+        }
+
+        pub fn egl(&self) -> Egl {
+            let &Self { display, config, context, egl_lib: lib, get_proc, .. } = self;
+            Egl { display, config, context, lib, get_proc }
+        }
     }
 
     impl Drop for LinuxEglGuard {
@@ -1012,6 +1079,10 @@ mod platform {
                 display,
                 surface: std::ptr::null_mut(),
                 context: std::ptr::null_mut(),
+                config: std::ptr::null_mut(),
+                attributes: Vec::new(),
+                create_context: egl_create_context,
+                get_proc: egl_get_proc,
                 make_current: egl_make_current,
                 destroy_surface: egl_destroy_surface,
                 destroy_context: egl_destroy_context,
@@ -1069,6 +1140,8 @@ mod platform {
                 ));
             }
             guard.context = ctx;
+            guard.config = config;
+            guard.attributes = ctx_attrs.to_vec();
 
             // Prefer surfaceless make-current; fall back to 16x16 pbuffer if unsupported
             if egl_make_current(display, std::ptr::null_mut(), std::ptr::null_mut(), ctx) == EGL_FALSE {

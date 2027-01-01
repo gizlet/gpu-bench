@@ -1,0 +1,13 @@
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(rgba8, binding = 0) writeonly uniform image3D image;
+layout(std430, binding = 1) buffer O { uint o[]; };
+void main() {
+    imageStore(image, ivec3(gl_LocalInvocationID.xy, 0), vec4(0.0, 1.0, 0.0, 1.0));
+    if (gl_LocalInvocationIndex == 0u) {
+        ivec3 size = imageSize(image);
+        o[0] = uint(size.x);
+        o[1] = uint(size.y);
+        o[2] = uint(size.z);
+    }
+}

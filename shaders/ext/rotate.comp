@@ -1,0 +1,10 @@
+//# --target-env spirv1.3
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_rotate : require
+layout(local_size_x = 32) in;
+layout(std430, binding = 0) buffer O { uvec4 o[32]; };
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    o[i] = uvec4(subgroupRotate(i, 1u), gl_SubgroupSize, gl_SubgroupInvocationID, 0u);
+}

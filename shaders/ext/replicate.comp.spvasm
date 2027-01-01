@@ -1,0 +1,46 @@
+; A vector from one number, once as a constant and once at run time.
+                OpCapability Shader
+                OpCapability ReplicatedCompositesEXT
+                OpExtension "SPV_EXT_replicated_composites"
+                OpMemoryModel Logical GLSL450
+                OpEntryPoint GLCompute %main "main" %id
+                OpExecutionMode %main LocalSize 4 1 1
+                OpDecorate %id BuiltIn LocalInvocationIndex
+                OpDecorate %array ArrayStride 4
+                OpDecorate %block BufferBlock
+                OpMemberDecorate %block 0 Offset 0
+                OpDecorate %a DescriptorSet 0
+                OpDecorate %a Binding 0
+                OpDecorate %o DescriptorSet 0
+                OpDecorate %o Binding 1
+        %void = OpTypeVoid
+        %func = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+       %float = OpTypeFloat 32
+        %bool = OpTypeBool
+      %uint_0 = OpConstant %uint 0
+      %uint_1 = OpConstant %uint 1
+      %uint_2 = OpConstant %uint 2
+      %uint_3 = OpConstant %uint 3
+       %array = OpTypeRuntimeArray %uint
+       %block = OpTypeStruct %array
+   %ptr_block = OpTypePointer Uniform %block
+         %ptr = OpTypePointer Uniform %uint
+      %ptr_in = OpTypePointer Input %uint
+           %a = OpVariable %ptr_block Uniform
+           %o = OpVariable %ptr_block Uniform
+          %id = OpVariable %ptr_in Input
+        %four = OpTypeVector %uint 4
+      %threes = OpConstantCompositeReplicateEXT %four %uint_3
+        %main = OpFunction %void None %func
+       %entry = OpLabel
+           %i = OpLoad %uint %id
+        %from = OpAccessChain %ptr %a %uint_0 %i
+           %v = OpLoad %uint %from
+        %same = OpCompositeConstructReplicateEXT %four %v
+         %all = OpIMul %four %same %threes
+      %result = OpCompositeExtract %uint %all 2
+          %to = OpAccessChain %ptr %o %uint_0 %i
+                OpStore %to %result
+                OpReturn
+                OpFunctionEnd

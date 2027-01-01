@@ -1,0 +1,11 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+// No sets, just two addresses.
+layout(local_size_x = 4) in;
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer Numbers { uint v[4]; };
+layout(push_constant) uniform P { uvec2 from; uvec2 to; };
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    Numbers(to).v[i] = Numbers(from).v[i] * 3u;
+}

@@ -1,0 +1,8 @@
+#version 450
+layout(local_size_x = 1) in;
+layout(binding = 0, rgba8) uniform readonly image2D a[4];
+layout(std430, binding = 1) buffer O { uint o; };
+layout(push_constant) uniform P { uint which; };
+void main() {
+    o = uint(imageLoad(a[which], ivec2(5, 6)).r * 255.0 + 0.5);
+}

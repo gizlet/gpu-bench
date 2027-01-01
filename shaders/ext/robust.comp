@@ -1,0 +1,16 @@
+#version 450
+// `far` lies behind the first buffer, which is full of 7.
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer A { uint a[]; };
+layout(std430, binding = 1) buffer O { uint o[]; };
+layout(push_constant) uniform P { uint far; };
+void main() {
+    uint seen = 0u;
+    for (uint i = 0u; i < 16u; i++) {
+        uint v = a[far + i * 5u];
+        if (v != 0u && v != 7u && v != 99u) seen++;
+        a[far + i * 5u + 1u] = 99u;
+    }
+    o[0] = seen;
+    o[1] = a[3] == 99u ? 7u : a[3];
+}

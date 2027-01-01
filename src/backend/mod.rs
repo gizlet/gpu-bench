@@ -2,7 +2,15 @@
 //! shared 4-FBO anti-cheat execution loop.
 
 #[cfg(not(target_os = "emscripten"))]
+mod blocks;
+#[cfg(target_os = "linux")]
+mod dma_buf;
+#[cfg(not(target_os = "emscripten"))]
 pub mod driver_features;
+#[cfg(not(target_os = "emscripten"))]
+pub mod extensions;
+#[cfg(target_os = "linux")]
+pub mod gles_extensions;
 pub mod gles_ffi;
 pub mod gles_shaders;
 #[cfg(not(target_os = "emscripten"))]
@@ -12,6 +20,8 @@ pub mod gles_table;
 pub mod gles_work;
 #[cfg(not(target_os = "emscripten"))]
 pub mod sweep;
+#[cfg(not(target_os = "emscripten"))]
+pub mod vulkan_extensions;
 #[cfg(not(target_os = "emscripten"))]
 pub mod vulkan_ffi;
 #[cfg(not(target_os = "emscripten"))]
@@ -172,6 +182,24 @@ pub fn probe_api(api: GraphicsApi, allow_software: bool) -> ApiAvailability {
                 vulkan_ffi::probe(allow_software)
             }
         }
+    }
+}
+
+/// Tries the extensions that the driver offers, except the first `skip` of
+/// them, and tells what became of each one.
+#[cfg(not(target_os = "emscripten"))]
+pub fn try_extensions(
+    api: GraphicsApi,
+    allow_software: bool,
+    skip: usize,
+    tell: &mut dyn FnMut(extensions::Event),
+) -> Result<(), String> {
+    match api {
+        GraphicsApi::Vulkan => vulkan_extensions::run(allow_software, skip, tell),
+        #[cfg(target_os = "linux")]
+        _ => gles_extensions::run(api, allow_software, skip, tell),
+        #[cfg(not(target_os = "linux"))]
+        _ => Err("what stands in for OpenGL ES here has other extensions".into()),
     }
 }
 
@@ -385,6 +413,7 @@ pub fn build_pass_or_fail_result(
         hw_route: None,
         commands: None,
         features: None,
+        extensions: None,
     }
 }
 

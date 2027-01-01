@@ -5,7 +5,7 @@ use crate::api::{
     format_detail_api_label, format_target_dialect, parse_vulkan_version, ApiInfo, GraphicsApi, Suite, TestMode,
     TestStatus,
 };
-use crate::features::DriverFeatures;
+use crate::features::{Beyond, DriverFeatures};
 use crate::score::{self, BenchTest, FullTestId, TestId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -202,6 +202,50 @@ impl CommandCoverage {
     }
 }
 
+/// What became of the extensions and optional features that a driver can offer,
+/// each tried on its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionCoverage {
+    /// They do what their specification says.
+    #[serde(default)]
+    pub working: Vec<String>,
+    /// The driver offers them, but they do something else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub broken: Vec<CommandFailure>,
+    /// The driver offers them, but nothing here can show what they do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unclear: Vec<CommandFailure>,
+    /// The driver does not offer them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub absent: Vec<String>,
+}
+
+impl ExtensionCoverage {
+    /// How many of them the driver offers.
+    pub fn offered(&self) -> usize {
+        self.working.len() + self.broken.len() + self.unclear.len()
+    }
+
+    /// Those that do not work, and those that nobody could judge.
+    pub fn problems(&self) -> impl Iterator<Item = &CommandFailure> {
+        self.broken.iter().chain(&self.unclear)
+    }
+
+    /// `164 of 171 work, 5 do not, 2 cannot be judged, 7 are not there`
+    pub fn summary(&self) -> String {
+        let mut out = format!("{} of {} work", self.working.len(), self.offered());
+        let rest = [
+            (self.broken.len(), "do not"),
+            (self.unclear.len(), "cannot be judged"),
+            (self.absent.len(), "are not there"),
+        ];
+        for (n, what) in rest.into_iter().filter(|r| r.0 > 0) {
+            out += &format!(", {n} {what}");
+        }
+        out
+    }
+}
+
 /// Executed route, chosen after extension lookup and pipeline creation.
 /// An equivalent multi-draw result does not prove single-draw support.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,6 +436,9 @@ pub struct TestResult {
     /// What the driver says that it offers besides. `api_commands` asks for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<Box<DriverFeatures>>,
+    /// What became of those that can be tried. Only `api_extensions` does it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<Box<ExtensionCoverage>>,
 }
 
 impl TestResult {
@@ -798,6 +845,27 @@ impl BenchResult {
         self.full_test(FullTestId::ApiCommands)?.features.as_deref()
     }
 
+    /// What became of the extensions that this run tried one by one.
+    pub fn extensions(&self) -> Option<&ExtensionCoverage> {
+        self.full_test(FullTestId::ApiExtensions)?.extensions.as_deref()
+    }
+
+    /// What only this run's driver has and what only the other one has, if both runs say it.
+    pub fn beyond(&self, other: &Self) -> Option<[Beyond; 2]> {
+        let (a, b) = self.features().zip(other.features())?;
+        let (only_a, only_b) = (a.beyond(b), b.beyond(a));
+        Some(match self.extensions().zip(other.extensions()) {
+            Some((a, b)) => [only_a.with_trials(a, b), only_b.with_trials(b, a)],
+            None => [only_a, only_b],
+        })
+    }
+
+    /// Whether `test` is for the API of this run, and for the system that it was made on.
+    fn applies(&self, test: BenchTest) -> bool {
+        test.mode_for(self.api).is_applicable()
+            && self.test_any(test).is_none_or(|t| t.status != TestStatus::Unsupported)
+    }
+
     /// Whether this run did `test` the way this version of the benchmark does.
     pub fn is_current(&self, test: BenchTest) -> bool {
         (test.since()..=score::BENCH_VERSION).contains(&self.bench_version)
@@ -812,8 +880,7 @@ impl BenchResult {
 
     /// How many tests of the suite as it is now this run passed, and out of how many.
     pub fn passed_now(&self) -> (usize, usize) {
-        let tests: Vec<_> =
-            BenchTest::for_suite(self.suite).into_iter().filter(|t| t.mode_for(self.api).is_applicable()).collect();
+        let tests: Vec<_> = BenchTest::for_suite(self.suite).into_iter().filter(|&t| self.applies(t)).collect();
         let passed = tests
             .iter()
             .filter(|&&t| {
@@ -856,7 +923,7 @@ impl BenchResult {
     pub fn composite_now(&self) -> Option<f64> {
         match self.suite {
             Suite::Basic => score::composite(&self.scores()),
-            Suite::Full => score::full_composites(self.api, &self.full_scores()).0,
+            Suite::Full => self.full_composites().0,
         }
     }
 
@@ -864,8 +931,12 @@ impl BenchResult {
     pub fn partial_composite_now(&self) -> Option<f64> {
         match self.suite {
             Suite::Basic => None,
-            Suite::Full => score::full_composites(self.api, &self.full_scores()).1,
+            Suite::Full => self.full_composites().1,
         }
+    }
+
+    fn full_composites(&self) -> (Option<f64>, Option<f64>) {
+        score::full_composites(&score::full_weights(|t| self.applies(BenchTest::Full(t))), &self.full_scores())
     }
 
     pub fn recompute_coverage(&mut self) {
@@ -1012,7 +1083,7 @@ impl BenchResult {
         }
         let weights: Vec<(BenchTest, f64)> = match self.suite {
             Suite::Basic => TestId::ALL.into_iter().map(|id| (BenchTest::Basic(id), id.spec().weight)).collect(),
-            Suite::Full => score::shared_weights(self.api, other.api)
+            Suite::Full => score::full_weights(|t| [self, other].iter().all(|r| r.applies(BenchTest::Full(t))))
                 .into_iter()
                 .map(|(id, weight)| (BenchTest::Full(id), weight))
                 .collect(),
@@ -1369,6 +1440,18 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
                 let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$}", format!("  {name}"), na, nb);
             }
         }
+        if bt == BenchTest::Full(FullTestId::ApiExtensions) {
+            let counts = |r: &BenchResult| {
+                let e = r.extensions();
+                [
+                    e.map_or("—".into(), |e| format!("{}/{}", e.working.len(), e.offered())),
+                    e.map_or("—".into(), |e| e.absent.len().to_string()),
+                ]
+            };
+            for ((name, na), nb) in ["at work/offered", "not there"].iter().zip(counts(a)).zip(counts(b)) {
+                let _ = writeln!(out, "{:<22} {:>wa$} {:>wb$}", format!("  {name}"), na, nb);
+            }
+        }
         if let BenchTest::Basic(TestId::Scene) = bt {
             if let (Some(na), Some(nb)) = (ta.and_then(|t| t.native.as_ref()), tb.and_then(|t| t.native.as_ref())) {
                 let _ = writeln!(
@@ -1403,8 +1486,8 @@ pub fn compare_table(a: &BenchResult, b: &BenchResult) -> String {
         }
     }
 
-    if let (Some(fa), Some(fb)) = (a.features(), b.features()) {
-        for (tag, only) in [("A", fa.beyond(fb)), ("B", fb.beyond(fa))] {
+    if let Some(beyond) = a.beyond(b) {
+        for (tag, only) in ["A", "B"].into_iter().zip(beyond) {
             let text = only.text();
             if !text.is_empty() {
                 let _ = write!(out, "only {tag} offers\n{text}");
@@ -1511,6 +1594,11 @@ pub mod samples {
         }
         r.finish();
         r
+    }
+
+    /// How many tests a sample of this API has passed.
+    pub fn applicable(api: GraphicsApi) -> usize {
+        FullTestId::ALL.iter().filter(|t| t.mode_for(api).is_applicable()).count()
     }
 
     pub fn sample_full(value: f64, api: GraphicsApi, driver: &str) -> BenchResult {
@@ -1733,7 +1821,7 @@ mod tests {
         assert!(!f.verified);
         assert!(f.composite.is_none());
         assert!((f.partial_composite.unwrap() - 900.0).abs() < 1e-6);
-        assert_eq!(f.coverage.passed, FullTestId::applicable_count(GraphicsApi::Gles3) as u32 - 2);
+        assert_eq!(f.coverage.passed, samples::applicable(GraphicsApi::Gles3) as u32 - 2);
         assert_eq!(f.coverage.failed, 1);
         assert_eq!(f.coverage.crashed, 1);
         assert_eq!(f.exit_code(), 4);
@@ -1741,8 +1829,8 @@ mod tests {
         let vk = sample_full(1.0, GraphicsApi::Vulkan, "Mali-G31 (PanVK)");
         assert!(vk.verified);
         assert_eq!(vk.coverage.total, FullTestId::ALL.len() as u32);
-        assert_eq!(vk.coverage.applicable, FullTestId::applicable_count(GraphicsApi::Vulkan) as u32);
-        assert_eq!(vk.coverage.passed, FullTestId::applicable_count(GraphicsApi::Vulkan) as u32);
+        assert_eq!(vk.coverage.applicable, samples::applicable(GraphicsApi::Vulkan) as u32);
+        assert_eq!(vk.coverage.passed, samples::applicable(GraphicsApi::Vulkan) as u32);
         assert_eq!(vk.coverage.unsupported, 4);
         assert_eq!(vk.tests["cf_preprocessor"].status, TestStatus::Unsupported);
         assert_eq!(vk.tests["program_pipeline"].status, TestStatus::Unsupported);
@@ -1879,7 +1967,7 @@ mod tests {
         });
         a.finish();
 
-        let total = FullTestId::applicable_count(GraphicsApi::Gles3);
+        let total = samples::applicable(GraphicsApi::Gles3);
         let table = compare_table(&a, &b);
         assert!(table.contains(&format!("{}/{total}", total - 1)), "{table}");
         assert!(table.contains(&format!("{total}/{total}")), "{table}");
@@ -2039,7 +2127,7 @@ mod tests {
     fn runs_are_compared_over_the_tests_that_both_passed() {
         let mesa = sample_full(1.0, GraphicsApi::Gles3, "OpenGL ES 3.1 Mesa 26.3.2");
         let mut g31 = sample_full(1.5, GraphicsApi::Gles3, "OpenGL ES 3.1 Gizlet G31");
-        let all = FullTestId::applicable_count(GraphicsApi::Gles3);
+        let all = samples::applicable(GraphicsApi::Gles3);
         let c = g31.common(&mesa).unwrap();
         assert_eq!((c.tests, c.of, c.delta().as_str()), (all, all, "+50%"));
         assert!((c.a - 1500.0).abs() < 1e-6 && (c.b - 1000.0).abs() < 1e-6);
@@ -2082,9 +2170,9 @@ mod tests {
         assert_eq!(old.composite, None);
         assert!((old.partial_composite.unwrap() - 1200.0).abs() < 1e-6);
         assert!(old.is_whole_suite());
-        assert_eq!((old.passed_now(), now.passed_now()), ((39, 62), (62, 62)));
+        assert_eq!((old.passed_now(), now.passed_now()), ((39, 63), (63, 63)));
         let c = old.common(&now).unwrap();
-        assert_eq!((c.tests, c.of, c.delta().as_str()), (39, 62, "+20%"));
+        assert_eq!((c.tests, c.of, c.delta().as_str()), (39, 63, "+20%"));
 
         // Version 2 had other tests in Full, but the same ones in Basic.
         old.bench_version = 2;
